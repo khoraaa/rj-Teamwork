@@ -199,10 +199,23 @@ def scenario_test_rollback():
     })
     injected = call("/api/config", {"fail_mode": "test_persistent"})
     check(started.get("ok") and injected.get("ok"), "持续测试失败注入已启动")
-    s = wait_until(lambda snap: by_id(snap).get(test_id, {}).get("status") == "WAITING_HUMAN",
-                   timeout=90)
+    deadline = time.time() + 120
+    while time.time() < deadline:
+        s = state()
+        nodes = by_id(s)
+        if nodes.get(test_id, {}).get("status") == "WAITING_HUMAN":
+            break
+        waiting = [n for n in s["nodes"]
+                   if n["status"] == "WAITING_HUMAN" and n["type"] == "approval"]
+        for node in waiting:
+            call("/api/nodes/%s/approval" % node["id"],
+                 {"decision": "approve", "comment": "继续受控回退场景"})
+        time.sleep(0.2)
     nodes = by_id(s)
     test_node, code_node = nodes[test_id], nodes[code_id]
+    check(test_node["status"] == "WAITING_HUMAN", "测试回退耗尽后转人工")
+    if test_node["status"] != "WAITING_HUMAN":
+        return
     check(test_node.get("rollback_count") == 2,
           "达到上限前实际回退 2 轮（%s）" % test_node.get("rollback_count"))
     check(len(test_node.get("rollback_history") or []) == 3
