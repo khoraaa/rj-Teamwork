@@ -245,8 +245,11 @@ def module_checks():
     check(parsed["found"] and parsed["passed"] >= 1,
           "从测试输出解析出通过数（%d/%d）" % (parsed["passed"], parsed["total"]))
 
-    for text, want in (("1 passed, 0 failed", (1, 1)), ("12 passed in 0.3s", (12, 12)),
-                       ("Tests: 3 passed, 3 total", (3, 3)), ("# pass 5\n# fail 1", (5, 6)),
+    for text, want in (("1 passed, 0 failed", (1, 1)), ("2 failed, 3 passed", (3, 5)),
+                       ("1 failed in 0.1s", (0, 1)), ("12 passed in 0.3s", (12, 12)),
+                       ("Tests: 3 passed, 3 total", (3, 3)),
+                       ("Tests: 1 failed, 2 passed, 3 total", (2, 3)),
+                       ("# pass 5\n# fail 1", (5, 6)),
                        ("Ran 4 tests in 0.02s\n\nOK", (4, 4)),
                        ("Ran 5 tests in 0.1s\n\nFAILED (failures=2)", (3, 5))):
         got = tool_agent.parse_test_output(text)

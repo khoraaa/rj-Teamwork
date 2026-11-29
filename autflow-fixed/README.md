@@ -194,12 +194,18 @@ Run ID、版本、开始时间、用时、节点数、事件数、人工操作�
 ### 超时 / 错误分类 / 重试 / 取消 / 分支 / 汇聚
 
 * **错误分类**：`E-TIMEOUT`、`E-FORMAT`、`E-COMPILE`、`E-REVIEW`、`E-NETWORK` 为可重试错误，会自动重试；
-  `E-AGENT`、`E-INTERRUPT` 为不可重试错误，**不消耗重试次数**，直接转 `WAITING_HUMAN`。
+  `E-TEST-FAIL` 表示测试用例或验收断言已确认失败，按受控回退规则处理；测试环境缺失、命令不可用等仍归为
+  `E-REVIEW`，不会误触发代码回退。`E-AGENT`、`E-INTERRUPT` 为不可重试错误，**不消耗重试次数**，直接转
+  `WAITING_HUMAN`。
 * **超时**：节点超时归入 `E-TIMEOUT`（可重试）；持续超时耗尽 `max_retries` 后转人工，下游阻断。
 * **执行不占引擎锁**：`agent.run()` 在线程池里执行，调度线程只做状态迁移。一次慢的模型请求
   不会阻塞 `/api/state`、SSE 和保存草稿；真实耗时超过节点 `timeout` 时由调度侧判定为 `E-TIMEOUT`，
   迟到的结果按执行令牌丢弃，不会把已经超时的节点又改回成功（`agent_async_test.py` 用 2 秒慢端点验证）。
 * **重试**：`retry_count` / `attempts` 记录每次尝试与错误码；单次失败自动重试，超限转人工，人工可 `retry` / `skip`。
+* **测试失败受控回退**：测试节点可声明 `rollback_to`（对应编码节点）和 `max_rollbacks`（默认 2）。收到
+  `E-TEST-FAIL` 后，引擎只重置该编码节点及其下游，保留编码节点之前已成功的上游、历次尝试、日志、失败报告和
+  `rollback_history`；旧的在途执行令牌会失效。该映射是运行时控制关系，不向 DAG 增加反向边。超过回退轮数后
+  触发 `rollback.exhausted`，测试节点转 `WAITING_HUMAN`，不再自动循环。
 * **取消**：运行中 `cancel` 立即收敛在途任务，运行进入 `CANCELLED` 并归档历史。
 * **分支 / 汇聚**：条件节点按 `true` / `false` 出边选择下游（未命中为 `SKIPPED`）；`join` 策略决定多入边汇聚时机。
 
@@ -594,13 +600,13 @@ python tools/demo_matrix.py
 | 脚本 | 覆盖 | 断言数 |
 |-|-|-|
 | `python tools/acceptance_runner.py` | 隔离式全量验收编排、环境记录、日志与报告 | 24 套件 |
-| `python tools/spec_task_test.py` | 规格稳定 ID/版本、PM 任务契约、任务级 schema、清单与 DAG 一致性、预览只读性、模板差异、编排 API | 34 |
+| `python tools/spec_task_test.py` | 规格稳定 ID/版本、PM 任务契约、任务级 schema、清单与 DAG 一致性、测试到编码节点的回退映射、预览只读性、模板差异、编排 API | 34 |
 | `python tools/e2e_acceptance.py` | 需求生成、编辑、校验、发布、运行、SSE 续接、退回指定节点、双审核、历史 | 54 |
 | `python tools/approval_gate_test.py` | 三套模板双审核、审核期间下游不执行、退回指定节点、上游不重跑、审核历史 | 39 |
 | `node tools/browser_e2e.js` | Chromium 真实点击、错误提示、画布编辑、双审核和历史截图 | 23 |
 | `node tools/spec_preview_e2e.js` | 真实浏览器：分解预览覆盖画布 / 换模板重画 / 取消还原 / 新建规格取消 | 30 |
 | `python tools/smoke_test.py` | 端到端主链路 | 全部通过 |
-| `python tools/scenario_test.py` | 分支 / 审批打回 / 暂停 / 校验 / 重试耗尽 | 29 |
+| `python tools/scenario_test.py` | 分支 / 审批打回 / 暂停 / 校验 / 重试耗尽 / 测试失败受控回退与耗尽转人工 | 41 |
 | `python tools/editor_test.py` | 草稿保存、校验拒绝、发布、按版本运行、运行期隔离 | 21 |
 | `python tools/graph_edit_test.py` | 结构改图后跑通（删节点 / 插节点 / 改连线）+ 单分支拦截 | 14 |
 | `python tools/generate_test.py` | 需求生成 + 编辑/发布/启动 + 双审核 + 历史归档 | 43 |
@@ -609,7 +615,7 @@ python tools/demo_matrix.py
 | `python tools/recovery_test.py` | 运行中杀进程 → 重启恢复（RECONCILING / UNCERTAIN）→ 核对后跑完归档 | 14 |
 | `python tools/code_preview_test.py` | 子步骤代码查看 API：读工作区真实文件、缺失时生成一次并缓存、空内容带 finish_reason、越界路径拒绝且不生成、历史运行按自己的目录读、响应带符号索引（缩进/花括号两种策略）、默认模拟执行、子步骤只返回自己的符号、whole=1 返回整份文件、整文件模式可切换任务内任意文件、拒绝任务外路径、默认不调用模型 | 16 |
 | `python tools/split_symbols_test.py` | 通用符号切分器：Python 类/方法、JS 模板字符串、Java、Go、SQL、Ruby 的 end、括号不闭合降级、单行压缩文件、空文件、字符串里的括号不干扰 | 10 |
-| `python tools/llm_tool_test.py` | 模型配置与密钥掩码、规格文档导入（Markdown/JSON）、路径越界与命令白名单、测试输出解析、安全扫描、显式开发开关下的假模型写文件 / 跑测试 / 产物读取 | 69 |
+| `python tools/llm_tool_test.py` | 模型配置与密钥掩码、规格文档导入（Markdown/JSON）、路径越界与命令白名单、测试输出解析、安全扫描、显式开发开关下的假模型写文件 / 跑测试 / 产物读取 | 72 |
 | `python tools/multi_agent_test.py` | 群体讨论：主持人按议题选人（非固定轮转）、人工插话被后续发言正面回应、五人表态与共识判定（block→加轮→达成）、没共识时 409 拦下、人工拍板后才生成、结束后插话续议、任务归一化（补字段/修依赖/断环/非法角色/越界路径）、乱答时明确失败、中止 | 78 |
 | `python tools/sdd_flow_test.py` | 真实 SDD 全流程：模块划分表（M1~M8 + 依赖列）、F 功能点挂验收、非功能表与「不做」进约束、文档里的接口/数据表变成独立任务（另一份极简需求则没有，证明不是固定模板）、分解字段齐全、实现类子步骤带 落点文件/产出符号/验收断言 且文件都在任务里、模块依赖变任务先后且无环、编排后每个节点带任务内容、跑完后每个节点都有说明/产出/日志 | 57 |
 | `python tools/multi_ai_test.py` | 多 AI 接入与彻底清除密钥：主密钥只回掩码、磁盘可删且重启不复活（含环境变量注入场景）、空/掩码 key 不覆盖真密钥、接入点增删改与单独探活、角色/分组指派合并、两个 AI 真实参与讨论并互相反驳、节点级 AI 优先于分组、模板节点也带分组、8 类 part 齐全、删除后映射回落 | 65 |
@@ -672,7 +678,7 @@ python tools/demo_matrix.py
 }
 ```
 
-节点类型为 `start`、`agent`、`condition`、`approval`、`end`；按需可带 `expression`、`branch`、`join`、`timeout`、`pos` 等字段。每条边用 `source`、`target` 表示，条件分支边可用 `label: "true"` / `"false"`。`deps` 必须与入边一致；服务端在保存、生成和启动前校验引用、重复边、分支和环依赖。
+节点类型为 `start`、`agent`、`condition`、`approval`、`end`；按需可带 `expression`、`branch`、`join`、`timeout`、`pos` 等字段。测试节点还可带 `rollback_to` 和 `max_rollbacks`，前者必须指向该节点上游的对应编码节点，后者限制自动回退轮数。两者不生成反向边，也不改变拓扑依赖。每条边用 `source`、`target` 表示，条件分支边可用 `label: "true"` / `"false"`。`deps` 必须与入边一致；服务端在保存、生成和启动前校验引用、重复边、分支、回退目标和环依赖。
 
 节点状态统一使用 `PENDING`、`READY`、`RUNNING`、`SUCCESS`、`FAILED`、`BLOCKED`、`WAITING_HUMAN`、`SKIPPED`、`CANCELLED`、`UNCERTAIN`；运行状态使用 `IDLE`、`RUNNING`、`PAUSED`、`WAITING_HUMAN`、`SUCCESS`、`FAILED`、`CANCELLED`、`RECONCILING`。前端文案可以本地化，但不能改变状态含义。每次运行绑定启动时的工作流定义快照，之后编辑草稿不得改写该次运行。
 
@@ -688,7 +694,7 @@ python tools/demo_matrix.py
 
 - **生成与建图：** 有效需求生成可编辑草稿；生成图通过服务端 DAG 校验；空需求、过短需求和运行中生成均明确拒绝。
 - **编辑与版本：** 编辑、保存、发布成功；非法图不落库；运行使用冻结版本，草稿变化不影响在跑定义。
-- **执行与干预：** 就绪节点按并发限制执行；门禁失败、分支、重试耗尽、审批、暂停/恢复和取消结果与服务端状态一致；超时与错误分类按 2.4 规则重试或转人工。
+- **执行与干预：** 就绪节点按并发限制执行；门禁失败、分支、重试耗尽、审批、暂停/恢复和取消结果与服务端状态一致；测试确认失败只回退对应编码节点及其下游，保留无关上游和失败历史，达到 `max_rollbacks` 后转人工；超时与其他错误分类按 2.4 规则重试或转人工。
 - **可视化与历史：** SSE 更新画布和时间线；断线能降级并提示（支持 `Last-Event-ID` 续接）；终态运行可在历史中查看当时定义、节点、事件和需求文本。
 - **运行可靠性：** 活动运行限频落盘；重启后在途节点进入可见的 `UNCERTAIN` 核对状态、不盲目重复执行，核对后可恢复跑完并归档。
 - **可复现性：** 默认演示不要求网络模型服务或密钥；`acceptance_runner.py` 为每个套件隔离数据与端口，自动记录测试命令、环境版本、日志、截图和结果。
@@ -745,7 +751,7 @@ autflow/
 └─ tools/
    ├─ demo_matrix.py      规格 × 模板 的对比矩阵（定制能力自证）
    ├─ smoke_test.py       单次端到端冒烟
-   ├─ scenario_test.py    五类场景回归
+   ├─ scenario_test.py    六类场景回归
    ├─ editor_test.py      草稿/版本/运行期隔离
    ├─ graph_edit_test.py  结构改图后跑通
    ├─ approval_gate_test.py 双审核、return_to 受控重跑与审核历史

@@ -120,6 +120,8 @@ NODE_FIELDS = ("id", "type", "name", "role", "deps", "status", "retry_count", "a
                "gate", "output", "logs", "duration", "message", "expression", "branch",
                "join", "max_retries", "out_schema", "started_at", "finished_at", "branch_taken",
                "return_to", "return_count", "approval_history",
+               # 测试失败受控回退：只保存目标与运行轮次，不在 DAG 中增加反向边
+               "rollback_to", "max_rollbacks", "rollback_count", "rollback_history",
                # 任务清单字段（由规格分解而来）：进快照后前端右栏才能显示验收条款与规格出处
                "task_id", "module", "spec_ref", "priority", "estimate", "acceptance",
                "acceptance_sources", "kind", "spec_revision", "spec_hash",
@@ -237,6 +239,34 @@ def validate_workflow(wf):
         if s in nodes and t in nodes:
             adj[s].append(t)
             indeg[t] += 1
+
+    # rollback_to 是运行时受控回退目标，不是图上的反向边。目标必须已经位于
+    # 当前测试节点上游，否则回退会绕过依赖或把无关分支重置。
+    for nid, n in nodes.items():
+        target = n.get("rollback_to")
+        if not target:
+            continue
+        if target not in nodes:
+            errors.append({"code": "E-ROLLBACK",
+                           "msg": "节点 %s 的回退目标 %s 不存在" % (nid, target)})
+            continue
+        seen_from_target, stack = set(), [target]
+        while stack:
+            cur = stack.pop()
+            if cur in seen_from_target:
+                continue
+            seen_from_target.add(cur)
+            stack.extend(adj.get(cur, []))
+        if nid not in seen_from_target:
+            errors.append({"code": "E-ROLLBACK",
+                           "msg": "节点 %s 的回退目标 %s 不是其上游节点" % (nid, target)})
+        try:
+            max_rollbacks = int(n.get("max_rollbacks", 2))
+        except (TypeError, ValueError):
+            max_rollbacks = -1
+        if max_rollbacks < 0 or max_rollbacks > 20:
+            errors.append({"code": "E-ROLLBACK",
+                           "msg": "节点 %s 的 max_rollbacks 必须在 0 到 20 之间" % nid})
 
     q = queue.Queue()
     for nid, d in indeg.items():
@@ -391,7 +421,8 @@ _KIND_TYPES = {"start": "start", "agent": "agent", "fanout": "agent",
                "risk_agent": "agent", "branch": "agent", "join": "agent",
                "condition": "condition", "approval": "approval", "end": "end"}
 # 允许从模板阶段声明直接透传到节点的字段
-_NODE_PASSTHROUGH = ("out_schema", "expression", "join", "timeout")
+_NODE_PASSTHROUGH = ("out_schema", "expression", "join", "timeout",
+                     "rollback_to", "max_rollbacks")
 
 
 class TemplateError(Exception):
@@ -660,6 +691,20 @@ def plan_from_tasks(spec, tasks, template="default"):
             deps = [node_of[d] for d in (t.get("depends_on") or []) if d in node_of]
             for src in (deps or heads):
                 link(src, node_of[t["id"]])
+        task_by_id = {t["id"]: t for t in tasks}
+        for t in tasks:
+            if t.get("kind") != "verification":
+                continue
+            # 第一阶段只支持“一个测试任务对应一个直接编码任务”。多上游场景不猜，
+            # 留给工作流定义显式配置 rollback_to。
+            candidates = [d for d in (t.get("depends_on") or [])
+                          if d in node_of
+                          and task_by_id.get(d, {}).get("kind") in ("implementation", "foundation")
+                          and index[node_of[d]].get("role") == "coder"]
+            if len(candidates) == 1:
+                node = index[node_of[t["id"]]]
+                node["rollback_to"] = node_of[candidates[0]]
+                node["max_rollbacks"] = int(t.get("max_rollbacks") or 2)
         depended = set()
         for t in tasks:
             depended.update(t.get("depends_on") or [])
@@ -2139,6 +2184,8 @@ AGENT_ERR = {
     "E-FORMAT":  {"category": "format",  "label": "格式门",   "retryable": True},
     "E-COMPILE": {"category": "compile", "label": "编译门",   "retryable": True},
     "E-REVIEW":  {"category": "review",  "label": "评审门",   "retryable": True},
+    # 只有确认是用例/验收失败时才触发 rollback_to；测试环境问题仍使用 E-REVIEW。
+    "E-TEST-FAIL": {"category": "test", "label": "测试未通过", "retryable": True},
     "E-NETWORK": {"category": "network", "label": "网络/服务", "retryable": True},
     "E-AGENT":   {"category": "agent",   "label": "执行器",   "retryable": False},
     # 进程崩溃/重启导致在途节点结果未知，只用于 _recover 标记，不走重试
@@ -2167,8 +2214,8 @@ class AgentResult:
         return cls(True, output=output)
 
     @classmethod
-    def failure(cls, error):
-        return cls(False, error=error)
+    def failure(cls, error, output=None):
+        return cls(False, output=output, error=error)
 
 
 # 交付物契约：声明了什么 schema，产物就必须长得像这个 schema。
@@ -2472,6 +2519,7 @@ class Engine:
         run.setdefault("concurrency", 3)
         run.setdefault("stats", {"dispatched": 0, "retries": 0, "skipped": 0, "human_waits": 0})
         run["stats"].setdefault("approval_returns", 0)
+        run["stats"].setdefault("rollbacks", 0)
         run.setdefault("approval_history", [])
         run.setdefault("demo_node", None)
         run.setdefault("agent", self.cfg.get("agent", "mock"))
@@ -2506,6 +2554,8 @@ class Engine:
 
         uncertain = []
         for n in self.run["nodes"].values():
+            n.setdefault("rollback_count", 0)
+            n.setdefault("rollback_history", [])
             if n.get("status") == "RUNNING":
                 if n.get("attempts"):
                     n["attempts"][-1]["result"] = "unknown"
@@ -2555,7 +2605,8 @@ class Engine:
                 n, status="PENDING", retry_count=0, attempts=[], gate={}, output=None,
                 logs=[], duration=0.0, remaining=0.0, started_at=None, finished_at=None,
                 branch_taken=None, message="等待前置依赖", return_count=0,
-                approval_history=[])
+                approval_history=[], rollback_count=0,
+                rollback_history=[])
         for n in nodes.values():
             n.setdefault("max_retries", 2)
         self.run = {
@@ -2580,10 +2631,10 @@ class Engine:
             "speed": self.cfg["speed"],
             "demo": self.cfg["demo"],
             "qa_mode": self.cfg["qa_mode"],
-            "fail_mode": "off",          # off | single | persistent | timeout | timeout_persistent
+            "fail_mode": "off",          # 编译/超时/测试失败注入，默认关闭
             "concurrency": int(wf.get("concurrency_limit", 3) or 3),
             "stats": {"dispatched": 0, "retries": 0, "skipped": 0, "human_waits": 0,
-                      "approval_returns": 0},
+                      "approval_returns": 0, "rollbacks": 0},
             "approval_history": [],
             "agent": self.cfg.get("agent", "mock") if LOCAL_CODE_EXECUTION_ENABLED else "mock",
             "mode": ("llm" if SETTINGS.public()["active"] else "mock")
@@ -2741,12 +2792,14 @@ class Engine:
             if qa_mode in ("auto", "pass", "fail"):
                 self.cfg["qa_mode"] = qa_mode
                 self.run["qa_mode"] = qa_mode
-            if fail_mode in ("off", "single", "persistent", "timeout", "timeout_persistent"):
+            if fail_mode in ("off", "single", "persistent", "timeout", "timeout_persistent",
+                             "test", "test_persistent"):
                 self.run["fail_mode"] = fail_mode
                 if fail_mode != "off":
                     label = {
                         "single": "单次编译失败", "persistent": "持续编译失败",
                         "timeout": "单次超时", "timeout_persistent": "持续超时",
+                        "test": "单次测试失败", "test_persistent": "持续测试失败",
                     }.get(fail_mode, fail_mode)
                     self._emit("demo.inject", None, "已开启故障注入（%s）" % label)
             self.persist()
@@ -3191,8 +3244,9 @@ class Engine:
         if raw.get("ok"):
             return AgentResult.success(raw.get("output") or {})
         err = raw.get("error") or {}
-        return AgentResult.failure(make_error(err.get("code") or "E-AGENT",
-                                              err.get("reason") or "执行失败"))
+        return AgentResult.failure(
+            make_error(err.get("code") or "E-AGENT", err.get("reason") or "执行失败"),
+            raw.get("output") or {})
 
     def _run_agent(self, node_id, token, ctx):
         """线程池工作线程：只执行，不改引擎状态，结果丢进队列。"""
@@ -3320,12 +3374,18 @@ class Engine:
         n["gate"] = dict(error.get("gate") or {})
         self._emit("gate.result", n["id"], "%s 未通过（%s）" % (error["label"], error["code"]))
         n["logs"].append("✗ %s 未通过：%s" % (error["label"], error["reason"]))
-        return self._fail(n, error)
+        return self._fail(n, error, result.output)
 
     def _injected_failure(self, n):
         """演示/测试用故障注入：返回分类错误或 None。真实 Agent 错误由 Agent 自行返回。"""
         role = n.get("role")
         mode = self.run.get("fail_mode", "off")
+        if mode in ("test", "test_persistent") and n.get("rollback_to"):
+            if mode == "test":
+                self.run["fail_mode"] = "off"
+            return make_error(
+                "E-TEST-FAIL", "验收用例失败：预期结果与实际结果不一致",
+                gate={"format": "pass", "compile": "pass", "review": "fail"})
         if mode in ("timeout", "timeout_persistent") and role == "coder":
             if mode == "timeout":
                 self.run["fail_mode"] = "off"
@@ -3333,7 +3393,7 @@ class Engine:
             return make_error("E-TIMEOUT",
                               "节点执行超过 %s 秒时限，模拟超时" % (timeout if timeout else "默认"),
                               gate={"format": "skip", "compile": "skip", "review": "skip"})
-        if mode != "off" and role == "coder":
+        if mode in ("single", "persistent") and role == "coder":
             if mode == "single":
                 self.run["fail_mode"] = "off"
             return make_error("E-COMPILE", "src/login.py 第 42 行 NameError，依赖未解析",
@@ -3378,12 +3438,122 @@ class Engine:
         self._set_status(n, "SUCCESS", msg)
         n["logs"].append("✓ 节点完成，耗时 %.1fs" % n["duration"])
 
-    def _fail(self, n, error):
+    def _rollback_scope(self, target_id):
+        """返回回退目标及其全部下游；不修改图，也不沿入边影响无关上游。"""
+        outgoing = {}
+        for edge in self.run.get("edges") or []:
+            outgoing.setdefault(edge.get("source"), []).append(edge.get("target"))
+        seen, stack = set(), [target_id]
+        while stack:
+            node_id = stack.pop()
+            if node_id in seen or node_id not in self.run["nodes"]:
+                continue
+            seen.add(node_id)
+            stack.extend(outgoing.get(node_id, []))
+        return seen
+
+    def _controlled_rollback(self, n, error, failure_output=None):
+        """测试确认失败后回到指定编码节点；达到上限时转人工。
+
+        调用方持有引擎锁，因此重置、取消旧执行令牌和恢复调度是一个原子步骤。
+        """
+        if error.get("code") != "E-TEST-FAIL" or not n.get("rollback_to"):
+            return False
+        target_id = n.get("rollback_to")
+        target = self.run["nodes"].get(target_id)
+        if not target:
+            return False
+
+        used = int(n.get("rollback_count") or 0)
+        maximum = max(0, int(n.get("max_rollbacks", 2) or 0))
+        report = _clone(failure_output or {
+            "artifact": n.get("out_schema") or "test-v1",
+            "summary": error.get("reason") or "测试未通过",
+            "error_code": error.get("code"),
+        })
+        history = n.setdefault("rollback_history", [])
+        record = {
+            "round": used + 1,
+            "at": round(self.run.get("elapsed") or 0.0, 2),
+            "target": target_id,
+            "error_code": error.get("code"),
+            "reason": error.get("reason") or "测试未通过",
+            "report": report,
+        }
+
+        if used >= maximum:
+            record["exhausted"] = True
+            history.append(record)
+            n["output"] = report
+            n["logs"].append("✗ 已达到最大回退轮数 %d，保留失败报告并转人工" % maximum)
+            self._set_status(n, "WAITING_HUMAN", "回退轮数耗尽，等待人工处理")
+            self.run["status"] = "WAITING_HUMAN"
+            self.run["stats"]["human_waits"] += 1
+            self._emit("rollback.exhausted", n["id"],
+                       "测试仍未通过，已达到最大回退轮数 %d，转人工处理" % maximum)
+            self._emit("human.escalated", n["id"],
+                       "测试回退耗尽，失败报告已保留，流程暂停等待人工处理")
+            return True
+
+        round_no = used + 1
+        n["rollback_count"] = round_no
+        affected = self._rollback_scope(target_id)
+        affected.add(n["id"])
+        record["reset_nodes"] = sorted(affected)
+        history.append(record)
+
+        # 先让所有旧执行令牌失效；工作线程即使稍后返回，也无法覆盖新一轮状态。
+        for node_id in affected:
+            item = self.run["nodes"][node_id]
+            if item.get("executing") and item.get("attempts"):
+                attempt = item["attempts"][-1]
+                if attempt.get("result") == "running":
+                    attempt["result"] = "invalidated"
+                    attempt["ended"] = round(self.run.get("elapsed") or 0.0, 2)
+                    attempt["error_code"] = "E-ROLLBACK"
+            item["executing"] = False
+            item.pop("exec_token", None)
+            item.pop("exec_started", None)
+
+        for node_id in affected:
+            item = self.run["nodes"][node_id]
+            item["retry_count"] = 0
+            item["gate"] = {}
+            item["output"] = None
+            item["remaining"] = 0.0
+            item["started_at"] = None
+            item["finished_at"] = None
+            item["branch_taken"] = None
+            message = ("测试失败，回退后等待重新编码" if node_id == target_id
+                       else "上游代码回退，等待新一轮结果")
+            self._set_status(item, "PENDING", message)
+
+        # 被重置的条件节点会重新选择分支，恢复其出边的初始可用状态。
+        for edge in self.run.get("edges") or []:
+            if edge.get("source") in affected:
+                edge["active"] = True
+        self.run["artifacts"] = [a for a in (self.run.get("artifacts") or [])
+                                 if a.get("node") not in affected]
+        self.run["stats"]["rollbacks"] += 1
+        n["logs"].append("↩ 测试未通过，回退到 %s，第 %d/%d 轮" %
+                         (target_id, round_no, maximum))
+        target["logs"].append("↩ 收到 %s 的失败报告，开始第 %d 轮修正" %
+                              (n["id"], round_no))
+        self.run["status"] = "RUNNING"
+        self._emit("rollback.started", n["id"],
+                   "测试未通过，回退到编码节点 %s，第 %d/%d 轮" %
+                   (target_id, round_no, maximum))
+        return True
+
+    def _fail(self, n, error, failure_output=None):
         code = error.get("code", "E-AGENT")
         label = error.get("label", code)
         reason = error.get("reason", "")
         n["message"] = "%s：%s" % (label, reason)
         self._set_status(n, "FAILED", n["message"])
+
+        if self._controlled_rollback(n, error, failure_output):
+            return
 
         # 不可重试错误：不消耗重试次数，直接转人工（人工可重试/跳过）
         if not error.get("retryable", True):
