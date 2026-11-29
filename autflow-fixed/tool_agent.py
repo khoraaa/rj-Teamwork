@@ -177,24 +177,32 @@ def parse_test_output(text):
     text = text or ""
     passed = total = 0
     found = False
-    for pat in (r"(\d+) passed[^\d]*(\d+) failed", r"(\d+) failed[^\d]*(\d+) passed"):
-        m = re.search(pat, text)
+    m = re.search(r"(\d+) passed[^\d]*(\d+) failed", text)
+    if m:
+        passed, failed = int(m.group(1)), int(m.group(2))
+        total = passed + failed
+        found = True
+    if not found:
+        m = re.search(r"(\d+) failed[^\d]*(\d+) passed", text)
         if m:
-            a, b = int(m.group(1)), int(m.group(2))
-            failed = a if "failed" in m.group(0)[:6] else b
-            passed = b if failed == a else a
+            failed, passed = int(m.group(1)), int(m.group(2))
             total = passed + failed
             found = True
-            break
+    # pytest 全部失败时摘要只有 "N failed"，仍属于明确的用例失败。
+    if not found:
+        m = re.search(r"(\d+) failed(?:\s|,|$)", text)
+        if m:
+            passed, total = 0, int(m.group(1))
+            found = True
     if not found:
         m = re.search(r"(\d+) passed", text)
         if m:
             passed = total = int(m.group(1))
             found = True
     if not found:
-        m = re.search(r"Tests:\s*(\d+) passed,\s*(\d+) total", text)
+        m = re.search(r"Tests:\s*(?:(\d+) failed,\s*)?(\d+) passed,\s*(\d+) total", text)
         if m:
-            passed, total = int(m.group(1)), int(m.group(2))
+            passed, total = int(m.group(2)), int(m.group(3))
             found = True
     if not found:
         m = re.search(r"Ran (\d+) tests?", text)      # 标准库 unittest
@@ -565,12 +573,13 @@ class ToolAgent:
                            acceptance_results=checks,
                            merged=bool(ok))
             if not res["ok"]:
+                code = "E-TEST-FAIL" if (total and passed < total) else "E-REVIEW"
                 return {"ok": False, "output": payload,
-                        "error": {"code": "E-REVIEW",
+                        "error": {"code": code,
                                   "reason": "测试失败：%s 退出码 %s" % (cmd, res["code"])}}
             if total and passed < total:
                 return {"ok": False, "output": payload,
-                        "error": {"code": "E-REVIEW",
+                        "error": {"code": "E-TEST-FAIL",
                                   "reason": "通过 %d/%d 条测试" % (passed, total)}}
 
         if schema == "scan-v1":

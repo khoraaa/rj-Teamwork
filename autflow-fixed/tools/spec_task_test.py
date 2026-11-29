@@ -94,11 +94,25 @@ def main():
 
     valid, errors, _, _ = server.validate_workflow(definition)
     check(valid, "任务清单与 DAG 节点一一对应")
+    rollback_nodes = [n for n in definition["nodes"] if n.get("rollback_to")]
+    check(rollback_nodes, "测试任务带有显式 rollback_to 映射")
+    check(all(next(x for x in definition["nodes"] if x["id"] == n["rollback_to"])
+              .get("role") == "coder" for n in rollback_nodes),
+          "每个回退目标都是对应的编码节点")
+    check(all(not any(e.get("source") == n["id"] and e.get("target") == n["rollback_to"]
+                      for e in definition["edges"]) for n in rollback_nodes),
+          "受控回退没有给 DAG 增加反向边")
     broken = server._clone(definition)
     broken["nodes"] = [n for n in broken["nodes"] if n.get("task_id") != tasks[0]["id"]]
     valid_broken, broken_errors, _, _ = server.validate_workflow(broken)
     check(not valid_broken and any(e["code"] == "E-TASK-NODE" for e in broken_errors),
           "删除任务节点后校验拒绝悬空任务")
+    bad_rollback = server._clone(definition)
+    mapped = next(n for n in bad_rollback["nodes"] if n.get("rollback_to"))
+    mapped["rollback_to"] = bad_rollback["nodes"][-1]["id"]
+    valid_rollback, rollback_errors, _, _ = server.validate_workflow(bad_rollback)
+    check(not valid_rollback and any(e["code"] == "E-ROLLBACK" for e in rollback_errors),
+          "回退目标不是测试节点上游时校验拒绝（E-ROLLBACK）")
 
     verification = next(t for t in tasks if t["kind"] == "verification")
     test_output = server._mock_output(
