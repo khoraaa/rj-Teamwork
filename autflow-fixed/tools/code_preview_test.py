@@ -1,13 +1,14 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""Focused tests for the substep code viewer.
+"""Focused tests for the substep code viewer and the codegen path.
 
 行为契约：
-  1. 本次运行真的写了文件 → 直接读文件，绝不调用模型；
-  2. 模拟运行没写文件 → 按子步骤生成一次并缓存，再点同一子步骤只读缓存；
-  3. 模型返回空内容 → 502，消息里带 finish_reason，方便判断是不是 max_tokens 太小；
-  4. 越界路径 → 400，且不会触发生成；
-  5. 没配模型 → 400，提示先去「模型」里配置。
+  1. 代码由节点执行时生成并写进 run 工作区；预览只读文件，绝不调用模型；
+  2. 模拟运行没写文件 → 404 + 原因，不生成、不缓存；
+  3. 越界路径 → 400，且不会触发生成；
+  4. 没配模型时 _generate_step_code 抛 LLMNotConfigured，消息可操作；
+  5. 配置了模型且是代码节点 → _agent_kind 返回 codegen；
+  6. _run_codegen 真实落盘，并把旧内容快照到 file_history。
 """
 
 import json
@@ -40,14 +41,13 @@ class CodePreviewTest(unittest.TestCase):
         self._old_agent = server.ENGINE.cfg.get("agent")
         self._old_archive = server.ARCHIVE.runs
         server.ARCHIVE.runs = []
-        if os.path.isdir(server.PREVIEW_CACHE_DIR):
-            shutil.rmtree(server.PREVIEW_CACHE_DIR)
         server.ENGINE.wf = {
             "workflow_id": "preview-test",
             "tasks": [{
                 "id": "T1", "title": "实现登录", "phase": "编码",
                 "files": ["src/login.py"],
-                "steps": [{"title": "编写登录逻辑", "how": "校验用户名和密码"}],
+                "steps": [{"title": "编写登录逻辑", "how": "校验用户名和密码",
+                           "file": "src/login.py"}],
             }],
             "nodes": [{"id": "N1", "type": "agent", "task_id": "T1"}],
             "edges": [],
@@ -56,11 +56,13 @@ class CodePreviewTest(unittest.TestCase):
         if os.path.isdir(self.ws_dir):
             shutil.rmtree(self.ws_dir)
         os.makedirs(self.ws_dir, exist_ok=True)
+        server.ENGINE.run.clear()
         server.ENGINE.run.update({
             "run_id": self.RUN_ID,
             "status": "WAITING_HUMAN",
             "workspace": self.ws_dir,
             "definition": server.ENGINE.wf,
+            "tasks": server.ENGINE.wf["tasks"],
         })
 
     def tearDown(self):
@@ -103,7 +105,10 @@ class CodePreviewTest(unittest.TestCase):
     def model_settings(self):
         return mock.patch.dict(
             server.SETTINGS.data,
-            {"base_url": "http://model.invalid/v1", "api_key": "test-key", "model": "m"})
+            {"base_url": "http://model.invalid/v1", "api_key": "test-key",
+             "model": "m", "mode": "llm"})
+
+    # ---------- 预览只读文件 ----------
 
     def test_reads_workspace_file_without_model_call(self):
         self.write_file("src/login.py", "def login(u, p):\n    return True\n")
@@ -119,51 +124,23 @@ class CodePreviewTest(unittest.TestCase):
         self.assertFalse(body["executed"])
         chat.assert_not_called()
 
-    def test_generates_once_then_reads_cache(self):
-        reply = {"content": "```python\ndef login(u, p):\n    return u == 'a'\n```",
-                 "finish": "stop"}
-        with self.model_settings(), mock.patch.object(
-                server.LLM, "chat", return_value=reply) as chat:
-            status, first = self.post_preview({
-                "run_id": self.RUN_ID, "task_id": "T1", "step_index": 0, "generate": 1})
-            status2, second = self.post_preview({
+    def test_missing_file_does_not_call_model(self):
+        with mock.patch.object(server.LLM, "chat") as chat:
+            status, body = self.post_preview({
                 "run_id": self.RUN_ID, "task_id": "T1", "step_index": 0})
 
-        self.assertEqual(status, 200)
-        self.assertEqual(first["source"], "generated")
-        self.assertIn("def login", first["code"])
-        self.assertNotIn("```", first["code"])
-        self.assertFalse(first["executed"])
-        self.assertEqual(status2, 200)
-        self.assertEqual(second["source"], "cache")
-        self.assertEqual(second["code"], first["code"])
-        self.assertEqual(chat.call_count, 1)
+        self.assertEqual(status, 404)
+        self.assertTrue(body["missing"])
+        self.assertIn("工作区", body["message"])
+        self.assertEqual(body["task_files"], ["src/login.py"])
+        chat.assert_not_called()
 
-    def test_empty_model_content_reports_finish_reason(self):
-        with self.model_settings(), mock.patch.object(
-                server.LLM, "chat", return_value={"content": "", "finish": "length"}) as chat:
-            status, body = self.post_preview({
-                "run_id": self.RUN_ID, "task_id": "T1", "step_index": 0, "generate": 1})
-
-        self.assertEqual(status, 502)
-        self.assertFalse(body["ok"])
-        self.assertIn("finish_reason=length", body["message"])
-        self.assertEqual(chat.call_count, 2)  # 空返回会用短提示词重试一次
-
-    def test_missing_model_config_is_actionable(self):
-        with mock.patch.dict(server.SETTINGS.data, {"base_url": "", "api_key": ""}):
-            status, body = self.post_preview({
-                "run_id": self.RUN_ID, "task_id": "T1", "step_index": 0, "generate": 1})
-
-        self.assertEqual(status, 400)
-        self.assertIn("模型", body["message"])
-
-    def test_path_escape_is_rejected_without_generation(self):
+    def test_path_escape_is_rejected(self):
         outside = os.path.join(os.path.dirname(self.ws_dir), "secret.py")
         with open(outside, "w", encoding="utf-8") as f:
             f.write("TOP SECRET")
         server.ENGINE.wf["tasks"][0]["files"] = ["../secret.py"]
-        with self.model_settings(), mock.patch.object(server.LLM, "chat") as chat:
+        with mock.patch.object(server.LLM, "chat") as chat:
             status, body = self.post_preview({
                 "run_id": self.RUN_ID, "task_id": "T1", "step_index": 0})
 
@@ -198,10 +175,58 @@ class CodePreviewTest(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertIn("没有关联", body["message"])
 
-    def test_default_agent_selection_stays_mock(self):
-        server.ENGINE.cfg["agent"] = "llm"
-        with mock.patch.object(server, "LOCAL_CODE_EXECUTION_ENABLED", False):
-            self.assertEqual(server.ENGINE._agent_kind({"id": "N1", "role": "coder"}), "mock")
+    # ---------- 代码在节点执行时生成 ----------
+
+    def test_agent_kind_uses_codegen_when_model_configured(self):
+        with self.model_settings(), mock.patch.object(server, "LOCAL_CODE_EXECUTION_ENABLED", False):
+            kind = server.ENGINE._agent_kind({"id": "N1", "task_id": "T1", "role": "coder"})
+        self.assertEqual(kind, "codegen")
+
+    def test_agent_kind_without_task_files_stays_mock(self):
+        with self.model_settings(), mock.patch.object(server, "LOCAL_CODE_EXECUTION_ENABLED", False):
+            kind = server.ENGINE._agent_kind({"id": "N1", "role": "coder"})
+        self.assertEqual(kind, "mock")
+
+    def test_run_codegen_writes_files_and_snapshots_history(self):
+        self.write_file("src/login.py", "# old version\n")
+        reply = {"content": "```python\ndef login(u, p):\n    return u == p\n```",
+                 "finish": "stop"}
+        ctx = {
+            "node": {"id": "N1"},
+            "task": server.ENGINE.wf["tasks"][0],
+            "workspace": self.ws_dir,
+            "ai_id": None,
+        }
+        with self.model_settings(), mock.patch.object(server.LLM, "chat", return_value=reply):
+            result = server.ENGINE._run_codegen(ctx)
+
+        self.assertTrue(result.ok, getattr(result.error, "message", result.error))
+        self.assertEqual(result.output["files"], ["src/login.py"])
+        with open(os.path.join(self.ws_dir, "src", "login.py"), encoding="utf-8") as f:
+            written = f.read()
+        self.assertIn("def login", written)
+        self.assertNotIn("```", written)
+        snap = server._latest_history_text(self.RUN_ID, "src/login.py")
+        self.assertIn("# old version", snap[1])
+
+    def test_generate_step_code_reports_empty_content(self):
+        task = server.ENGINE.wf["tasks"][0]
+        step = task["steps"][0]
+        with self.model_settings(), mock.patch.object(
+                server.LLM, "chat", return_value={"content": "", "finish": "length"}):
+            with self.assertRaises(server.llm_client.LLMError) as ctx:
+                server._generate_step_code(task, step, "src/login.py")
+        self.assertIn("finish_reason=length", ctx.exception.message)
+
+    def test_generate_step_code_without_model_is_actionable(self):
+        task = server.ENGINE.wf["tasks"][0]
+        step = task["steps"][0]
+        with mock.patch.dict(server.SETTINGS.data, {"base_url": "", "api_key": ""}):
+            with self.assertRaises(server.llm_client.LLMNotConfigured) as ctx:
+                server._generate_step_code(task, step, "src/login.py")
+        self.assertIn("模型", ctx.exception.message)
+
+    # ---------- 符号与切片 ----------
 
     def test_symbols_index_is_returned(self):
         self.write_file("src/login.py",
@@ -212,7 +237,7 @@ class CodePreviewTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("Auth", names)
         self.assertIn("login", names)
-        self.assertEqual(body["granularity"], "file")   # 该步骤没有计划符号，整份返回
+        self.assertEqual(body["granularity"], "file")
         self.assertIsNone(body["slice"])
         self.assertEqual(body["strategy"], "indent")
 
@@ -234,7 +259,6 @@ class CodePreviewTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(body["symbols"], [])
         self.assertEqual(body["granularity"], "file")
-
 
     def test_step_returns_only_its_own_symbol(self):
         self.write_file("src/login.py",
@@ -264,7 +288,6 @@ class CodePreviewTest(unittest.TestCase):
         self.assertEqual(body["granularity"], "file")
         self.assertIsNone(body["slice"])
 
-
     def test_whole_can_switch_to_any_task_file(self):
         self.write_file("src/login.py", "# login\n")
         self.write_file("src/user.py", "# user store\n")
@@ -293,16 +316,115 @@ class CodePreviewTest(unittest.TestCase):
         chat.assert_not_called()
 
 
-    def test_missing_file_does_not_call_model_by_default(self):
-        with mock.patch.object(server.LLM, "chat") as chat:
-            status, body = self.post_preview({
-                "run_id": self.RUN_ID, "task_id": "T1", "step_index": 0})
+    def test_run_codegen_generates_one_call_per_step(self):
+        task = server.ENGINE.wf["tasks"][0]
+        task["steps"] = [
+            {"title": "建用户表", "file": "src/login.py", "symbols": ["class User"]},
+            {"title": "写登录服务", "file": "src/login.py", "symbols": ["def login"]},
+        ]
+        replies = [
+            {"content": "class User:\n    pass\n", "finish": "stop"},
+            {"content": "def login(u, p):\n    return True\n", "finish": "stop"},
+        ]
+        ctx = {"node": {"id": "N1"}, "task": task,
+               "workspace": self.ws_dir, "ai_id": None}
+        with self.model_settings(), mock.patch.object(
+                server.LLM, "chat", side_effect=replies) as chat:
+            result = server.ENGINE._run_codegen(ctx)
 
-        self.assertEqual(status, 404)
-        self.assertTrue(body["missing"])
-        self.assertIn("模拟运行不写盘", body["message"])
-        self.assertEqual(body["task_files"], ["src/login.py"])
-        chat.assert_not_called()
+        self.assertTrue(result.ok, getattr(result.error, "message", result.error))
+        self.assertEqual(chat.call_count, 2)
+        self.assertEqual(len(result.output["steps"]), 2)
+        first, second = result.output["steps"]
+        self.assertEqual(first["title"], "建用户表")
+        self.assertLess(first["end"], second["start"])
+        with open(os.path.join(self.ws_dir, "src", "login.py"), encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("class User", text)
+        self.assertIn("def login", text)
+
+    def test_retry_step_replaces_only_that_step(self):
+        self.write_file("src/login.py",
+                        "class User:\n    pass\n\n\ndef login(u, p):\n    return False\n")
+        node = {
+            "id": "N1", "task_id": "T1", "name": "登录", "status": "WAITING_REVIEW",
+            "logs": [], "files": [], "output": {"artifact": "code-result-v1", "loc": 6},
+            "steps_state": [
+                {"index": 0, "title": "建用户表", "file": "src/login.py",
+                 "start": 1, "end": 2, "lines": 2,
+                 "code": "class User:\n    pass", "feedback_history": []},
+                {"index": 1, "title": "登录服务", "file": "src/login.py",
+                 "start": 4, "end": 6, "lines": 3,
+                 "code": "def login(u, p):\n    return False", "feedback_history": []},
+            ],
+            "review_status": "pending", "review_history": [], "attempts": [],
+        }
+        server.ENGINE.run["nodes"] = {"N1": node}
+        with self.model_settings(), mock.patch.object(
+                server.ENGINE, "_ai_for", return_value=None), mock.patch.object(
+                server.LLM, "chat",
+                return_value={"content": "def login(u, p):\n    return u == p\n",
+                              "finish": "stop"}):
+            ok, msg = server.ENGINE.retry_step("N1", 1, "密码要比较哈希")
+
+        self.assertTrue(ok, msg)
+        with open(os.path.join(self.ws_dir, "src", "login.py"), encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("class User", text)
+        self.assertIn("u == p", text)
+        self.assertNotIn("return False", text)
+        self.assertEqual(node["steps_state"][1]["lines"], 2)
+        self.assertEqual(node["steps_state"][0]["start"], 1)
+        self.assertTrue(node["steps_state"][1]["feedback_history"])
+
+
+    def test_step_mode_pauses_then_resumes_on_approve(self):
+        task = {"id": "T1", "title": "登录", "files": ["src/login.py"],
+                "steps": [{"title": "建模型", "file": "src/login.py"},
+                          {"title": "写服务", "file": "src/login.py"}]}
+        node = {"id": "N1", "task_id": "T1", "name": "登录", "status": "RUNNING",
+                "logs": [], "files": [], "output": {}, "review_history": [],
+                "steps_state": [], "steps_plan": [], "review_step": 0}
+        saved_run = server.ENGINE.run
+        server.ENGINE.run = {"run_id": "RUN-STEP-1", "review_policy": "step",
+                             "status": "WAITING_HUMAN",
+                             "workspace": self.ws_dir, "elapsed": 0, "stats": {},
+                             "nodes": {"N1": node}, "events": [], "seq": 0,
+                             "review_history": []}
+        replies = [
+            {"content": "class User:\n    pass\n", "finish": "stop"},
+            {"content": "def login(u, p):\n    return True\n", "finish": "stop"},
+        ]
+        try:
+            with self.model_settings(), mock.patch.object(
+                    server.LLM, "chat", side_effect=replies) as chat, \
+                    mock.patch.object(server.ENGINE, "_ensure_loop"):
+                result = server.ENGINE._run_codegen(
+                    {"node": node, "task": task, "workspace": self.ws_dir, "ai_id": None})
+                self.assertTrue(result.ok, getattr(result.error, "message", result.error))
+                self.assertEqual(chat.call_count, 1)
+                self.assertEqual(len(result.output["steps"]), 1)
+                self.assertFalse(os.path.exists(os.path.join(self.ws_dir, "src", "login.py")))
+
+                node["steps_state"] = result.output["steps"]
+                node["status"] = "WAITING_REVIEW"
+                ok, msg = server.ENGINE.approve_review("N1")
+                self.assertTrue(ok, msg)
+                self.assertEqual(node["review_step"], 1)
+                self.assertEqual(node["status"], "WAITING_REVIEW")
+                self.assertEqual(chat.call_count, 2)
+                with open(os.path.join(self.ws_dir, "src", "login.py"), encoding="utf-8") as f:
+                    self.assertIn("class User", f.read())
+
+                ok, msg = server.ENGINE.approve_review("N1")
+                self.assertTrue(ok, msg)
+                self.assertEqual(node["status"], "SUCCESS")
+                with open(os.path.join(self.ws_dir, "src", "login.py"), encoding="utf-8") as f:
+                    text = f.read()
+                self.assertIn("class User", text)
+                self.assertIn("def login", text)
+        finally:
+            server.ENGINE.run = saved_run
 
 
 if __name__ == "__main__":

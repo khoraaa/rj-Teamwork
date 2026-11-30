@@ -11,6 +11,7 @@
 """
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -24,6 +25,7 @@ SERVER = os.path.join(ROOT, "server.py")
 
 PASS, FAIL = [], []
 BASE = ""
+DATA_DIR = ""
 
 
 def check(cond, label):
@@ -41,8 +43,10 @@ def free_port():
 
 
 def start_server():
+    global DATA_DIR
     port = free_port()
     data_dir = tempfile.mkdtemp(prefix="autflow-review-")
+    DATA_DIR = data_dir
     env = dict(os.environ)
     env["AUTFLOW_DATA_DIR"] = data_dir
     for key in ("AUTFLOW_LLM_BASE_URL", "AUTFLOW_LLM_API_KEY", "AUTFLOW_LLM_MODE"):
@@ -63,14 +67,29 @@ def call(path, body=None, method=None, timeout=60):
         return json.loads(resp.read().decode("utf-8"))
 
 
-def wait_for(pred, timeout=25.0, interval=0.2):
+def wait_for(pred, timeout=25.0, interval=0.2, on_wait=None):
     deadline = time.time() + timeout
     while time.time() < deadline:
         state = call("/api/state")
+        if on_wait:
+            on_wait(state)
         if pred(state):
             return state
         time.sleep(interval)
     return call("/api/state")
+
+
+def pass_approvals(state):
+    """默认模板里有审批门：测试里直接批掉，避免把“审核”和“审批”混在一起看。"""
+    for n in (state.get("nodes") or []):
+        if n.get("type") != "approval":
+            continue
+        if n.get("status") == "WAITING_HUMAN":
+            try:
+                call("/api/nodes/%s/approval" % n["id"],
+                     {"action": "approve", "comment": "测试自动通过"}, timeout=10)
+            except Exception:
+                pass
 
 
 def nodes_of(state):
@@ -93,16 +112,40 @@ def main():
             except Exception:
                 time.sleep(0.1)
 
-        # 0) 不开审核：跑到结束都不会出现 WAITING_REVIEW
+        # 0) 先建一份带任务的规格：审核对象是“实现节点”，默认模板没有任务文件
+        spec = {
+            "name": "审核冒烟",
+            "summary": "两个模块，验证逐功能审核",
+            "body": "用户注册与登录",
+            "modules": [
+                {"id": "M1", "name": "用户注册",
+                 "goal": "实现用户注册：建用户表、密码哈希、注册接口",
+                 "priority": "P0",
+                 "acceptance": ["重复邮箱返回 409", "密码只存哈希"]},
+                {"id": "M2", "name": "登录",
+                 "goal": "实现登录接口与令牌签发",
+                 "priority": "P1",
+                 "acceptance": ["密码错误返回 401"]},
+            ],
+            "constraints": ["不新增第三方依赖"],
+        }
+        saved = call("/api/specs", spec)
+        sid = (saved.get("spec") or {}).get("id")
+        check(bool(sid), "测试规格已保存（%s）" % sid)
+        plan = call("/api/specs/%s/plan" % sid, {"template": "default"})
+        check(plan.get("ok"), "规格已编排成工作流")
+
+        # 1) 不开审核：跑到结束都不会出现 WAITING_REVIEW
         call("/api/run/start", {"speed": 8, "demo": False, "review_policy": "off"})
         state = wait_for(lambda s: s.get("run", {}).get("status") in
-                         ("SUCCESS", "FAILED"), timeout=60)
+                         ("SUCCESS", "FAILED", "WAITING_HUMAN"), timeout=60,
+                         on_wait=pass_approvals)
         check(not pending(state), "不开审核时没有待审节点")
 
-        # 1) 开审核：实现节点停下等审
+        # 2) 开审核：实现节点停下等审
         call("/api/run/reset", {})
         call("/api/run/start", {"speed": 8, "demo": False, "review_policy": "per_feature"})
-        state = wait_for(lambda s: pending(s), timeout=40)
+        state = wait_for(lambda s: pending(s), timeout=60, on_wait=pass_approvals)
         waiting = pending(state)
         check(bool(waiting), "实现节点进入 WAITING_REVIEW")
         check(state.get("run", {}).get("status") == "WAITING_HUMAN",
@@ -119,6 +162,12 @@ def main():
               "审核证据带产物哈希")
         check("acceptance" in ev["evidence"] and "files" in ev["evidence"],
               "审核证据含验收对照与变更文件")
+        ev_files = ev["evidence"].get("files") or []
+        check(bool(ev_files), "证据列出了这一步要落的文件")
+        check(all(f.get("pending") or f.get("exists") for f in ev_files),
+              "文件要么有真实内容，要么明确标成待生成（不再有占位骨架）")
+        check(all(bool(f.get("note")) for f in ev_files if f.get("pending")),
+              "待生成的文件写清了原因（预生成进度 / 未配置模型）")
 
         # 3) 通过
         ok = call("/api/nodes/%s/review_approve" % target, {"comment": "看过了"})
@@ -152,10 +201,34 @@ def main():
         else:
             check(False, "第二轮待审节点出现")
 
-        # 5) 批量通过
+        # 5) 上一轮 vs 这一轮的 diff：摆好文件与历史快照，验证证据里的 diff 生成
         state = wait_for(lambda s: pending(s), timeout=60)
         waiting = pending(state)
         if waiting:
+            ev2 = call("/api/reviews/evidence", {"node_id": waiting[0]})
+            files2 = ev2["evidence"].get("files") or []
+            rel = str((files2[0] or {}).get("path") or "") if files2 else ""
+            run = state.get("run") or {}
+            ws = run.get("workspace") or ""
+            rid = run.get("run_id") or run.get("id") or ""
+            if rel and ws and rid:
+                path = os.path.join(ws, rel.replace("/", os.sep))
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w", encoding="utf-8", newline="") as fh:
+                    fh.write("def login(user, password):\n    return True\n")
+                snap = os.path.join(DATA_DIR, "file_history",
+                                    re.sub(r"[^\w.\-]", "_", rid), "v1", *rel.split("/"))
+                os.makedirs(os.path.dirname(snap), exist_ok=True)
+                with open(snap, "w", encoding="utf-8", newline="") as fh:
+                    fh.write("def login(user, password):\n    return False\n")
+                ev3 = call("/api/reviews/evidence", {"node_id": waiting[0]})
+                files3 = ev3["evidence"].get("files") or []
+                check(any(f.get("diff") for f in files3),
+                      "退回重跑后证据里有上一轮 diff")
+                check(any("+    return True" in (f.get("diff") or "") for f in files3),
+                      "diff 里能看到本轮新增的那行代码")
+            else:
+                check(False, "能定位运行工作区与目标文件")
             res = call("/api/reviews/batch", {"node_ids": waiting, "action": "approve",
                                               "by": "测试审核人"})
             check(res.get("ok") is True and res.get("done"), "批量通过返回 done")

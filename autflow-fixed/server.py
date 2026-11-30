@@ -16,6 +16,7 @@ import argparse
 import concurrent.futures
 import hashlib
 import ast
+import difflib
 import json
 import os
 import queue
@@ -132,7 +133,11 @@ NODE_FIELDS = ("id", "type", "name", "role", "deps", "status", "retry_count", "a
                "part", "part_label", "ai",
                # 逐功能人工审核：实现节点跑完后先停在这里，等人看证据再放行
                "review_required", "review_status", "review_history", "review_risk",
-               "artifact_hash", "review_comment")
+               "artifact_hash", "review_comment",
+               # 这个节点落盘的文件清单（路径/行数/哈希/是否存在），审核与查看都看它
+               "files",
+               # 逐子步骤生成的状态：每步的文件、行区间、当前片段与人工反馈历史
+               "steps_state")
 
 
 # 任务分组：比"阶段"更细的一层，画布上同组节点用同色底框圈起来
@@ -1742,6 +1747,72 @@ def _write_cache_file(path, text):
         return False
 
 
+def _read_text(path):
+    """读文本文件；不存在或读失败返回 None（空文件返回 ""）。"""
+    if not path or not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            return fh.read()
+    except OSError:
+        return None
+
+
+def _write_text(path, text):
+    """原子写文本：先写 .tmp 再替换，审核时不会读到写了一半的文件。"""
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        return False
+
+
+HISTORY_DIR = os.path.join(DATA_DIR, "file_history")
+
+
+def _history_version_path(run_id, round_no, rel):
+    """某一轮修改前的文件快照：data/file_history/<run>/v<round>/<rel>。"""
+    run_key = re.sub(r"[^\w.\-]", "_", str(run_id or "draft"))
+    parts = [p for p in str(rel).replace("\\", "/").split("/") if p not in ("", ".")]
+    if not parts or any(p == ".." for p in parts):
+        return ""
+    return os.path.join(HISTORY_DIR, run_key, "v%d" % max(1, int(round_no or 1)), *parts)
+
+
+def _latest_history_text(run_id, rel):
+    """返回（版本号, 文本）：这个文件最近一次修改前的内容。"""
+    run_key = re.sub(r"[^\w.\-]", "_", str(run_id or "draft"))
+    root = os.path.join(HISTORY_DIR, run_key)
+    if not os.path.isdir(root):
+        return 0, ""
+    versions = []
+    for name in os.listdir(root):
+        m = re.match(r"^v(\d+)$", name)
+        if m:
+            versions.append(int(m.group(1)))
+    for ver in sorted(versions, reverse=True):
+        text = _read_text(os.path.join(root, "v%d" % ver, *str(rel).replace("\\", "/").split("/")))
+        if text is not None:
+            return ver, text
+    return 0, ""
+
+
+# 逐步骤审核：未通过的代码先放在 staging，通过后才合并进工作区（物理文件）
+STAGING_DIR = os.path.join(DATA_DIR, "staging")
+
+
+def _staging_path(run_id, rel):
+    run_key = re.sub(r"[^\w.\-]", "_", str(run_id or "draft"))
+    parts = [p for p in str(rel).replace("\\", "/").split("/") if p not in ("", ".")]
+    if not parts or any(p == ".." for p in parts):
+        return ""
+    return os.path.join(STAGING_DIR, run_key, *parts)
+
+
 # 代码预生成：运行开始时在后台把每个任务文件按模型生成一次，之后查看代码直接命中缓存
 PREFETCH = {}
 PREFETCH_LOCK = threading.Lock()
@@ -1937,29 +2008,188 @@ def _preview_payload(payload, step, code, target, whole=False):
     return payload
 
 
-def _generate_step_code(task, step, target, ai_id=None):
-    """模拟运行没有落盘文件时，按任务+子步骤让模型生成一次文件内容。"""
+def _strip_fences(text):
+    """剥离 Markdown 代码围栏。围栏不配对时返回空串，由调用方报错，绝不把脏代码落盘。"""
+    raw = (text or "").strip()
+    if not raw:
+        return ""
+    blocks = re.findall(r"```[a-zA-Z0-9_+.-]*[ \t]*\r?\n(.*?)```", raw, re.S)
+    if blocks:
+        return "\n".join(b.strip("\n") for b in blocks).strip()
+    if "```" in raw:
+        return ""
+    return raw
+
+
+def _syntax_error(target, code):
+    """Python 文件用内置 ast 做语法自检；其它语言先不拦。"""
+    if not str(target or "").lower().endswith(".py"):
+        return ""
+    try:
+        ast.parse(code)
+    except SyntaxError as exc:
+        return "第 %s 行：%s" % (exc.lineno or "?", exc.msg)
+    return ""
+
+
+_STDLIB_NAMES = {
+    "os", "sys", "re", "json", "time", "datetime", "hashlib", "hmac", "uuid", "random",
+    "typing", "collections", "itertools", "functools", "math", "base64", "secrets",
+    "pathlib", "dataclasses", "enum", "abc", "logging", "sqlite3", "http", "urllib",
+    "unittest", "pytest", "asyncio", "threading", "subprocess", "shutil", "tempfile",
+    "contextlib", "decimal", "string", "copy", "traceback", "inspect", "types",
+    "fastapi", "pydantic", "sqlalchemy", "flask", "requests", "jwt", "bcrypt",
+}
+
+
+def _defined_names(code):
+    """文件里已经定义/导入的名字，用于判断缺不缺 import。"""
+    names = set()
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return names
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, ast.Assign):
+            for t in node.targets:
+                if isinstance(t, ast.Name):
+                    names.add(t.id)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for a in node.names:
+                names.add(a.asname or a.name.split(".")[0])
+    return names
+
+
+def _module_path(rel):
+    """src/m1/models.py → src.m1.models"""
+    parts = [p for p in str(rel or "").replace("\\", "/").split("/") if p]
+    if parts and parts[-1].endswith(".py"):
+        parts[-1] = parts[-1][:-3]
+    if parts and parts[-1] == "__init__":
+        parts = parts[:-1]
+    return ".".join(parts)
+
+
+def _auto_import(code, target, index):
+    """把片段里用到、但既没定义也没导入的已知符号补上 import。
+
+    index: {符号名: 相对文件路径}，只包含工作区里真实存在的符号，避免瞎猜。
+    """
+    if not str(target or "").lower().endswith(".py"):
+        return code
+    defined = _defined_names(code)
+    used = set()
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return code
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            used.add(node.id)
+    missing = []
+    for name in sorted(used - defined - _STDLIB_NAMES):
+        rel = index.get(name)
+        if not rel or rel == target:
+            continue
+        module = _module_path(rel)
+        if not module:
+            continue
+        missing.append((module, name))
+    if not missing:
+        return code
+    lines = code.splitlines()
+    head = ["from %s import %s" % (m, n) for m, n in sorted(set(missing))]
+    # 插在模块 docstring 之后，保持文件头整洁
+    at = 0
+    if lines and lines[0].lstrip().startswith(('"""', "'''")):
+        quote = lines[0].lstrip()[:3]
+        at = 1
+        while at < len(lines) and quote not in lines[at]:
+            at += 1
+        at = min(at + 1, len(lines))
+    block = head + ([""] if at < len(lines) else [])
+    return "\n".join(lines[:at] + block + lines[at:])
+
+
+def _append_snippet(text, snippet):
+    body = (text or "").rstrip()
+    piece = (snippet or "").strip("\n")
+    if not body:
+        return piece + "\n"
+    return body + "\n\n\n" + piece + "\n"
+
+
+def _replace_range(text, start, end, snippet):
+    """把 1 起闭区间的代码替换成 snippet。"""
+    lines = (text or "").splitlines()
+    if start < 1 or end < start or start > len(lines):
+        return ""
+    new = lines[:start - 1] + (snippet or "").strip("\n").splitlines() + lines[end:]
+    return "\n".join(new) + "\n"
+
+
+STEP_LANG = {".py": "python", ".js": "javascript", ".ts": "typescript",
+             ".java": "java", ".go": "go", ".sql": "sql", ".rb": "ruby",
+             ".php": "php", ".cs": "csharp", ".rs": "rust", ".vue": "vue"}
+
+
+def _generate_step_code(task, step, target, ai_id=None, prior="", feedback="",
+                        previous="", mode="file"):
+    """让模型生成一段代码。
+
+    mode="snippet"：只生成当前子步骤的片段，prompt 里带上同文件已生成的代码、
+    上一步的错误代码和人工反馈，并强约束“不越权写别的子步骤”。
+    """
     conf = SETTINGS.spec(ai_id) if ai_id else SETTINGS.data
     if not (conf.get("base_url") and conf.get("api_key")):
         raise llm_client.LLMNotConfigured(
-            "查看代码需要先在页面右上角「模型」配好 base_url 与 API Key，然后重新点一次")
+            "还没配置模型：点右上角「模型」填好 base_url 与 API Key，再重试这个子步骤")
     doing = step.get("what") or step.get("title") or ""
     how = step.get("how") or ""
-    done = step.get("done_when") or ""
+    done = step.get("done_when") or step.get("assertion") or ""
+    symbols = "、".join(str(s) for s in (step.get("symbols") or [])[:6])
     acceptance = "；".join(str(a) for a in (task.get("acceptance") or [])[:4])
-    messages = [
-        {"role": "system", "content": "你是资深工程师。只输出目标文件的完整源码，"
-                                      "不要解释、不要 Markdown 围栏。"},
-        {"role": "user", "content":
-            "目标文件：%s\n任务：%s\n这一步：%s\n怎么做：%s\n验收：%s\n完成标准：%s\n\n"
-            "请给出可直接写入 %s 的完整代码。"
-            % (target, task.get("title") or "", doing, how, acceptance, done, target)},
-    ]
+    ext = os.path.splitext(str(target or ""))[1].lower()
+    lang = STEP_LANG.get(ext, "")
+    if mode == "snippet":
+        system = ("你是资深工程师。只输出当前子步骤这一段代码，不要整文件、不要解释、"
+                  "不要 Markdown 围栏。不要重复已经存在的代码，也不要实现别的子步骤。")
+        parts = [
+            "目标文件：%s" % target,
+            "任务：%s" % (task.get("title") or ""),
+            "当前子步骤：%s" % doing,
+            "怎么做：%s" % how,
+            "必须产出：%s" % (symbols or "完成该子步骤所需的最小代码"),
+            "局部验收：%s" % (done or acceptance or "无"),
+            "硬性约束：只写这个子步骤；不要写 import 以外的其他子步骤；"
+            "不要输出解释；不要写测试；不超过 60 行。",
+        ]
+        if prior.strip():
+            parts.append("同一个文件里已经写好的代码（不要重复，直接复用其中的名字）：\n"
+                         "```%s\n%s\n```" % (lang, prior.strip()[-6000:]))
+        if previous.strip():
+            parts.append("你上一次为这个子步骤生成的代码（有问题，需要改）：\n"
+                         "```%s\n%s\n```" % (lang, previous.strip()[-4000:]))
+        if feedback.strip():
+            parts.append("人工修改意见（必须逐条落实）：%s" % feedback.strip()[:1500])
+        parts.append("只输出要追加到 %s 的这一段代码。" % target)
+        messages = [{"role": "system", "content": system},
+                    {"role": "user", "content": "\n\n".join(parts)}]
+    else:
+        messages = [
+            {"role": "system", "content": "你是资深工程师。只输出目标文件的完整源码，"
+                                          "不要解释、不要 Markdown 围栏。"},
+            {"role": "user", "content":
+                "目标文件：%s\n任务：%s\n这一步：%s\n怎么做：%s\n验收：%s\n完成标准：%s\n\n"
+                "请给出可直接写入 %s 的完整代码。"
+                % (target, task.get("title") or "", doing, how, acceptance, done, target)},
+        ]
     finish = ""
     saw_reasoning = False
     for attempt in range(2):
-        if attempt:
-            # 第一次空返回时用更短的提示词再试一次：有的模型会因为上下文太长而不吐内容
+        if attempt and mode != "snippet":
             messages = [
                 {"role": "system", "content": "只输出完整源码，不要任何解释。"},
                 {"role": "user", "content": "文件：%s\n要求：%s\n%s\n直接输出文件内容。"
@@ -1970,9 +2200,12 @@ def _generate_step_code(task, step, target, ai_id=None):
         finish = reply.get("finish") or ""
         if reply.get("reasoning"):
             saw_reasoning = True
-        code = (reply.get("content") or "").strip()
-        code = re.sub(r"^```[a-zA-Z0-9_+-]*\s*\n", "", code)
-        code = re.sub(r"\n```\s*$", "", code).strip()
+        content = (reply.get("content") or "").strip()
+        code = _strip_fences(content)
+        if not code and content and "```" in content:
+            raise llm_client.LLMError(
+                "E-FORMAT", "模型返回的 Markdown 围栏不完整（finish_reason=%s），已拒绝写入。"
+                            "再点一次重试，或换一个模型。" % (finish or "unknown"))
         if code:
             return code
     raise llm_client.LLMError(
@@ -2932,6 +3165,9 @@ class Engine:
                 self.run["agent"] = "mock"
             if LOCAL_CODE_EXECUTION_ENABLED and self.run["mode"] == "llm":
                 self._prepare_workspace()
+            elif not self.run.get("workspace"):
+                # 模拟模式也建工作区：审核要看真实文件，不能等到真实执行才有
+                self._prepare_workspace()
             self.run["started_at"] = time.time()
             self._emit("run.started", None, "运行已启动 · 工作流版本 " + str(self.wf.get("version")))
             if self.run["mode"] == "llm":
@@ -2939,32 +3175,12 @@ class Engine:
                            % (SETTINGS.data.get("provider"), SETTINGS.data.get("model")))
             self._spawn_loop()
             self.persist()
-            self._maybe_prefetch()
             self.cond.notify_all()
             return True, "ok"
 
     def _maybe_prefetch(self):
-        """模拟运行且配了模型时，后台把每个任务文件先生成一次，查看代码不用再点生成。"""
-        try:
-            if self.cfg.get("agent", "mock") != "mock":
-                return
-            conf = SETTINGS.data
-            configured = bool(conf.get("base_url") and conf.get("api_key"))
-            if not configured:
-                configured = any(a.get("base_url") and a.get("api_key")
-                                 for a in (conf.get("ais") or []))
-            if not configured:
-                return
-            definition = self.run.get("definition") or {}
-            ai_by_task = {}
-            for node in (definition.get("nodes") or []):
-                tid = str(node.get("task_id") or "")
-                if tid:
-                    ai_by_task[tid] = self._ai_for(node)
-            _prefetch_start(self.run.get("run_id") or "", definition,
-                            self.run.get("workspace") or "", ai_by_task)
-        except Exception:                            # 预生成是增强能力，失败不能影响主流程
-            traceback.print_exc()
+        """代码改由节点执行时生成并落盘，这里不再做后台预生成。"""
+        return None
 
     def _prefetch_snapshot(self):
         return _prefetch_status(self.run.get("run_id") or "")
@@ -3302,6 +3518,7 @@ class Engine:
             n["gate"] = {}
             n["message"] = "人工触发重跑"
             n["logs"].append("↻ 人工触发重跑，尝试计数已重置")
+            self._invalidate_preview(str(n.get("task_id") or ""))
             self._set_status(n, "READY", "人工重跑")
             # 恢复期的核对流程保持 RECONCILING，直到显式恢复；普通挂起则直接继续
             if self.run["status"] in ("PAUSED", "WAITING_HUMAN"):
@@ -3518,11 +3735,20 @@ class Engine:
         * 显式指定 agent=llm → 走真实模型（编码/设计/测试/评审用带工具的 ToolAgent）；
         * 用户保存配置并启用真实模型时，配置写入时会把 agent 切成 llm。
         """
+        task = self._task_of(n)
+        kind = str(task.get("kind") or n.get("kind") or "")
+        configured = bool(SETTINGS.public().get("active"))
+        code_node = (kind in self.CODE_KINDS or n.get("role") == "coder") and bool(task.get("files"))
         if not LOCAL_CODE_EXECUTION_ENABLED:
+            # 模拟执行：代码节点也要真的生成文件并落盘，否则审核没有代码可看
+            if code_node and configured:
+                return "codegen"
+            if self._ai_for(n):
+                return "tool" if n.get("role") in ("coder", "architect", "tester",
+                                                   "reviewer") else "llm"
             return "mock"
         forced = self.cfg.get("agent") or "mock"
         if forced == "mock":
-            # 例外：这个节点/分组指定了 AI，就按真实模型跑（用户显式指派，不能悄悄忽略）
             if self._ai_for(n):
                 return "tool" if n.get("role") in ("coder", "architect", "tester",
                                                    "reviewer") else "llm"
@@ -3606,6 +3832,251 @@ class Engine:
             make_error(err.get("code") or "E-AGENT", err.get("reason") or "执行失败"),
             raw.get("output") or {})
 
+    def _code_symbol_index(self, ws_dir):
+        """工作区里已定义的符号 → 文件，用于自动补 import。"""
+        index = {}
+        for root, _dirs, names in os.walk(ws_dir):
+            for name in names:
+                if not name.endswith(".py"):
+                    continue
+                path = os.path.join(root, name)
+                rel = os.path.relpath(path, ws_dir).replace("\\", "/")
+                text = _read_text(path) or ""
+                try:
+                    found = symbol_index.split_symbols(text, name).get("symbols") or []
+                except Exception:
+                    found = []
+                for sym in found:
+                    if sym.get("name"):
+                        index.setdefault(str(sym["name"]), rel)
+        return index
+
+    def _generate_snippet(self, node, task, step, rel, sym_index, ai_id, prior):
+        """生成一段代码并补 import、做语法自检；返回 (片段, 错误)。"""
+        snippet, error = "", ""
+        for attempt in range(2):
+            try:
+                snippet = _generate_step_code(
+                    task, step, rel, ai_id, prior=prior, mode="snippet",
+                    previous="" if attempt == 0 else snippet,
+                    feedback="" if attempt == 0 else
+                    "上一次这段代码写进文件后语法检查失败：%s。请修正后重新输出。" % error)
+            except llm_client.LLMNotConfigured:
+                raise
+            except Exception as exc:
+                return "", str(exc)[:200]
+            snippet = _auto_import(snippet, rel, sym_index)
+            error = _syntax_error(rel, _append_snippet(prior, snippet))
+            if not error:
+                return snippet, ""
+        return "", error or "没有产出"
+
+    def _stage_step(self, node, task, steps, i, ai_id):
+        """只把第 i 步写进 staging（不碰工作区），返回 (entry, rel, 错误)。"""
+        step = steps[i]
+        rel = step["_file"]
+        run_id = self.run.get("run_id") or ""
+        stage = _staging_path(run_id, rel)
+        if not stage:
+            return None, rel, "路径越界"
+        prior = _read_text(stage) or ""
+        root = os.path.dirname(os.path.dirname(stage))
+        self._agent_log(node["id"], "→ 子步骤 %d/%d：%s（先放 staging，等待审核）"
+                        % (i + 1, len(steps), step.get("title") or rel))
+        snippet, error = self._generate_snippet(
+            node, task, step, rel, self._code_symbol_index(root), ai_id, prior)
+        if not snippet:
+            return None, rel, error
+        if not _write_text(stage, _append_snippet(prior, snippet)):
+            return None, rel, "staging 写入失败"
+        base_lines = len(prior.splitlines())
+        start = 1 if base_lines == 0 else base_lines + 3
+        end = start + len(snippet.strip("\n").splitlines()) - 1
+        entry = {"index": i, "title": step.get("title") or "", "file": rel,
+                 "status": "draft", "start": start, "end": end,
+                 "lines": end - start + 1, "code": snippet,
+                 "feedback": "", "feedback_history": []}
+        # 行号以"这一文件当前拼到哪"为准
+        for later in (node.get("steps_state") or [])[i:]:
+            if later.get("file") == rel:
+                delta = end - start + 1
+                later["start"] = later.get("start", 1)
+        return entry, rel, ""
+
+    def _assemble_steps(self, n, rel, approved_only=False):
+        """把节点里这个文件的各子步骤拼起来；approved_only 时只拼已通过的。"""
+        parts, cursor = [], 1
+        for item in (n.get("steps_state") or []):
+            if item.get("file") != rel:
+                continue
+            text = str(item.get("code") or "").strip("\n")
+            if not text:
+                continue
+            if approved_only and item.get("status") != "approved":
+                continue
+            item["start"] = cursor
+            item["end"] = cursor + len(text.splitlines()) - 1
+            item["lines"] = len(text.splitlines())
+            parts.append(text)
+            cursor = item["end"] + 3
+        return "\n\n\n".join(parts)
+
+    def _commit_steps(self, n, rel):
+        """把已通过的步骤写进物理文件（工作区），并同步 files/loc。"""
+        run_id = self.run.get("run_id") or ""
+        ws_dir = (self.run.get("workspace") or "")
+        target = _workspace_path(ws_dir, rel) if ws_dir else ""
+        if not target:
+            return False
+        text = self._assemble_steps(n, rel, approved_only=True)
+        old = _read_text(target) or ""
+        if old and old != text:
+            snap = _history_version_path(run_id, 1, rel)
+            if snap:
+                _write_text(snap, old)
+        if not _write_text(target, text):
+            return False
+        files = [str(f) for f in ((n.get("output") or {}).get("files") or []) if str(f).strip()]
+        if text and rel not in files:
+            files.append(rel)
+        if not text:
+            files = [f for f in files if f != rel]
+        n["output"] = dict(n.get("output") or {})
+        n["output"]["files"] = files
+        n["output"]["loc"] = sum(len(str(x.get("code") or "").splitlines())
+                                 for x in (n.get("steps_state") or [])
+                                 if x.get("status") == "approved")
+        self._materialize(n)
+        return True
+
+    def _run_codegen_step(self, ctx):
+        """逐步审核模式：先只生成第 1 步到 staging，等人工通过后再生成下一步。"""
+        node = ctx["node"]
+        task = ctx.get("task") or {}
+        files = [str(f) for f in (task.get("files") or []) if str(f).strip()]
+        steps = [dict(s) for s in (task.get("steps") or []) if isinstance(s, dict)]
+        if not steps:
+            steps = [{"title": task.get("title") or "", "file": files[0]}]
+        for step in steps:
+            rel = str(step.get("file") or "").strip()
+            step["_file"] = rel if rel in files else files[0]
+        node["steps_plan"] = [{"title": s.get("title") or "", "file": s["_file"],
+                               "symbols": s.get("symbols") or [],
+                               "assertion": s.get("assertion") or ""} for s in steps]
+        try:
+            entry, rel, error = self._stage_step(node, task, steps, 0, ctx.get("ai_id") or None)
+        except llm_client.LLMNotConfigured:
+            return AgentResult.failure(make_error(
+                "E-AGENT", "还没配置模型，无法生成代码：在右上角「模型」填好 base_url 与 API Key"))
+        if not entry:
+            return AgentResult.failure(make_error("E-FORMAT", "代码生成失败：%s" % (error or "没有产出")))
+        self._agent_log(node["id"], "✓ 第 1/%d 步已生成，等待人工审核" % len(steps))
+        return AgentResult.success({
+            "artifact": "code-result-v1",
+            "loc": entry["lines"],
+            "files": [rel] if entry.get("code") else [],
+            "steps": [entry],
+            "failed": [],
+            "pending_step": 0,
+        })
+
+    def _run_codegen(self, ctx):
+        """按子步骤生成：一次只让模型写当前这一步，拼接进目标文件并自检。"""
+        if self.run.get("review_policy") == "step":
+            return self._run_codegen_step(ctx)
+        node = ctx["node"]
+        task = ctx.get("task") or {}
+        ws_dir = ctx.get("workspace") or ""
+        ai_id = ctx.get("ai_id") or None
+        files = [str(f) for f in (task.get("files") or []) if str(f).strip()]
+        if not ws_dir:
+            return AgentResult.failure(make_error("E-AGENT", "没有可用的运行工作区"))
+        if not files:
+            return AgentResult.failure(make_error("E-AGENT", "这个任务没有登记落点文件"))
+        steps = [dict(s) for s in (task.get("steps") or []) if isinstance(s, dict)]
+        if not steps:
+            steps = [{"title": task.get("title") or "", "file": files[0]}]
+        for step in steps:
+            rel = str(step.get("file") or "").strip()
+            step["_file"] = rel if rel in files else files[0]
+
+        index = self._code_symbol_index(ws_dir)
+        state, written, failed, loc = [], [], [], 0
+        round_no = (ctx.get("rework") or {}).get("round") or 1
+        for i, step in enumerate(steps):
+            rel = step["_file"]
+            target = _workspace_path(ws_dir, rel)
+            if not target:
+                failed.append({"index": i, "path": rel, "error": "路径越界"})
+                continue
+            base = _read_text(target) or ""
+            if base and round_no == 1 and i == 0:
+                # 本轮是第一次生成：清空旧文件，避免把上一轮的代码再拼一遍
+                base = ""
+            self._agent_log(node["id"], "→ 子步骤 %d/%d：%s" % (i + 1, len(steps), step.get("title") or rel))
+            snippet, error = "", ""
+            for attempt in range(2):
+                try:
+                    snippet = _generate_step_code(
+                        task, step, rel, ai_id, prior=base, mode="snippet",
+                        previous="" if attempt == 0 else snippet,
+                        feedback="" if attempt == 0 else
+                        "上一次这段代码写进文件后语法检查失败：%s。请修正后重新输出。" % error)
+                except llm_client.LLMNotConfigured:
+                    return AgentResult.failure(make_error(
+                        "E-AGENT", "还没配置模型，无法生成代码：在右上角「模型」填好 base_url 与 API Key"))
+                except Exception as exc:
+                    error = str(exc)[:200]
+                    snippet = ""
+                    break
+                snippet = _auto_import(snippet, rel, index)
+                merged = _append_snippet(base, snippet)
+                error = _syntax_error(rel, merged)
+                if not error:
+                    break
+            else:
+                snippet = ""
+            if not snippet or error:
+                failed.append({"index": i, "path": rel, "error": error or "没有产出"})
+                self._agent_log(node["id"], "✗ %s：%s" % (step.get("title") or rel, error or "没有产出"))
+                continue
+            old = _read_text(target) or ""
+            if old:
+                snap = _history_version_path(self.run.get("run_id") or "", round_no, rel)
+                if snap:
+                    _write_text(snap, old)
+            merged = _append_snippet(base, snippet)
+            if not _write_text(target, merged):
+                failed.append({"index": i, "path": rel, "error": "写入失败"})
+                continue
+            base_lines = len(base.splitlines())
+            start = 1 if base_lines == 0 else base_lines + 3
+            end = start + len(snippet.strip("\n").splitlines()) - 1
+            state.append({"index": i, "title": step.get("title") or "",
+                          "file": rel, "status": "draft", "start": start, "end": end,
+                          "lines": end - start + 1, "code": snippet,
+                          "feedback": "", "feedback_history": []})
+            loc += end - start + 1
+            if rel not in written:
+                written.append(rel)
+            for sym in (symbol_index.split_symbols(snippet, rel).get("symbols") or []):
+                if sym.get("name"):
+                    index.setdefault(str(sym["name"]), rel)
+            self._agent_log(node["id"], "✓ 子步骤 %d 已写入 %s（第 %d-%d 行）"
+                            % (i + 1, rel, start, end))
+        if not state:
+            why = failed[0]["error"] if failed else "没有产出"
+            return AgentResult.failure(make_error("E-FORMAT", "代码生成失败：%s" % why))
+        if failed:
+            self._agent_log(node["id"], "⚠ %d 个子步骤没生成" % len(failed))
+        return AgentResult.success({
+            "artifact": "code-result-v1",
+            "loc": loc,
+            "files": written,
+            "steps": state,
+            "failed": failed,
+        })
+
     def _run_agent(self, node_id, token, ctx):
         """线程池工作线程：只执行，不改引擎状态，结果丢进队列。"""
         try:
@@ -3613,6 +4084,8 @@ class Engine:
                 result = AgentResult.failure(ctx["fault"])
             elif ctx.get("agent") == "tool":
                 result = self._run_tool_agent(ctx)
+            elif ctx.get("agent") == "codegen":
+                result = self._run_codegen(ctx)
             else:
                 agent = AGENTS.get(ctx.get("agent") or "mock") or AGENTS["mock"]
                 result = agent.run(ctx["node"], ctx)
@@ -3802,6 +4275,7 @@ class Engine:
     def _succeed(self, n, msg):
         self._set_status(n, "SUCCESS", msg)
         n["logs"].append("✓ 节点完成，耗时 %.1fs" % n["duration"])
+        self._materialize(n)
         if self._review_required(n):
             self._open_review(n)
 
@@ -3825,10 +4299,7 @@ class Engine:
             return False
         task = self._task_of(n)
         kind = str(task.get("kind") or n.get("kind") or "").strip()
-        if kind in ("implementation", "api", "data"):
-            required = True
-        else:
-            required = (not task) and (n.get("role") in ("coder", "architect"))
+        required = kind in ("implementation", "api", "data")
         if not required:
             return False
         if policy == "risk":
@@ -3837,17 +4308,91 @@ class Engine:
         return True
 
     def _artifact_hash(self, n):
-        """把这次产物钉死：重跑后哈希变了，旧审批自动失效。"""
+        """把这次产物钉死：重跑后哈希变了，旧审批自动失效。
+
+        产物里带 files[] 时把每个文件的内容哈希也算进去，避免“行数没变但内容改了”
+        却仍被视为同一产物。
+        """
         output = n.get("output") or {}
+        files = [{"path": f.get("path"), "hash": f.get("hash"), "lines": f.get("lines")}
+                 for f in (n.get("files") or []) if isinstance(f, dict)]
+        payload = {"output": output, "files": files}
         try:
-            raw = json.dumps(output, ensure_ascii=False, sort_keys=True, default=str)
+            raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
         except (TypeError, ValueError):
-            raw = str(output)
+            raw = str(payload)
         return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
+
+    # ---------------- 真实落盘：审的是文件，不是预览 ----------------
+    CODE_KINDS = ("implementation", "api", "data")
+
+    def _writes_real_code(self):
+        """真实模型 + 本地执行时由 ToolAgent 写文件；否则这里自己造可读文件。"""
+        return bool(LOCAL_CODE_EXECUTION_ENABLED and self.cfg.get("agent") == "llm")
+
+    def _materialize(self, n):
+        """把真实生成的代码落到工作区；生成不到就标 pending，绝不伪造占位代码。"""
+        task = self._task_of(n)
+        kind = str(task.get("kind") or n.get("kind") or "").strip()
+        if kind not in self.CODE_KINDS:
+            return
+        ws = self.run.get("workspace") or ""
+        if not ws:
+            return
+        try:
+            os.makedirs(ws, exist_ok=True)
+        except OSError:
+            return
+        run_id = self.run.get("run_id") or ""
+        written = []
+        for rel in (task.get("files") or []):
+            rel = str(rel or "").strip()
+            if not rel:
+                continue
+            target = _workspace_path(ws, rel)
+            if not target:
+                continue
+            text = _read_text(target)
+            pending = text is None
+            item = {
+                "path": rel,
+                "exists": not pending,
+                "source": "workspace" if not pending else "none",
+                "lines": (text.count("\n") + 1) if text else 0,
+                "bytes": len((text or "").encode("utf-8")),
+                "hash": hashlib.sha1((text or "").encode("utf-8")).hexdigest()[:12],
+                "pending": pending,
+            }
+            if pending:
+                item["note"] = ("这个节点的代码还没生成（模型未配置、生成失败或还没跑到）；"
+                                "重跑该节点后即可审核。")
+            written.append(item)
+        if written:
+            n["files"] = written
+        steps = (n.get("output") or {}).get("steps")
+        if isinstance(steps, list) and steps and self.run.get("review_policy") != "step":
+            n["steps_state"] = steps
+
+    def _invalidate_preview(self, task_id):
+        """退回/重跑后旧预览必须作废，避免审到上一轮的静态缓存。"""
+        run_id = self.run.get("run_id") or ""
+        folder = os.path.join(PREVIEW_CACHE_DIR,
+                              re.sub(r"[^\w.\-]", "_", str(run_id or "draft")))
+        try:
+            for name in os.listdir(folder):
+                if name.startswith("%s__" % task_id):
+                    try:
+                        os.remove(os.path.join(folder, name))
+                    except OSError:
+                        pass
+        except OSError:
+            pass
 
     def _open_review(self, n):
         prev = n.get("review_status")
         n["review_status"] = "pending"
+        if self.run.get("review_policy") == "step":
+            n["review_step"] = int(n.get("review_step") or 0)
         n["artifact_hash"] = self._artifact_hash(n)
         n.setdefault("review_history", [])
         if prev == "approved":
@@ -3878,6 +4423,8 @@ class Engine:
             n = self.run["nodes"].get(node_id)
             if not n or n.get("status") != "WAITING_REVIEW":
                 return False, "该节点不在待审状态"
+            if self.run.get("review_policy") == "step" and n.get("steps_plan"):
+                return self._approve_step(n, comment, by)
             entry = {"node_id": node_id, "node_name": n.get("name"),
                      "decision": "APPROVED", "comment": comment, "approver": by,
                      "at": round(self.run["elapsed"], 2),
@@ -3893,6 +4440,262 @@ class Engine:
                        "%s：审核通过，流程继续" % (n.get("name") or node_id))
             self.persist()
             self.cond.notify_all()
+            return True, "ok"
+
+    def _rebuild_staging(self, n, rel):
+        """按节点里的各步重新拼 staging 草稿（含未通过的步骤）。"""
+        stage = _staging_path(self.run.get("run_id") or "", rel)
+        if not stage:
+            return False
+        return _write_text(stage, self._assemble_steps(n, rel, approved_only=False))
+
+    def _approve_step(self, n, comment, by):
+        """逐步审核：通过当前这一步；还有下一步就先生成它，等人工继续审。"""
+        node_id = n["id"]
+        state = n.get("steps_state") or []
+        plan = n.get("steps_plan") or []
+        idx = int(n.get("review_step") or 0)
+        for j in range(min(idx, len(state))):
+            if state[j].get("status") != "approved":
+                return False, "第 %d 步还没通过，先把它处理完再继续" % (j + 1)
+        rel = ""
+        if idx < len(state):
+            state[idx]["status"] = "approved"
+            rel = state[idx].get("file") or ""
+        if rel:
+            self._commit_steps(n, rel)
+        n["logs"].append("✓ 子步骤 %d 审核通过（%s）" % (idx + 1, by))
+        self._emit("review.step_approved", node_id,
+                   "%s：子步骤「%s」通过" % (n.get("name") or node_id,
+                                            (state[idx].get("title") if idx < len(state) else "")))
+        if idx + 1 < len(plan):
+            task = self._task_of(n) or {}
+            steps = [{"title": str(p.get("title") or ""), "file": str(p.get("file") or ""),
+                      "symbols": p.get("symbols") or []} for p in plan]
+            for step in steps:
+                step["_file"] = step["file"]
+            try:
+                entry, _, error = self._stage_step(n, task, steps, idx + 1, self._ai_for(n))
+            except llm_client.LLMNotConfigured as exc:
+                return False, str(exc)
+            if not entry:
+                return False, "下一步生成失败：%s" % (error or "没有产出")
+            state.append(entry)
+            n["steps_state"] = state
+            n["review_step"] = idx + 1
+            n["review_status"] = "pending"
+            n["artifact_hash"] = self._artifact_hash(n)
+            self._materialize(n)
+            self._emit("review.step_requested", node_id,
+                       "%s：第 %d 步已生成，等待审核" % (n.get("name") or node_id, idx + 2))
+            self.persist()
+            self.cond.notify_all()
+            return True, "第 %d 步已通过，已生成第 %d 步，继续审核" % (idx + 1, idx + 2)
+        entry = {"node_id": node_id, "node_name": n.get("name"),
+                 "decision": "APPROVED", "comment": comment, "approver": by,
+                 "at": round(self.run.get("elapsed") or 0, 2),
+                 "artifact_hash": n.get("artifact_hash")}
+        n["review_status"] = "approved"
+        n["review_comment"] = comment
+        n.setdefault("review_history", []).append(entry)
+        self.run.setdefault("review_history", []).append(dict(entry))
+        n["logs"].append("✓ 全部子步骤审核通过（%s）" % by)
+        self._set_status(n, "SUCCESS", "逐步骤审核通过")
+        self._resume_after_review()
+        self._emit("review.approved", node_id,
+                   "%s：审核通过，流程继续" % (n.get("name") or node_id))
+        self.persist()
+        self.cond.notify_all()
+        return True, "ok"
+
+    def _retry_step_staged(self, n, step_index, feedback, by):
+        state = n.get("steps_state") or []
+        step = state[step_index]
+        rel = step.get("file") or ""
+        prior = "\n\n\n".join(str(x.get("code") or "").strip("\n")
+                              for x in state[:step_index] if x.get("file") == rel)
+        task = self._task_of(n) or {}
+        prompt_step = dict(step)
+        source_steps = task.get("steps") or []
+        if step_index < len(source_steps):
+            prompt_step.update({k: v for k, v in source_steps[step_index].items()
+                                if k in ("what", "how", "done_when", "assertion", "symbols", "title")})
+        try:
+            snippet = _generate_step_code(
+                task, prompt_step, rel, self._ai_for(n), prior=prior,
+                feedback=feedback, previous=step.get("code") or "", mode="snippet")
+        except llm_client.LLMNotConfigured as exc:
+            return False, str(exc)
+        except Exception as exc:
+            return False, "模型返回失败：%s" % str(exc)[:300]
+        snippet = _auto_import(snippet, rel, self._code_symbol_index(self.run.get("workspace") or ""))
+        err = _syntax_error(rel, _append_snippet(prior, snippet))
+        if err:
+            return False, "新代码没通过语法检查：%s" % err
+        step.update({"code": snippet, "status": "draft"})
+        step.setdefault("feedback_history", []).append(
+            {"feedback": feedback, "by": by, "at": round(self.run.get("elapsed") or 0, 2)})
+        step["feedback"] = ""
+        self._assemble_steps(n, rel)
+        self._rebuild_staging(n, rel)
+        self._commit_steps(n, rel)
+        n["review_status"] = "pending"
+        n["artifact_hash"] = self._artifact_hash(n)
+        n["logs"].append("↻ 子步骤 %d 已按反馈重写（%s）" % (step_index + 1, by))
+        self._emit("review.step_retried", n["id"],
+                   "%s：子步骤「%s」已重写" % (n.get("name") or n["id"], step.get("title") or ""))
+        self.persist()
+        return True, "ok"
+
+    def _save_step_staged(self, n, step_index, code, by):
+        state = n.get("steps_state") or []
+        step = state[step_index]
+        rel = step.get("file") or ""
+        prior = "\n\n\n".join(str(x.get("code") or "").strip("\n")
+                              for x in state[:step_index] if x.get("file") == rel)
+        err = _syntax_error(rel, _append_snippet(prior, code))
+        if err:
+            return False, "代码没通过语法检查：%s" % err
+        step.update({"code": code, "status": "edited"})
+        step.setdefault("feedback_history", []).append(
+            {"feedback": "人工直接修改", "by": by, "at": round(self.run.get("elapsed") or 0, 2)})
+        self._assemble_steps(n, rel)
+        self._rebuild_staging(n, rel)
+        self._commit_steps(n, rel)
+        n["review_status"] = "pending"
+        n["artifact_hash"] = self._artifact_hash(n)
+        n["logs"].append("✎ 子步骤 %d 已人工修改（%s）" % (step_index + 1, by))
+        self.persist()
+        return True, "ok"
+
+    def _step_state(self, n, step_index):
+        state = n.get("steps_state") or []
+        if not isinstance(step_index, int) or step_index < 0 or step_index >= len(state):
+            return None
+        return state[step_index]
+
+    def retry_step(self, node_id, step_index, feedback="", by="审核人"):
+        """带人工反馈重试单个子步骤：只重写这一段，替换进文件后做语法自检。"""
+        feedback = str(feedback or "").strip()
+        if not feedback:
+            return False, "请先写下要改什么（例如：密码没加密，要用哈希）"
+        with self.lock:
+            n = self.run["nodes"].get(node_id)
+            if not n or n.get("status") != "WAITING_REVIEW":
+                return False, "该节点不在待审状态"
+            step = self._step_state(n, step_index)
+            if not step:
+                return False, "子步骤不存在"
+            if self.run.get("review_policy") == "step":
+                return self._retry_step_staged(n, step_index, feedback, by)
+            task = self._task_of(n)
+            ws = self.run.get("workspace") or ""
+            rel = step.get("file") or ""
+            target = _workspace_path(ws, rel)
+            text = _read_text(target) if target else None
+            if text is None:
+                return False, "这个子步骤的代码还没落盘，先让节点重新生成一次"
+            start, end = int(step.get("start") or 0), int(step.get("end") or 0)
+            lines = text.splitlines()
+            if start < 1 or end < start or start > len(lines):
+                return False, "子步骤的行区间已经失效，请退回节点重新生成"
+            base = "\n".join(lines[:start - 1] + lines[end:]) + "\n"
+            prompt_step = dict(step)
+            source_steps = (task.get("steps") or [])
+            if step_index < len(source_steps):
+                prompt_step.update({k: v for k, v in source_steps[step_index].items()
+                                    if k in ("what", "how", "done_when", "assertion", "symbols", "title")})
+            try:
+                snippet = _generate_step_code(
+                    task, prompt_step, rel, self._ai_for(n), prior=base,
+                    feedback=feedback, previous=step.get("code") or "", mode="snippet")
+            except llm_client.LLMNotConfigured as exc:
+                return False, str(exc)
+            except Exception as exc:
+                return False, "模型返回失败：%s" % str(exc)[:300]
+            snippet = _auto_import(snippet, rel, self._code_symbol_index(ws))
+            merged = _replace_range(text, start, end, snippet)
+            if not merged:
+                return False, "拼接失败：行区间不合法"
+            err = _syntax_error(rel, merged)
+            if err:
+                return False, "新代码没通过语法检查：%s" % err
+            snap = _history_version_path(self.run.get("run_id") or "",
+                                         int(n.get("return_count") or 0) + 1, rel)
+            if snap:
+                _write_text(snap, text)
+            if not _write_text(target, merged):
+                return False, "写入失败"
+            new_lines = len(snippet.strip("\n").splitlines())
+            delta = new_lines - (end - start + 1)
+            for later in (n.get("steps_state") or [])[step_index + 1:]:
+                if int(later.get("start") or 0) > end:
+                    later["start"] = int(later["start"]) + delta
+                    later["end"] = int(later["end"]) + delta
+            step.update({"code": snippet, "end": start + new_lines - 1,
+                         "lines": new_lines, "status": "draft"})
+            step.setdefault("feedback_history", []).append(
+                {"feedback": feedback, "by": by,
+                 "at": round(self.run.get("elapsed") or 0, 2)})
+            step["feedback"] = ""
+            n["review_status"] = "pending"
+            n["artifact_hash"] = self._artifact_hash(n)
+            n["logs"].append("↻ 子步骤 %d 已按反馈重写（%s）" % (step_index + 1, by))
+            self._materialize(n)
+            self._emit("review.step_retried", node_id,
+                       "%s：子步骤「%s」已重写" % (n.get("name") or node_id, step.get("title") or ""))
+            self.persist()
+            return True, "ok"
+
+    def save_step_code(self, node_id, step_index, code, by="审核人"):
+        """人工直接改代码：替换这一段，并通过语法自检后落盘。"""
+        code = str(code or "")
+        if not code.strip():
+            return False, "代码不能为空"
+        with self.lock:
+            n = self.run["nodes"].get(node_id)
+            if not n or n.get("status") != "WAITING_REVIEW":
+                return False, "该节点不在待审状态"
+            step = self._step_state(n, step_index)
+            if not step:
+                return False, "子步骤不存在"
+            if self.run.get("review_policy") == "step":
+                return self._save_step_staged(n, step_index, code, by)
+            ws = self.run.get("workspace") or ""
+            rel = step.get("file") or ""
+            target = _workspace_path(ws, rel)
+            text = _read_text(target) if target else None
+            if text is None:
+                return False, "这个子步骤的代码还没落盘"
+            start, end = int(step.get("start") or 0), int(step.get("end") or 0)
+            merged = _replace_range(text, start, end, code)
+            if not merged:
+                return False, "拼接失败：行区间不合法"
+            err = _syntax_error(rel, merged)
+            if err:
+                return False, "代码没通过语法检查：%s" % err
+            snap = _history_version_path(self.run.get("run_id") or "",
+                                         int(n.get("return_count") or 0) + 1, rel)
+            if snap:
+                _write_text(snap, text)
+            if not _write_text(target, merged):
+                return False, "写入失败"
+            new_lines = len(code.strip("\n").splitlines())
+            delta = new_lines - (end - start + 1)
+            for later in (n.get("steps_state") or [])[step_index + 1:]:
+                if int(later.get("start") or 0) > end:
+                    later["start"] = int(later["start"]) + delta
+                    later["end"] = int(later["end"]) + delta
+            step.update({"code": code, "end": start + new_lines - 1,
+                         "lines": new_lines, "status": "edited"})
+            step.setdefault("feedback_history", []).append(
+                {"feedback": "人工直接修改", "by": by,
+                 "at": round(self.run.get("elapsed") or 0, 2)})
+            n["review_status"] = "pending"
+            n["artifact_hash"] = self._artifact_hash(n)
+            n["logs"].append("✎ 子步骤 %d 已人工修改（%s）" % (step_index + 1, by))
+            self._materialize(n)
+            self.persist()
             return True, "ok"
 
     def return_review(self, node_id, target="", reason="", by="审核人"):
@@ -3928,6 +4731,7 @@ class Engine:
             self.run.setdefault("review_history", []).append(dict(entry))
             self.run["stats"]["approval_returns"] = int(
                 self.run["stats"].get("approval_returns") or 0) + 1
+            self._invalidate_preview(str(target_node.get("task_id") or ""))
             self._reset_after_return(scope, target, node_id, reason)
             for nid in scope:
                 node = self.run["nodes"].get(nid)
@@ -3965,23 +4769,37 @@ class Engine:
             if not n:
                 return None
             task = self._task_of(n)
+            self._materialize(n)
             ws = self.run.get("workspace") or ""
+            pstate = _prefetch_status(self.run.get("run_id") or "") or {}
             files = []
             for rel in (task.get("files") or []):
                 rel = str(rel or "").strip()
                 if not rel:
                     continue
-                full = os.path.join(ws, rel.replace("/", os.sep)) if ws else ""
+                full = _workspace_path(ws, rel) if ws else ""
                 item = {"path": rel, "exists": False}
-                if full and os.path.isfile(full):
-                    try:
-                        with open(full, "r", encoding="utf-8", errors="replace") as fh:
-                            text = fh.read(200000)
-                        item["exists"] = True
-                        item["lines"] = text.count("\n") + 1
-                        item["bytes"] = len(text.encode("utf-8"))
-                    except OSError:
-                        item["exists"] = False
+                text = _read_text(full) if full else None
+                if text is None:
+                    item["pending"] = True
+                    done, total = int(pstate.get("done") or 0), int(pstate.get("total") or 0)
+                    item["note"] = (
+                        ("后台预生成 %d/%d，还没轮到这份文件；点「刷新证据」再看。"
+                         % (done, total)) if total
+                        else "还没有生成代码（未配置模型或预生成未启动）。")
+                else:
+                    item["exists"] = True
+                    item["lines"] = text.count("\n") + 1
+                    item["bytes"] = len(text.encode("utf-8"))
+                    item["preview"] = text[:6000]
+                    ver, prev = _latest_history_text(self.run.get("run_id") or "", rel)
+                    if prev and prev != text:
+                        diff = list(difflib.unified_diff(
+                            prev.splitlines(), text.splitlines(),
+                            fromfile="上一轮（v%d）" % ver, tofile="这一轮",
+                            lineterm="", n=3))
+                        item["diff"] = "\n".join(diff[:400])
+                        item["diff_truncated"] = len(diff) > 400
                 files.append(item)
             acceptance = []
             results = (n.get("output") or {}).get("acceptance_results") or []
@@ -4006,9 +4824,11 @@ class Engine:
                 "files": files,
                 "tests": tests,
                 "acceptance": acceptance,
+                "steps": n.get("steps_state") or [],
                 "gate": n.get("gate") or {},
                 "logs": logs[-20:],
-                "diff_note": "当前只列改动文件与行数；逐行 diff 尚未接入",
+                "prefetch": pstate or None,
+                "diff_note": "diff 相对上一轮落盘内容；首轮没有上一版时只给文件全文",
                 "review_history": n.get("review_history") or [],
             }
 
@@ -4205,14 +5025,15 @@ class Engine:
         self._emit("node.status", n["id"], "%s → %s（%s）" % (old, status, message or ""))
 
     def _emit(self, etype, node_id, message):
-        self.run["seq"] += 1
-        self.run["events"].append({
-            "seq": self.run["seq"], "ts": round(self.run["elapsed"], 2),
+        self.run["seq"] = int(self.run.get("seq") or 0) + 1
+        events = self.run.setdefault("events", [])
+        events.append({
+            "seq": self.run["seq"], "ts": round(self.run.get("elapsed") or 0, 2),
             "type": etype, "node_id": node_id, "message": message,
         })
         self.version += 1
-        if len(self.run["events"]) > 800:
-            self.run["events"] = self.run["events"][-800:]
+        if len(events) > 800:
+            self.run["events"] = events[-800:]
 
     def _slim_nodes(self):
         out = []
@@ -4728,7 +5549,6 @@ class Handler(BaseHTTPRequestHandler):
             if run_id and not _valid_run_id(run_id):
                 return self._json({"ok": False, "message": "运行编号无效"}, 404)
             whole = str(body.get("whole") or "").lower() in ("1", "true", "yes")
-            generate = str(body.get("generate") or "").lower() in ("1", "true", "yes")
             if not task_id or (step_index < 0 and not whole):
                 return self._json({"ok": False, "message": "任务或子步骤编号无效"}, 400)
             with ENGINE.lock:
@@ -4775,6 +5595,27 @@ class Handler(BaseHTTPRequestHandler):
             if not file_path:
                 return self._json({"ok": False, "path": target,
                                    "message": "路径不在运行工作区内：%s" % target}, 400)
+            if not os.path.isfile(file_path):
+                # 逐步审核模式下，未通过的步骤只在 staging 里，工作区还没有这个文件
+                staged = []
+                for node in (ENGINE.run.get("nodes") or {}).values():
+                    if str(node.get("task_id")) == task_id:
+                        staged = node.get("steps_state") or []
+                        break
+                hits = [x for x in staged
+                        if x.get("file") == target and str(x.get("code") or "").strip()]
+                if hits:
+                    item = staged[step_index] if (0 <= step_index < len(staged)
+                                                  and staged[step_index].get("file") == target) else hits[0]
+                    return self._json({
+                        "ok": True, "source": "staging", "run_id": run_id,
+                        "task_id": task_id, "step_index": step_index,
+                        "path": target, "code": str(item.get("code") or ""),
+                        "granularity": "step", "step_status": item.get("status") or "draft",
+                        "slice": {"start": item.get("start"), "end": item.get("end"),
+                                  "names": [], "title": item.get("title")},
+                        "truncated": False, "saved": False, "executed": False,
+                        "task_files": task_files})
             if os.path.isfile(file_path):
                 try:
                     with open(file_path, "rb") as f:
@@ -4790,101 +5631,42 @@ class Handler(BaseHTTPRequestHandler):
                            "saved": False, "executed": False,
                            "prefetch": _prefetch_status(run_id),
                            "task_files": task_files}
-                return self._json(_preview_payload(payload, step, code, target, whole))
-            file_cache = _preview_file_cache(run_id, task_id, target)
-            if os.path.isfile(file_cache):
-                try:
-                    with open(file_cache, "rb") as f:
-                        data = f.read(200001)
-                except OSError as exc:
-                    return self._json({"ok": False, "path": target,
-                                       "message": "读取生成缓存失败：%s" % exc}, 500)
-                code = data[:200000].decode("utf-8", "replace")
-                payload = {"ok": True, "source": "cache", "run_id": run_id,
-                           "task_id": task_id, "step_index": step_index,
-                           "path": target, "code": code,
-                           "truncated": len(data) > 200000,
-                           "cached": True, "saved": False, "executed": False,
-                           "prefetch": _prefetch_status(run_id),
-                           "task_files": task_files}
-                return self._json(_preview_payload(payload, step, code, target, whole))
-            cache_path = _preview_cache_file(run_id, task_id, step_index, target)
-            if os.path.isfile(cache_path):
-                try:
-                    with open(cache_path, "rb") as f:
-                        data = f.read(200001)
-                except OSError as exc:
-                    return self._json({"ok": False, "path": target,
-                                       "message": "读取生成缓存失败：%s" % exc}, 500)
-                code = data[:200000].decode("utf-8", "replace")
-                payload = {"ok": True, "source": "cache", "run_id": run_id,
-                           "task_id": task_id, "step_index": step_index,
-                           "path": target, "code": code,
-                           "truncated": len(data) > 200000,
-                           "cached": True, "saved": False, "executed": False,
-                           "prefetch": _prefetch_status(run_id),
-                           "task_files": task_files}
-                return self._json(_preview_payload(payload, step, code, target, whole))
-            status = _prefetch_status(run_id)
-            if not generate:
-                if status and status.get("state") == "running":
-                    message = ("这次运行没有生成 %s，后台正在预生成（%d/%d），"
-                               "稍等再点开即可；也可以点「生成一次预览」立刻生成。"
-                               % (target, status.get("done") or 0,
-                                  status.get("total") or 0))
-                else:
-                    message = ("这次运行没有生成 %s。模拟运行不写盘；"
-                               "要看按任务推演出来的代码，点下面的「生成一次预览」"
-                               "（只预览，不落盘、不执行）。" % target)
-                return self._json({"ok": False, "path": target, "missing": True,
-                                   "prefetch": status or _prefetch_status(run_id),
-                                   "task_files": task_files,
-                                   "message": message}, 404)
-            # 模拟运行没写文件：按需生成一次并缓存，之后点同一子步骤直接读缓存，不再调模型
-            node = next((n for n in (definition.get("nodes") or [])
-                         if str(n.get("task_id")) == task_id), None)
-            ai_id = ENGINE._ai_for(node) if node else ""
-            gen_step = step
-            if whole:
-                # 看整份文件时按任务说明生成，不要套第 0 步的说明
-                gen_step = {"title": task.get("title") or "", "how": task.get("how") or ""}
-            try:
-                code = _generate_step_code(task, gen_step, target, ai_id or None)
-            except llm_client.LLMNotConfigured as exc:
-                return self._json({"ok": False, "path": target, "message": str(exc)}, 400)
-            except llm_client.LLMError as exc:
-                return self._json({"ok": False, "path": target,
-                                   "code": getattr(exc, "code", "E-AGENT"),
-                                   "message": str(exc)}, 502)
-            cached = True
-            # 同时写整文件缓存：其它子步骤/完整文件视图直接切片，不再重复调模型
-            for cache_file in (file_cache, cache_path):
-                if not _write_cache_file(cache_file, code):
-                    cached = False
-            payload = {"ok": True, "source": "generated", "run_id": run_id,
-                       "task_id": task_id, "step_index": step_index,
-                       "path": target, "code": code, "truncated": False,
-                       "cached": cached, "saved": False, "executed": False,
-                       "prefetch": _prefetch_status(run_id),
-                       "task_files": task_files}
-            return self._json(_preview_payload(payload, step, code, target, whole))
+                payload = _preview_payload(payload, step, code, target, whole)
+                # 按子步骤生成时记下的精确行区间优先，避免符号匹配不上又退回整文件
+                if not whole and step_index >= 0:
+                    state = []
+                    for node in (ENGINE.run.get("nodes") or {}).values():
+                        if str(node.get("task_id")) == task_id:
+                            state = node.get("steps_state") or []
+                            break
+                    if step_index < len(state):
+                        item = state[step_index]
+                        exact = str(item.get("code") or "")
+                        if exact.strip() and item.get("file") == target:
+                            payload["code"] = exact
+                            payload["slice"] = {"start": item.get("start"), "end": item.get("end"),
+                                                "names": [], "title": item.get("title")}
+                            payload["granularity"] = "step"
+                            payload["step_status"] = item.get("status") or "draft"
+                            return self._json(payload)
+                        lines = code.splitlines()
+                        s, e = int(item.get("start") or 0), int(item.get("end") or 0)
+                        if 1 <= s <= e <= len(lines):
+                            payload["code"] = "\n".join(lines[s - 1:e])
+                            payload["slice"] = {"start": s, "end": e,
+                                                "names": [], "title": item.get("title")}
+                            payload["granularity"] = "step"
+                return self._json(payload)
+            return self._json({
+                "ok": False, "path": target, "missing": True,
+                "task_files": task_files,
+                "message": ("这次运行没有生成 %s。代码由节点在执行时生成并写进工作区，"
+                            "等实现节点跑完（需要先在右上角配置模型）再回来查看。"
+                            % target),
+            }, 404)
         if path == "/api/tasks/prefetch":
-            run_id = str(body.get("run_id") or ENGINE.run.get("run_id") or "")
-            if not run_id or run_id != (ENGINE.run or {}).get("run_id"):
-                return self._json({"ok": False, "message": "只能给当前运行预生成代码"}, 400)
-            if str(body.get("cancel") or "").lower() in ("1", "true", "yes"):
-                _prefetch_cancel(run_id)
-                return self._json({"ok": True, "prefetch": _prefetch_status(run_id)})
-            definition = (ENGINE.run or {}).get("definition") or ENGINE.wf or {}
-            ai_by_task = {}
-            for node in (definition.get("nodes") or []):
-                tid = str(node.get("task_id") or "")
-                if tid:
-                    ai_by_task[tid] = ENGINE._ai_for(node)
-            status = _prefetch_start(run_id, definition,
-                                     (ENGINE.run or {}).get("workspace") or "",
-                                     ai_by_task)
-            return self._json({"ok": True, "prefetch": status})
+            return self._json({"ok": True, "prefetch": {"state": "off"},
+                               "note": "代码改由节点执行时生成并落盘，预生成已取消"})
         if path == "/api/ais":
             res = SETTINGS.upsert_ai(body or {})
             return self._json({"ok": True, "ai": res, "settings": SETTINGS.public()})
@@ -5067,6 +5849,25 @@ class Handler(BaseHTTPRequestHandler):
             if evidence is None:
                 return self._json({"ok": False, "message": "找不到该节点的审核证据"}, 404)
             return self._json({"ok": True, "evidence": evidence})
+
+        # /api/nodes/{id}/steps/{retry,save}
+        if len(parts) == 5 and parts[0] == "api" and parts[1] == "nodes" and parts[3] == "steps":
+            node_id, action = parts[2], parts[4]
+            try:
+                step_index = int(body.get("step_index"))
+            except (TypeError, ValueError):
+                return self._json({"ok": False, "message": "step_index 必须是数字"}, 400)
+            if action == "retry":
+                ok, msg = ENGINE.retry_step(node_id, step_index,
+                                            body.get("feedback", ""),
+                                            body.get("by") or "审核人")
+            elif action == "save":
+                ok, msg = ENGINE.save_step_code(node_id, step_index,
+                                                body.get("code", ""),
+                                                body.get("by") or "审核人")
+            else:
+                return self._json({"ok": False, "message": "unknown action"}, 404)
+            return self._json({"ok": ok, "message": msg}, 200 if ok else 400)
 
         # /api/nodes/{id}/{action}
         if len(parts) == 4 and parts[0] == "api" and parts[1] == "nodes":

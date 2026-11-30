@@ -300,11 +300,13 @@ def main():
         rid = st["run"].get("run_id") or st["run"].get("id")
         files = call("/api/runs/%s/files" % rid) if rid else {}
         check(bool(rid) and files.get("run_id") == rid, "能按运行号查产物（%s）" % rid)
-        # 模拟模式不写源码（真写文件由 llm_tool_test 覆盖）：文件列表必须能查，且不含源码
+        # 模拟模式不再伪造源码：没有真实生成就不落盘，审核证据里标「待生成」
         listed = files.get("files") or []
-        check(isinstance(listed, list) and not [f for f in listed
-              if str(f.get("path", "")).endswith((".py", ".js", ".ts"))],
-              "模拟模式没有模型写的源码文件（%d 个文件）" % len(listed))
+        code_files = [f for f in listed
+                      if str(f.get("path", "")).endswith((".py", ".js", ".ts"))]
+        check(isinstance(listed, list), "产物清单字段存在")
+        check(not code_files,
+              "模拟模式不再伪造占位代码（%d 个代码文件）" % len(code_files))
         check(isinstance(files.get("artifacts"), list),
               "产物清单字段存在（%d 条）" % len(files.get("artifacts") or []))
         exported = call("/api/specs/%s/export" % sid) if sid else {}
