@@ -15,6 +15,7 @@ import re
 import importlib.util
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -37,6 +38,27 @@ SHELL_META = ("&&", "||", "|", ";", ">", "<", "`", "$(", "${", "\n", "\r")
 
 def sha256_bytes(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def _kill_process_tree(proc):
+    """杀掉整棵进程树：Windows 用 taskkill /T，POSIX 用进程组。
+
+    shell=True 时 proc 是 cmd.exe，pytest 是它的孙进程；只 proc.kill() 会留下
+    在后台空转的 pytest，所以必须按树杀。
+    """
+    if proc.poll() is not None:
+        return
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+        else:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
 
 
 class Workspace:
@@ -155,20 +177,32 @@ class Workspace:
         env["PYTHONIOENCODING"] = "utf-8"
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         started = time.time()
+        popen_kw = {}
+        if os.name == "nt":
+            popen_kw["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        else:
+            popen_kw["start_new_session"] = True
+        proc = subprocess.Popen(cmd, cwd=self.root, env=env, shell=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                **popen_kw)
         try:
-            proc = subprocess.run(cmd, cwd=self.root, env=env, timeout=timeout,
-                                  shell=True, stdout=subprocess.PIPE,
-                                  stderr=subprocess.STDOUT)
-            out = (proc.stdout or b"").decode("utf-8", "replace")
+            raw, _ = proc.communicate(timeout=timeout)
             code = proc.returncode
-        except subprocess.TimeoutExpired as exc:
-            out = ((exc.stdout or b"").decode("utf-8", "replace")
-                   if isinstance(exc.stdout, bytes) else (exc.stdout or ""))
-            return {"ok": False, "code": -9, "ms": int((time.time() - started) * 1000),
-                    "output": out[-MAX_OUTPUT:], "timeout": True}
+            timed_out = False
+        except subprocess.TimeoutExpired:
+            # 只杀 shell 进程不够：pytest / python 是孙进程，必须按进程树整棵杀掉，
+            # 否则死循环用例会一直占着 CPU 和端口。
+            _kill_process_tree(proc)
+            try:
+                raw, _ = proc.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                raw = b""
+            code = -9
+            timed_out = True
+        out = (raw or b"").decode("utf-8", "replace")
         return {"ok": code == 0, "code": code,
                 "ms": int((time.time() - started) * 1000),
-                "output": out[-MAX_OUTPUT:], "timeout": False}
+                "output": out[-MAX_OUTPUT:], "timeout": timed_out}
 
 
 # --------------------------------------------------------------------------

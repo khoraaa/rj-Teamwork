@@ -233,6 +233,28 @@ Run ID、版本、开始时间、用时、节点数、事件数、人工操作�
 本次运行自动结束为 `FAILED`（`failure_reason` 记录原因，事件 `approval.terminated`），
 不再无限循环；未开始/未完成的节点标记为 `CANCELLED`，运行照常归档。
 
+### 逐功能人工审核（每个实现节点都能审）
+
+审核路口之上的第二层：运行级开关 `review_policy` 控制**实现节点跑完是否停下等人看代码**。
+
+| 策略 | 行为 |
+|---|---|
+| `off`（默认） | 不停，行为与原来一致 |
+| `per_feature` | 每个实现/接口/数据节点跑完转 `WAITING_REVIEW`，整个运行停在 `WAITING_HUMAN` |
+| `risk` | 只对 `review_risk=high/critical` 的节点停下 |
+
+- **审的是真实文件**：节点执行时就把这一步的代码生成并写进 `data/workspaces/<run_id>/`
+  （配了模型即生效，模拟执行也一样，见 `_run_codegen`）——审核只读这份落盘文件，
+  **没有落盘就标 `pending`，绝不伪造占位代码，也没有“一次性预览”**。
+  审核证据里直接给文件全文与“本轮相对上一轮”的 diff；上一版快照在 `data/file_history/<run_id>/v<N>/`。
+- **证据**：`POST /api/reviews/evidence` 返回文件（存在/行数/字节/预览/diff）、验收对照、
+  测试痕迹、产物哈希、审核历史。
+- **动作**：通过（`review_approve`）、退回（`review_return`，默认退回本节点，级联失效全部
+  下游）、批量通过（`POST /api/reviews/batch`）。
+- **审批失效**：节点重跑后 `artifact_hash` 变化，旧审批标 `superseded`；连续退回达到
+  `MAX_APPROVAL_RETURNS` 时提示 `review.escalated`。
+- 前端：节点右栏直接展开证据与代码 diff，顶栏「待审 N」一键批量通过。
+
 ### SSE 断线续接
 
 `GET /api/stream` 支持 `Last-Event-ID` 请求头与 `?last_seq=N` 查询参数，断线重连后从断点事件续推，
@@ -305,7 +327,7 @@ node tools/browser_e2e.js
 |模型名|如 `deepseek-chat`、`gpt-4o-mini`、`claude-sonnet-4-5`|
 |API Key|只存在本机 `data/settings.json`；接口只回掩码（`sk-t…cdef`），前端从不持有明文。**「彻底清除」**会真的把这个字段从磁盘删掉，并写 `ignore_env_key`，重启后不会复活（若密钥来自 `AUTFLOW_LLM_API_KEY`，面板会标 `key_source=env`，清除后同样不再注入）|
 |temperature / max_tokens / 超时 / 工具步数|模型请求参数；工具步数用于讨论等带工具的流程|
-|启用模型|勾选并保存后，AI 讨论与真实执行走这个端点；查看代码只在“工作区没有落盘文件”时需要模型生成一次，之后读缓存|
+|启用模型|勾选并保存后，AI 讨论走这个端点；实现节点在执行时也用它生成代码并落盘（审核/查看只读落盘文件）|
 
 模型配置可用状态由服务端判定：**有 base_url + key 且 mode=llm** 才算可用；
 `/api/state` 里的 `settings.active` 就是它。工作流运行默认始终是模拟模式，不会在本机创建代码工作区或执行生成的代码。
@@ -332,41 +354,68 @@ Qwen 做评审），每个有自己的 Base URL / 模型 / 密钥，互不覆盖
 
 **点任意一步**（或点它右边的“查看代码”）就打开这一步的代码。
 
-在任务详情中点子步骤旁的 **查看代码**，服务端按 `run_id` 定位这次运行：
+实现节点**执行时**就把这一步的代码生成并写进本次运行的工作区
+（`data/workspaces/<run_id>/`，`_run_codegen`）：只要配了模型（真实执行或模拟执行都行），
+代码就是真生成的；没配模型或生成失败时**不会落任何占位代码**——文件标成 `pending`
+并写明原因，重跑该节点即可。
 
-1. 工作区里已经有这个文件（真实执行写过）→ 原样读出，`source=workspace`，**不调用模型**；
-2. 否则先读**整文件缓存**（`data/preview_cache/<run_id>/<task>__file__<path>`）：运行开始时
-   服务端已经在后台把每个任务文件按模型预生成了一次（并发 2，最多 60 个文件），所以点开通常
-   直接命中 `source=cache`，**不需要点按钮、不会临时等模型**；
-3. 预生成还没轮到时，弹窗返回 404 `missing=true`，消息里带进度
-   （`prefetch: {state, total, done, failed}`，例如“后台正在预生成 3/14”），稍等再点即可；
-   也可以点 **生成一次预览** 立刻生成，同样写入整文件缓存，其它子步骤/完整文件视图直接复用；
-4. 同一子步骤或同一文件的任何子步骤再次点击 → 直接读缓存，不再调模型。
+查看时的取值只有一条来源：
 
-预生成只在**模拟执行 + 已配置模型**时自动启动（`POST /api/run/start` 之后），
-不写工作区、不执行代码；`app.run.prefetch` 会同步给前端，任务详情的「子步骤」标题旁显示
-“代码预生成中 n/N / 代码已预生成 N”。也可以 `POST /api/tasks/prefetch` 手动补跑，
-`cancel=1` 停止。预生成失败的单个文件不影响其它文件，`failed` 与 `last_error` 会暴露出来。
+1. 工作区里有这个文件 → 原样读出，`source=workspace`，**不调用模型、不做一次性预览**；
+2. 没有这个文件 → 404 `missing=true`，消息说明“代码由节点执行时生成，先让实现节点跑完”。
 
-生成失败（模型返回空内容）会返回 502，并在消息里带上 `finish_reason`，便于判断是不是
-`max_tokens` 太小；没配模型则返回 400，提示先到「模型」面板配置。越界路径（`..`、盘符）
-一律 400，且不会触发生成。任何情况都**不会写进工作区、不会执行代码**。
+上一版文件在每一轮生成前快照到 `data/file_history/<run_id>/v<N>/`，审核证据里给出
+“这一轮相对上一轮”的 unified diff。
 
-弹窗**只显示这一步自己的代码**：服务端按子步骤的计划符号（`steps[].symbols`）在文件里定位，
-切出对应行返回 `slice: {start, end, names}`，`granularity=symbol`；这一步匹配不到符号时才整份返回，
-并标 `granularity=file`。要通读整个文件，点子步骤列表下方的 **查看完整代码**（`whole=1`），
+弹窗**只显示这一步自己的代码**：服务端优先按这一轮记录的 `steps_state[i].start/end`
+精确切片（`granularity=step`）；没有步骤记录时退回按计划符号（`steps[].symbols`）定位，
+`granularity=symbol`；都匹配不到才整份返回，标 `granularity=file`。要通读整个文件，
+点子步骤列表下方的 **查看完整代码**（`whole=1`），
 弹窗顶部会列出这个任务的全部落点文件（`task_files`），点哪个看哪个；传 `path` 指定文件，
 只允许 `task.files` 里的路径，其余一律 400。响应里的 `symbols[]`（名字 / 类型 / 起止行）与 `strategy`
 （brace / indent / endkw / sql）只用于定位，弹窗不再列符号清单。
+
+### 子步骤级生成、反馈重试与语法拦截
+
+`_run_codegen` 的循环单位是**子步骤**（`task["steps"]`），不是文件：
+
+1. 每一步单独调一次模型，prompt 只要求“当前这一步、这一段”，并带上**已生成的上文**
+   （截前 6000 字）、**这一段的局部验收**（符号、行数、只写本步逻辑）和防越权硬约束；
+2. 模型返回先过 `_strip_fences`：剥掉围栏取纯代码，围栏残缺直接报 `E-FORMAT`，**脏代码不落盘**；
+3. `_auto_import` 按 `_code_symbol_index`（工作区里“符号→文件”的索引）补跨文件 import，
+   已定义、已导入、标准库名字不补；
+4. `_append_snippet` 追加到目标文件后，立刻 `_syntax_error` 做 `ast.parse`（仅 .py）：
+   失败就带错误信息回灌重试一次，仍失败则该步记 `failed`，**文件保持上一步的语法正确状态**；
+5. 每一步写入前把整份文件快照到 `data/file_history/<run_id>/v<轮次>/`，可随时回退；
+6. 每一步的 `start/end/lines/code/status/feedback_history` 记进节点的 `steps_state`，
+   审核弹窗直接按区间取这一段。
+
+审核中的节点可以按子步骤返工：
+
+- **按反馈重试**（`POST /api/nodes/{id}/steps/retry`）：prompt = 原始要求 + 上次生成的这一段
+  + 人工意见 + 去掉这一段后的上文；新片段只替换原生行区间，后面的步骤行号按增量平移；
+  写盘前同样过 `ast.parse`，不过直接报错、不写盘。
+- **直接改代码**（`POST /api/nodes/{id}/steps/save`）：人工改完的那段覆盖原区间，
+  标记 `status="edited"`，后续步骤以它为上文继续。
+
+写入时机：
+
+- **逐功能审核**（`review_policy=per_feature`，默认）：整节点的子步骤生成后直接写进工作区，
+  节点停 `WAITING_REVIEW`，通过后放行下游并钉死产物哈希。
+- **逐步审核**（`review_policy=step`，顶栏「逐步审核」开关）：每生成一步先写进
+  `data/staging/<run_id>/`，**不碰工作区**；审核通过才发现进 `data/workspaces/<run_id>/`，
+  然后才生成下一步。退回/重试只改 staging，工作区里始终是“已通过”的代码。
+  弹窗对未通过的步骤走 `source=staging` 直接返回该段，所以 `ast` 校验、行号、diff 都在草稿上做。
 
 切分器（`symbols.py`）是通用的，不写逐语言适配器：花括号（JS/Java/Go/C#/Rust…）、
 缩进（Python/YAML）、`end`（Ruby/Lua/Elixir）、分号（SQL），只用标准库，零第三方依赖。
 它承诺**结构准确**（块的起止落在真实声明边界上），不承诺语义准确；括号不闭合、文件过大
 （>512KB）或压缩成一行时会降级并标低置信度，而不是给一个看起来正确的错切分。
 
-运行历史（`/api/runs/{run_id}`）回看时同样可用，读的是那次运行的目录与缓存。
-真实代码只出现在显式开启本机执行的运行里：启动服务前设置 `AUTFLOW_ENABLE_LOCAL_CODE_EXECUTION=1`，
-`ToolAgent` 才会把代码写进 `data/workspaces/<run_id>/`；日常使用不要设置此变量。
+运行历史（`/api/runs/{run_id}`）回看时同样可用，读的是那次运行的目录。
+代码只有两个来源：配置了模型时由节点执行阶段生成（`_run_codegen`，默认路径）；显式开启
+`AUTFLOW_ENABLE_LOCAL_CODE_EXECUTION=1` 时由 `ToolAgent` 真实执行后写入。两者都会落进
+`data/workspaces/<run_id>/`，区别只在于后者还会在本机跑命令。
 
 \---
 
@@ -551,6 +600,7 @@ python tools/demo_matrix.py
 ## 4\. 状态机与质量门
 
 节点状态：`PENDING → READY → RUNNING → SUCCESS / FAILED / WAITING\_HUMAN`，
+逐功能审核时实现节点终态前多一个 `WAITING\_REVIEW`（待审核，下游按 `BLOCKING` 阻断），
 分支未命中为 `SKIPPED`，上游未成功为 `BLOCKED`，人工取消为 `CANCELLED`，
 崩溃恢复后执行状态不确定的节点为 `UNCERTAIN`（待核对）。
 运行状态：`IDLE / RUNNING / PAUSED / WAITING\_HUMAN / SUCCESS / FAILED / CANCELLED`，
@@ -591,8 +641,8 @@ python tools/demo_matrix.py
 |POST|`/api/specs/{id}/decompose`|规格 → 任务清单 `tasks[]`（只读，不落库）|
 |POST|`/api/specs/{id}/preview`|规格 → 任务清单 → DAG 预演（只读，**不落库**），返回 `definition` / `tasks` / `graph`，供「分解预览」直接画在画布上|
 |POST|`/api/specs/{id}/plan`|规格 → 任务清单 → DAG，并落库为当前草稿（`{"template":"default"}`），返回 `draft` / `tasks` / `trace` / `stats`|
-|POST|`/api/tasks/preview-code`|按 `run_id` / `task_id` / `step_index` 返回该子步骤代码：优先读本次运行工作区，其次读整文件预生成缓存，缺失时才生成一次并写缓存；响应含 `source`（workspace/cache/generated）、`code`、`symbols[]`（名字/类型/行范围/置信度）、`strategy`、`granularity`、`prefetch` 进度；不执行|
-|POST|`/api/tasks/prefetch`|给当前运行补跑代码预生成（运行开始时会自动启动）；`{"run_id": "...", "cancel": 1}` 可停止；返回 `prefetch: {state,total,done,failed,current,last_error}`|
+|POST|`/api/tasks/preview-code`|按 `run_id` / `task_id` / `step_index` 读本次运行工作区里已落盘的代码（节点执行时生成）；响应含 `source=workspace`、`code`、`symbols[]`、`strategy`、`granularity`、`task_files`；不生成、不执行|
+|POST|`/api/tasks/prefetch`|已取消：代码改由节点执行时生成，返回 `prefetch.state=off`|
 |GET|`/api/runs`|运行历史列表（最近 20 条摘要）|
 |GET|`/api/runs/{run_id}`|单次运行详情（定义快照 + 节点 + 事件），供历史回看|
 |GET|`/api/runs/{run_id}/files`|该次运行工作区里的文件清单 + 节点登记的产物（`artifacts[]`，带字节数）|
@@ -614,6 +664,10 @@ python tools/demo_matrix.py
 |POST|`/api/plan/{sid}/cancel`|中止讨论（已完成的会话不受影响）|
 |POST|`/api/specs/import`|设计规格文档导入（`{"text":"...","name":"规格.md"}`），Markdown / 纯文本 / JSON 都认，返回解析出的 `spec` 与 `trace`|
 |POST|`/api/nodes/{id}/approval`|人工审批（approve / reject，可带 `comment`）|
+|POST|`/api/nodes/{id}/review_approve`|逐功能审核通过：`WAITING_REVIEW` → `SUCCESS`，下游继续（可带 `comment` / `by`）|
+|POST|`/api/nodes/{id}/review_return`|逐功能审核退回：`{"target":"N12","reason":"..."}`，目标及全部下游重置为 `PENDING`，旧通过结论标 `superseded`|
+|POST|`/api/reviews/batch`|批量审核：`{"node_ids":[...],"action":"approve"｜"return","reason":"...","by":"..."}`|
+|POST|`/api/reviews/evidence`|审核证据：`{"node_id":"N12"}` → 变更文件（是否落盘/行数/字节）、验收对照、测试痕迹、产物哈希、审核历史|
 |GET|`/api/workflow`|当前运行所绑定的定义与校验结果（兼容路径）|
 |POST|`/api/validate`|对任意图做 DAG 校验，返回错误列表|
 |POST|`/api/run/start` \| `pause` \| `resume` \| `cancel` \| `reset`|运行控制（`start` 用当前草稿并先校验；`resume` 在恢复核对后继续）|
@@ -631,6 +685,8 @@ python tools/demo_matrix.py
 | `python tools/spec_task_test.py` | 规格稳定 ID/版本、PM 任务契约、任务级 schema、清单与 DAG 一致性、测试到编码节点的回退映射、预览只读性、模板差异、编排 API | 34 |
 | `python tools/e2e_acceptance.py` | 需求生成、编辑、校验、发布、运行、SSE 续接、退回指定节点、双审核、历史 | 54 |
 | `python tools/approval_gate_test.py` | 三套模板审核清单、审核期间下游不执行、退回指定节点、上游不重跑、审核历史 | 43 |
+| `python tools/review_flow_test.py` | 逐功能审核：实现节点进入 `WAITING_REVIEW`、运行停在 `WAITING_HUMAN`、证据含哈希/文件/验收、缺代码时标 `pending` 并给原因、通过放行、退回重排、退回重跑后证据带 diff、批量通过、不开审核时不改变原行为 | 21 |
+| `python tools/codegen_flow_test.py` | 代码在执行时生成落盘：假模型端点下实现节点把文件写进 `data/workspaces/<run_id>/`、`/api/state` 节点带 `files[]`、查看代码只读落盘文件（`source=workspace`）、审核证据带真实代码全文、不出现占位骨架 | 11 |
 | `node tools/browser_e2e.js` | Chromium 真实点击、错误提示、画布编辑、双审核和历史截图 | 23 |
 | `node tools/spec_preview_e2e.js` | 真实浏览器：分解预览覆盖画布 / 换模板重画 / 取消还原 / 新建规格取消 | 30 |
 | `python tools/smoke_test.py` | 端到端主链路 | 全部通过 |
@@ -641,11 +697,11 @@ python tools/demo_matrix.py
 | `python tools/executor_test.py` | 可替换执行器 / 超时重试 / 持续超时转人工 / 错误分类 / 取消 | 22 |
 | `python tools/agent_async_test.py` | 慢执行器不阻塞接口与调度（异步执行 / 超时 / 取消） | 14 |
 | `python tools/recovery_test.py` | 运行中杀进程 → 重启恢复（RECONCILING / UNCERTAIN）→ 核对后跑完归档 | 14 |
-| `python tools/code_preview_test.py` | 子步骤代码查看 API：读工作区真实文件、缺失时生成一次并缓存、空内容带 finish_reason、越界路径拒绝且不生成、历史运行按自己的目录读、响应带符号索引（缩进/花括号两种策略）、默认模拟执行、子步骤只返回自己的符号、whole=1 返回整份文件、整文件模式可切换任务内任意文件、拒绝任务外路径、默认不调用模型 | 16 |
+| `python tools/code_preview_test.py` | 子步骤代码查看 API + 节点内代码生成：读工作区真实文件、`_run_codegen` 把代码写进工作区、空内容带 finish_reason、未配模型给可操作提示、越界路径拒绝、历史运行按自己的目录读、响应带符号索引（缩进/花括号两种策略）、模拟执行 + 配模型时走 codegen、子步骤只返回自己的符号、whole=1 返回整份文件、整文件模式可切换任务内任意文件、拒绝任务外路径、缺文件不调用模型 | 16 |
 | `python tools/split_symbols_test.py` | 通用符号切分器：Python 类/方法、JS 模板字符串、Java、Go、SQL、Ruby 的 end、括号不闭合降级、单行压缩文件、空文件、字符串里的括号不干扰 | 10 |
 | `python tools/llm_tool_test.py` | 模型配置与密钥掩码、规格文档导入（Markdown/JSON）、路径越界与命令白名单、测试输出解析、安全扫描、显式开发开关下的假模型写文件 / 跑测试 / 产物读取 | 72 |
 | `python tools/multi_agent_test.py` | 群体讨论：主持人按议题选人（非固定轮转）、人工插话被后续发言正面回应、五人表态与共识判定（block→加轮→达成）、没共识时 409 拦下、人工拍板后才生成、结束后插话续议、任务归一化（补字段/修依赖/断环/非法角色/越界路径）、乱答时明确失败、中止 | 78 |
-| `python tools/sdd_flow_test.py` | 真实 SDD 全流程：模块划分表（M1~M8 + 依赖列）、F 功能点挂验收、非功能表与「不做」进约束、文档里的接口/数据表变成独立任务（另一份极简需求则没有，证明不是固定模板）、分解字段齐全、实现类子步骤带 落点文件/产出符号/验收断言 且文件都在任务里、模块依赖变任务先后且无环、编排后每个节点带任务内容、跑完后每个节点都有说明/产出/日志 | 57 |
+| `python tools/sdd_flow_test.py` | 真实 SDD 全流程：模块划分表（M1~M8 + 依赖列）、F 功能点挂验收、非功能表与「不做」进约束、文档里的接口/数据表变成独立任务（另一份极简需求则没有，证明不是固定模板）、分解字段齐全、实现类子步骤带 落点文件/产出符号/验收断言 且文件都在任务里、模块依赖变任务先后且无环、编排后每个节点带任务内容、跑完后每个节点都有说明/产出/日志、模拟模式不伪造占位代码 | 58 |
 | `python tools/multi_ai_test.py` | 多 AI 接入与彻底清除密钥：主密钥只回掩码、磁盘可删且重启不复活（含环境变量注入场景）、空/掩码 key 不覆盖真密钥、接入点增删改与单独探活、角色/分组指派合并、两个 AI 真实参与讨论并互相反驳、节点级 AI 优先于分组、模板节点也带分组、8 类 part 齐全、删除后映射回落 | 65 |
 | `node tools/node_edit_e2e.js` | 真实浏览器：全局约束输入框高度与自增高、点节点看内容与子步骤代码弹窗、审批核对项细节弹窗、视图态改单个节点并保存、运行产出可读、原始 JSON 折叠 | 42 |
 | `node tools/llm_ui_e2e.js` | 真实浏览器：单入口模型配置与连通探测、多个 AI 接入面板（新增/掩码/角色分工）、画布分组同色底框与节点色条、规格文档粘贴导入、分层任务清单、运行产物页签、群体讨论（主持人理由可见、插话引导后后续发言回应、共识面板与 5 个表态 → 生成工作流）、零控制台错误 | 44 |

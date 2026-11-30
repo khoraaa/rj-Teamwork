@@ -28,10 +28,19 @@
   <div class="controls">
     <button class="btn primary" id="btnStart">启动运行</button>
     <button class="btn" id="btnPause" disabled>暂停</button>
+    <button class="btn warn" id="btnPending" hidden onclick="doBatchApprove()">待审 0</button>
     <button class="btn" id="btnReset" disabled>重置</button>
     <label class="switch" title="演示模式：首次格式错误 + 质量门判定 72 分不通过（硬门终止）">
       <input type="checkbox" id="tglDemo" checked>
       <span>演示模式</span>
+    </label>
+    <label class="switch" title="逐功能审核：每个实现节点跑完先停下，等人看证据再放行">
+      <input type="checkbox" id="tglReview" checked>
+      <span>逐功能审核</span>
+    </label>
+    <label class="switch" title="逐步审核：每生成一个子步骤就停下，通过后才生成下一步">
+      <input type="checkbox" id="tglStepReview">
+      <span>逐步审核</span>
     </label>
     <select class="select" id="selSpeed" title="执行速度">
       <option value="1">1×</option>
@@ -205,9 +214,21 @@
   <div class="code-preview-files" id="stepCodeFiles" hidden></div>
   <div class="code-preview-tools">
     <span class="code-preview-kind" id="stepCodeKind"></span>
-    <button class="btn sm ghost" type="button" id="stepCodeGenerate" onclick="previewGenerateNow()" hidden>生成一次预览</button>
+    <button class="btn sm ghost" type="button" id="stepCodeWhole" onclick="togglePreviewWhole()">查看完整文件</button>
   </div>
   <pre class="code-preview-body" id="stepCodeBody"></pre>
+  <div class="code-preview-actions" id="stepCodeActions" hidden>
+    <label class="code-feedback-label" for="stepFeedback">人工反馈（重试时把这条要求和上一次的错误代码一起交给模型）</label>
+    <textarea id="stepFeedback" class="code-feedback" rows="2"
+      placeholder="例如：密码没加密，要用 bcrypt 哈希后再存库"></textarea>
+    <textarea id="stepCodeEdit" class="code-feedback code-edit" rows="8" spellcheck="false" hidden></textarea>
+    <div class="code-preview-btns">
+      <button class="btn sm" type="button" id="btnStepRetry" onclick="previewRetryStep()">按反馈重试</button>
+      <button class="btn sm ghost" type="button" id="btnStepEdit" onclick="previewToggleEdit()">直接改代码</button>
+      <button class="btn sm primary" type="button" id="btnStepSave" onclick="previewSaveStep()" hidden>保存修改</button>
+      <span class="code-preview-msg" id="stepCodeMsg" role="status"></span>
+    </div>
+  </div>
 </dialog>
 
 <dialog class="approval-check-dialog" id="approvalChecklistDialog" aria-labelledby="approvalChecklistTitle">
@@ -355,7 +376,7 @@
   </div>
   <div class="panel-body">
     <div class="panel-hint">
-      默认只跑模拟流程，不会在本机创建代码文件或执行命令。点“查看代码”时：任务真实跑过就直接读该次运行落盘的文件；模拟运行没写文件的，会让模型按这个子步骤生成一次并缓存，之后再看只读缓存、不再调模型。
+      默认只跑模拟流程，不会在本机执行命令；配置模型后，实现节点会在执行时把代码生成并写进本次运行的工作区。点“查看代码”只读这份落盘文件：子步骤看这一步的符号，完整文件看整个文件，不再做一次性预览。
       密钥只存在本机 <code>data/settings.json</code>，接口只回掩码。
     </div>
 

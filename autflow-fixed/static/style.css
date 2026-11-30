@@ -455,6 +455,24 @@ pre.output .n{color:#fca5a5}
 .ap-input:focus{border-color:var(--blue); background:#fff}
 .ap-btns{display:flex; gap:8px}
 
+.review-box{
+  border:1px solid #fcd34d; background:#fffbeb; border-radius:9px;
+  padding:9px 11px; margin-bottom:10px; font-size:11.5px; line-height:1.6;
+}
+.review-box .rv-title{font-weight:600; color:#92400e; margin:6px 0 3px}
+.review-box .rv-title:first-child{margin-top:0}
+.review-box .rv-list{margin:0; padding-left:16px; color:#475569}
+.review-box .rv-list li{margin:2px 0; word-break:break-all}
+.review-box .rv-note{margin-top:8px; color:#94a3b8; font-size:10.5px; word-break:break-all}
+.review-box .rv-files{display:flex; flex-direction:column; gap:6px}
+.review-box .rv-file{border:1px solid #fcd34d; border-radius:6px; background:#fffbeb; padding:4px 6px}
+.review-box .rv-file summary{cursor:pointer; font-size:11px; word-break:break-all}
+.review-box .rv-code{
+  margin:6px 0 2px; max-height:260px; overflow:auto; background:#0f172a; color:#e2e8f0;
+  border-radius:4px; padding:8px; font-size:11px; line-height:1.45; white-space:pre;
+  font-family:ui-monospace,Consolas,monospace;
+}
+
 table.att{
   width:100%; border-collapse:collapse; font-size:11px;
   font-family:ui-monospace,Consolas,monospace;
@@ -927,3 +945,12 @@ table.att td{padding:3px 5px; color:#475569; border-bottom:1px solid #f1f5f9}
   background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe}
 .prefetch-chip.ok{background:#f0fdf4; color:#15803d; border-color:#bbf7d0}
 .prefetch-chip.warn{background:#fffbeb; color:#b45309; border-color:#fde68a}
+
+/* 子步骤级人工反馈：重试 / 直接改代码 */
+.code-preview-actions{border-top:1px solid var(--line, #e5e7eb); padding:10px 14px 12px; background:#fafafa}
+.code-feedback-label{display:block; font-size:12px; color:#475569; margin-bottom:4px}
+.code-feedback{width:100%; box-sizing:border-box; border:1px solid var(--line, #d1d5db); border-radius:6px;
+  padding:6px 8px; font-size:12px; font-family:inherit; resize:vertical; background:#fff}
+.code-feedback.code-edit{font-family:ui-monospace, Consolas, Menlo, monospace; margin-top:8px}
+.code-preview-btns{display:flex; align-items:center; gap:8px; margin-top:8px}
+.code-preview-msg{font-size:12px; color:#b45309}

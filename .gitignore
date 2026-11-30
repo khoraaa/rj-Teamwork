@@ -7,6 +7,7 @@ autflow-fixed/data/settings.json
 autflow-fixed/data/run_state.json
 autflow-fixed/data/preview_cache/
 autflow-fixed/data/workspaces/
+autflow-fixed/data/file_history/
 _dsh-acl-report/
 
 # ---- Python ----
@@ -25,3 +26,5 @@ Thumbs.db
 
 # ---- 日志 ----
 *.log
+autflow-fixed/data/staging/
+_backup/
