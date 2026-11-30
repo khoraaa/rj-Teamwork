@@ -455,6 +455,16 @@ pre.output .n{color:#fca5a5}
 .ap-input:focus{border-color:var(--blue); background:#fff}
 .ap-btns{display:flex; gap:8px}
 
+.review-box{
+  border:1px solid #fcd34d; background:#fffbeb; border-radius:9px;
+  padding:9px 11px; margin-bottom:10px; font-size:11.5px; line-height:1.6;
+}
+.review-box .rv-title{font-weight:600; color:#92400e; margin:6px 0 3px}
+.review-box .rv-title:first-child{margin-top:0}
+.review-box .rv-list{margin:0; padding-left:16px; color:#475569}
+.review-box .rv-list li{margin:2px 0; word-break:break-all}
+.review-box .rv-note{margin-top:8px; color:#94a3b8; font-size:10.5px; word-break:break-all}
+
 table.att{
   width:100%; border-collapse:collapse; font-size:11px;
   font-family:ui-monospace,Consolas,monospace;

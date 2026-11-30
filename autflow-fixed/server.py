@@ -117,7 +117,7 @@ ROLE_META = {
 
 TERMINAL = {"SUCCESS", "FAILED", "SKIPPED", "CANCELLED"}
 # 会让下游无法继续推进的上游状态（含重启恢复期的“待核对”）
-BLOCKING = {"FAILED", "WAITING_HUMAN", "CANCELLED", "UNCERTAIN"}
+BLOCKING = {"FAILED", "WAITING_HUMAN", "CANCELLED", "UNCERTAIN", "WAITING_REVIEW"}
 
 NODE_FIELDS = ("id", "type", "name", "role", "deps", "status", "retry_count", "attempts",
                "gate", "output", "logs", "duration", "message", "expression", "branch",
@@ -129,7 +129,10 @@ NODE_FIELDS = ("id", "type", "name", "role", "deps", "status", "retry_count", "a
                "task_id", "module", "spec_ref", "priority", "estimate", "acceptance",
                "acceptance_sources", "kind", "spec_revision", "spec_hash",
                # 任务分组（part）与这个节点指定的 AI（ai 为空表示按分组/默认走）
-               "part", "part_label", "ai")
+               "part", "part_label", "ai",
+               # 逐功能人工审核：实现节点跑完后先停在这里，等人看证据再放行
+               "review_required", "review_status", "review_history", "review_risk",
+               "artifact_hash", "review_comment")
 
 
 # 任务分组：比"阶段"更细的一层，画布上同组节点用同色底框圈起来
@@ -2854,6 +2857,9 @@ class Engine:
             "stats": {"dispatched": 0, "retries": 0, "skipped": 0, "human_waits": 0,
                       "approval_returns": 0, "rollbacks": 0},
             "approval_history": [],
+            # 逐功能审核：off 不审 / risk 只审高风险 / per_feature 每个实现节点都审
+            "review_policy": "off",
+            "review_history": [],
             "agent": self.cfg.get("agent", "mock") if LOCAL_CODE_EXECUTION_ENABLED else "mock",
             "mode": ("llm" if SETTINGS.public()["active"] else "mock")
             if LOCAL_CODE_EXECUTION_ENABLED else "mock",
@@ -2906,7 +2912,7 @@ class Engine:
             self.cond.notify_all()
             return True, "ok"
 
-    def start(self, definition=None):
+    def start(self, definition=None, review_policy=None):
         with self.lock:
             if self.run["status"] in ("RUNNING", "PAUSED", "WAITING_HUMAN", "RECONCILING"):
                 return False, "运行已在进行中（如需放弃当前运行请先重置）"
@@ -2917,6 +2923,8 @@ class Engine:
             if old_run_id:
                 _prefetch_cancel(old_run_id)     # 上一次运行的后台预生成不再需要
             self._new_run()
+            if review_policy is not None:
+                self.run["review_policy"] = str(review_policy or "off")
             self.run["status"] = "RUNNING"
             self.run["mode"] = ("llm" if SETTINGS.public()["active"] else "mock")
             if not LOCAL_CODE_EXECUTION_ENABLED:
@@ -2994,6 +3002,19 @@ class Engine:
                                    % (len(uncertain), "、".join(uncertain)))
                 self.run["status"] = "RUNNING"
                 self._emit("run.resumed", None, "恢复运行：已完成核对，继续调度")
+                self._spawn_loop()
+                self.persist()
+                self.cond.notify_all()
+                return True, "ok"
+            if status == "WAITING_HUMAN":
+                pending = [n for n in self.run["nodes"].values()
+                           if n.get("status") == "WAITING_REVIEW"]
+                if pending:
+                    return False, ("还有 %d 个功能待审核（%s），请先在「待审」里通过或退回"
+                                   % (len(pending), "、".join(
+                                       str(n.get("name") or n["id"]) for n in pending[:3])))
+                self.run["status"] = "RUNNING"
+                self._emit("run.resumed", None, "恢复运行：人工处理完毕，继续调度")
                 self._spawn_loop()
                 self.persist()
                 self.cond.notify_all()
@@ -3268,6 +3289,15 @@ class Engine:
             n = self.run["nodes"].get(node_id)
             if not n or n["status"] not in ("FAILED", "WAITING_HUMAN", "UNCERTAIN"):
                 return False, "该节点当前不可重试"
+            # 重跑会让下游基于旧产物的结果失效：整段下游一起重置，
+            # 否则会出现“上游改了、下游还挂着旧结论”的假成功。
+            scope = self._descendants(node_id) - {node_id}
+            self._reset_after_return(scope | {node_id}, node_id, "", "人工重跑")
+            for did in scope:
+                node = self.run["nodes"].get(did)
+                if node:
+                    node["review_status"] = ""
+                    node["logs"].append("↻ 上游重跑，本节点结果失效，等待重新执行")
             n["retry_count"] = 0
             n["gate"] = {}
             n["message"] = "人工触发重跑"
@@ -3772,6 +3802,215 @@ class Engine:
     def _succeed(self, n, msg):
         self._set_status(n, "SUCCESS", msg)
         n["logs"].append("✓ 节点完成，耗时 %.1fs" % n["duration"])
+        if self._review_required(n):
+            self._open_review(n)
+
+    # ---------------- 逐功能人工审核 ----------------
+    REVIEW_STATUSES = ("pending", "approved", "returned", "superseded")
+
+    def _review_required(self, n):
+        """这个节点跑完要不要停下来等人审。
+
+        默认只看运行级策略：review_policy=per_feature 时每个实现节点都要审；
+        risk 策略只审高风险；off 全不审。节点自己也可以显式打开/关闭。
+        """
+        policy = (self.run.get("review_policy") or "off").strip().lower()
+        if policy == "off":
+            return False
+        if n.get("review_required") is True:
+            return True
+        if n.get("review_required") is False:
+            return False
+        if n.get("type") != "agent":
+            return False
+        task = self._task_of(n)
+        kind = str(task.get("kind") or n.get("kind") or "").strip()
+        if kind in ("implementation", "api", "data"):
+            required = True
+        else:
+            required = (not task) and (n.get("role") in ("coder", "architect"))
+        if not required:
+            return False
+        if policy == "risk":
+            risk = str(n.get("review_risk") or task.get("review_risk") or "").lower()
+            return risk in ("high", "critical")
+        return True
+
+    def _artifact_hash(self, n):
+        """把这次产物钉死：重跑后哈希变了，旧审批自动失效。"""
+        output = n.get("output") or {}
+        try:
+            raw = json.dumps(output, ensure_ascii=False, sort_keys=True, default=str)
+        except (TypeError, ValueError):
+            raw = str(output)
+        return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
+
+    def _open_review(self, n):
+        prev = n.get("review_status")
+        n["review_status"] = "pending"
+        n["artifact_hash"] = self._artifact_hash(n)
+        n.setdefault("review_history", [])
+        if prev == "approved":
+            n["review_history"].append({
+                "decision": "SUPERSEDED", "reason": "节点重跑，旧审批作废",
+                "at": round(self.run["elapsed"], 2), "artifact_hash": n["artifact_hash"]})
+        self._set_status(n, "WAITING_REVIEW", "实现完成，等待人工审核")
+        self.run["status"] = "WAITING_HUMAN"
+        self.run["stats"]["human_waits"] = int(self.run["stats"].get("human_waits") or 0) + 1
+        self._emit("review.requested", n["id"],
+                   "%s：实现完成，等待人工审核" % (n.get("name") or n["id"]))
+
+    def _resume_after_review(self):
+        pending = [x for x in self.run["nodes"].values()
+                   if x.get("status") == "WAITING_REVIEW"]
+        waiting = [x for x in self.run["nodes"].values()
+                   if x.get("status") == "WAITING_HUMAN"]
+        if pending or waiting:
+            self.run["status"] = "WAITING_HUMAN"
+            return
+        if self.run["status"] == "WAITING_HUMAN":
+            self.run["status"] = "RUNNING"
+            self._ensure_loop()
+
+    def approve_review(self, node_id, comment="", by="审核人"):
+        """逐功能审核通过：节点转 SUCCESS，下游继续。"""
+        with self.lock:
+            n = self.run["nodes"].get(node_id)
+            if not n or n.get("status") != "WAITING_REVIEW":
+                return False, "该节点不在待审状态"
+            entry = {"node_id": node_id, "node_name": n.get("name"),
+                     "decision": "APPROVED", "comment": comment, "approver": by,
+                     "at": round(self.run["elapsed"], 2),
+                     "artifact_hash": n.get("artifact_hash")}
+            n["review_status"] = "approved"
+            n["review_comment"] = comment
+            n.setdefault("review_history", []).append(entry)
+            self.run.setdefault("review_history", []).append(dict(entry))
+            n["logs"].append("✓ 审核通过（%s）" % by)
+            self._set_status(n, "SUCCESS", "人工审核通过")
+            self._resume_after_review()
+            self._emit("review.approved", node_id,
+                       "%s：审核通过，流程继续" % (n.get("name") or node_id))
+            self.persist()
+            self.cond.notify_all()
+            return True, "ok"
+
+    def return_review(self, node_id, target="", reason="", by="审核人"):
+        """逐功能审核退回：默认退回本节点，级联失效全部下游。"""
+        with self.lock:
+            n = self.run["nodes"].get(node_id)
+            if not n or n.get("status") != "WAITING_REVIEW":
+                return False, "该节点不在待审状态"
+            target = str(target or "").strip() or node_id
+            target_node = self.run["nodes"].get(target)
+            if not target_node:
+                return False, "退回目标节点不存在：%s" % target
+            entry = {"node_id": node_id, "node_name": n.get("name"),
+                     "decision": "RETURNED", "reason": reason, "approver": by,
+                     "return_to": target, "return_to_name": target_node.get("name"),
+                     "at": round(self.run["elapsed"], 2),
+                     "artifact_hash": n.get("artifact_hash")}
+            scope = self._descendants(target)
+            for nid in scope:
+                node = self.run["nodes"].get(nid)
+                if node and node.get("review_status") == "approved":
+                    node["review_status"] = "superseded"
+            n["review_status"] = "returned"
+            n["review_comment"] = reason
+            n["return_count"] = int(n.get("return_count") or 0) + 1
+            rounds = n["return_count"]
+            note = (reason or "退回修改").strip()[:500]
+            target_node["rework"] = {"note": note, "round": rounds,
+                                     "from": node_id,
+                                     "from_name": n.get("name"),
+                                     "at": round(self.run["elapsed"], 2)}
+            n.setdefault("review_history", []).append(entry)
+            self.run.setdefault("review_history", []).append(dict(entry))
+            self.run["stats"]["approval_returns"] = int(
+                self.run["stats"].get("approval_returns") or 0) + 1
+            self._reset_after_return(scope, target, node_id, reason)
+            for nid in scope:
+                node = self.run["nodes"].get(nid)
+                if node and node.get("status") == "PENDING":
+                    node["review_status"] = ""
+            self.run["status"] = "RUNNING"
+            self._emit("review.returned", node_id,
+                       "%s：退回修改，回到 %s（第 %d 轮）"
+                       % (n.get("name") or node_id,
+                          target_node.get("name") or target, rounds))
+            if rounds >= MAX_APPROVAL_RETURNS:
+                n["logs"].append("⚠ 同一功能已连续退回 %d 次，建议人工介入或改方案" % rounds)
+                self._emit("review.escalated", node_id,
+                           "%s：已连续退回 %d 次，建议人工介入"
+                           % (n.get("name") or node_id, rounds))
+            self._ensure_loop()
+            self.persist()
+            self.cond.notify_all()
+            return True, "ok"
+
+    def batch_review(self, node_ids, action="approve", reason="", by="审核人"):
+        done, failed = [], []
+        for nid in node_ids or []:
+            if action == "approve":
+                ok, msg = self.approve_review(nid, reason, by)
+            else:
+                ok, msg = self.return_review(nid, nid, reason, by)
+            (done if ok else failed).append(nid if ok else {"node_id": nid, "message": msg})
+        return {"ok": bool(done) or not node_ids, "done": done, "failed": failed}
+
+    def review_evidence(self, node_id):
+        """审核要看的证据：改了哪些文件、验收对照、测试痕迹、产物哈希。"""
+        with self.lock:
+            n = self.run["nodes"].get(node_id)
+            if not n:
+                return None
+            task = self._task_of(n)
+            ws = self.run.get("workspace") or ""
+            files = []
+            for rel in (task.get("files") or []):
+                rel = str(rel or "").strip()
+                if not rel:
+                    continue
+                full = os.path.join(ws, rel.replace("/", os.sep)) if ws else ""
+                item = {"path": rel, "exists": False}
+                if full and os.path.isfile(full):
+                    try:
+                        with open(full, "r", encoding="utf-8", errors="replace") as fh:
+                            text = fh.read(200000)
+                        item["exists"] = True
+                        item["lines"] = text.count("\n") + 1
+                        item["bytes"] = len(text.encode("utf-8"))
+                    except OSError:
+                        item["exists"] = False
+                files.append(item)
+            acceptance = []
+            results = (n.get("output") or {}).get("acceptance_results") or []
+            for text in (task.get("acceptance") or []):
+                status = "unknown"
+                for r in results:
+                    if str(r.get("text") or "").strip() == str(text).strip():
+                        status = r.get("status") or "unknown"
+                acceptance.append({"text": text, "status": status})
+            logs = n.get("logs") or []
+            tests = [line for line in logs
+                     if ("pytest" in line or "用例" in line or "退出码" in line
+                         or "测试" in line)][-12:]
+            return {
+                "node_id": node_id,
+                "node_name": n.get("name"),
+                "status": n.get("status"),
+                "review_status": n.get("review_status"),
+                "artifact_hash": n.get("artifact_hash"),
+                "task": {"id": task.get("id"), "title": task.get("title"),
+                         "kind": task.get("kind")},
+                "files": files,
+                "tests": tests,
+                "acceptance": acceptance,
+                "gate": n.get("gate") or {},
+                "logs": logs[-20:],
+                "diff_note": "当前只列改动文件与行数；逐行 diff 尚未接入",
+                "review_history": n.get("review_history") or [],
+            }
 
     def _rollback_scope(self, target_id):
         """返回回退目标及其全部下游；不修改图，也不沿入边影响无关上游。"""
@@ -3912,7 +4151,7 @@ class Engine:
     # ---------------- 终止判定 ----------------
     def _check_terminal(self):
         nodes = list(self.run["nodes"].values())
-        if any(n["status"] == "WAITING_HUMAN" for n in nodes):
+        if any(n["status"] in ("WAITING_HUMAN", "WAITING_REVIEW") for n in nodes):
             if self.run["status"] == "RUNNING":
                 self.run["status"] = "WAITING_HUMAN"
             return
@@ -4745,7 +4984,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not valid:
                     return self._json({"ok": False, "message": "定义校验未通过，拒绝启动",
                                        "errors": errors}, 400)
-            ok, msg = ENGINE.start(definition)
+            ok, msg = ENGINE.start(definition, review_policy=body.get("review_policy"))
             return self._json({"ok": ok, "message": msg,
                                "run_id": ENGINE.run["run_id"],
                                "version": ENGINE.run["workflow_version"]}, 200 if ok else 409)
@@ -4810,10 +5049,24 @@ class Handler(BaseHTTPRequestHandler):
                     ENGINE.configure(demo=body["demo"])
                 if body.get("qa_mode"):
                     ENGINE.configure(qa_mode=body["qa_mode"])
-                ok, msg = ENGINE.start(definition)
+                ok, msg = ENGINE.start(definition, review_policy=body.get("review_policy"))
                 return self._json({"ok": ok, "message": msg,
                                    "run_id": ENGINE.run["run_id"],
                                    "version": definition.get("version")}, 200 if ok else 409)
+
+        # /api/reviews/{batch,evidence}
+        if path == "/api/reviews/batch":
+            result = ENGINE.batch_review(body.get("node_ids") or [],
+                                         body.get("action") or "approve",
+                                         body.get("reason", ""),
+                                         body.get("by") or "审核人")
+            return self._json(result)
+        if path == "/api/reviews/evidence":
+            node_id = str(body.get("node_id") or "")
+            evidence = ENGINE.review_evidence(node_id)
+            if evidence is None:
+                return self._json({"ok": False, "message": "找不到该节点的审核证据"}, 404)
+            return self._json({"ok": True, "evidence": evidence})
 
         # /api/nodes/{id}/{action}
         if len(parts) == 4 and parts[0] == "api" and parts[1] == "nodes":
@@ -4822,6 +5075,13 @@ class Handler(BaseHTTPRequestHandler):
                 decision = body.get("decision") or body.get("action") or "approve"
                 ok, msg = ENGINE.approve(node_id, decision,
                                          body.get("comment", ""))
+            elif action == "review_approve":
+                ok, msg = ENGINE.approve_review(node_id, body.get("comment", ""),
+                                                body.get("by") or "审核人")
+            elif action == "review_return":
+                ok, msg = ENGINE.return_review(node_id, body.get("target", ""),
+                                               body.get("reason", ""),
+                                               body.get("by") or "审核人")
             elif action == "retry":
                 ok, msg = ENGINE.retry_node(node_id)
             elif action == "skip":

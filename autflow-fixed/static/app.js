@@ -15,6 +15,7 @@ const STATUS = {
   FAILED:        { label: '失败',   color: '#dc2626' },
   BLOCKED:       { label: '阻断',   color: '#7c3aed' },
   WAITING_HUMAN: { label: '待人工', color: '#d97706' },
+  WAITING_REVIEW:{ label: '待审核', color: '#b45309' },
   SKIPPED:       { label: '跳过',   color: '#94a3b8' },
   CANCELLED:     { label: '已取消', color: '#64748b' },
   UNCERTAIN:     { label: '待核对', color: '#e11d48' }
@@ -472,6 +473,7 @@ function render() {
   syncCanvas();
   renderTopbar();
   renderWfBar();
+  updateReviewBadge();
   renderNodes();
   renderEdges();
   renderRail();
@@ -1037,6 +1039,15 @@ function renderDetail(force) {
                  <button class="btn primary" onclick="doApprove('${n.id}','approve')">审核通过</button>
                  <button class="btn danger" onclick="doApprove('${n.id}','reject')">退回修改</button>
                </div>`;
+  } else if (n.status === 'WAITING_REVIEW') {
+    actions = `<div class="review-box" id="reviewEvidence">正在加载审核证据…</div>
+               <input id="rvComment" class="ap-input" value="${esc(app.rvComment || '')}"
+                      oninput="app.rvComment = this.value"
+                      placeholder="审核意见（退回时必填，会记入运行历史）">
+               <div class="ap-btns">
+                 <button class="btn primary" onclick="doReviewApprove('${n.id}')">通过</button>
+                 <button class="btn danger" onclick="doReviewReturn('${n.id}')">退回修改</button>
+               </div>`;
   } else if (n.status === 'WAITING_HUMAN' || n.status === 'FAILED') {
     actions = `<button class="btn warn" onclick="doRetry('${n.id}')">重试该节点</button>
                <button class="btn ghost" onclick="doSkip('${n.id}')">跳过</button>`;
@@ -1141,6 +1152,7 @@ function renderDetail(force) {
       : `<div class="pending-box">${esc(pendingWhy(n, true))}</div>`}
     ${actions ? `<div class="actions">${actions}</div>` : ''}
   `;
+  if (n.status === 'WAITING_REVIEW') loadReviewEvidence(n.id);
 }
 
 /* ---------------------------------------------------- 单个节点的就地编辑 */
@@ -2253,7 +2265,8 @@ async function doStart() {
   const payload = {
     speed: parseFloat($('#selSpeed').value),
     demo: demo,
-    qa_mode: demo ? 'auto' : 'pass'
+    qa_mode: demo ? 'auto' : 'pass',
+    review_policy: ($('#tglReview') && $('#tglReview').checked) ? 'per_feature' : 'off'
   };
   let r;
   if (app.viewVersion !== 'draft' && app.editor) {
@@ -2302,6 +2315,75 @@ async function doApprove(id, decision) {
 }
 function doRetry(id) { api(`/api/nodes/${id}/retry`); }
 function doSkip(id) { api(`/api/nodes/${id}/skip`); }
+
+function pendingReviewNodes() {
+  return (app.nodes || []).filter(n => n.status === 'WAITING_REVIEW');
+}
+
+function updateReviewBadge() {
+  const btn = $('#btnPending');
+  if (!btn) return;
+  const list = pendingReviewNodes();
+  app.pendingReviews = list.map(n => n.id);
+  btn.hidden = !list.length;
+  btn.textContent = '待审 ' + list.length;
+  btn.title = list.map(n => n.name || n.id).join('、');
+}
+
+async function doBatchApprove() {
+  const ids = (app.pendingReviews || []).slice();
+  if (!ids.length) return;
+  if (!confirm('一次通过 ' + ids.length + ' 个待审功能？通过后它们会转为成功，下游继续执行。')) return;
+  const r = await api('/api/reviews/batch', { node_ids: ids, action: 'approve' });
+  if (!r) return;
+  const done = (r.done || []).length;
+  const failed = (r.failed || []).length;
+  toast(failed ? ('通过 ' + done + ' 个，' + failed + ' 个未通过') : ('已通过 ' + done + ' 个功能'), !!failed);
+  refresh();
+}
+
+async function doReviewApprove(id) {
+  const box = $('#rvComment');
+  const comment = String((box ? box.value : app.rvComment) || '').trim();
+  app.rvComment = '';
+  const r = await api(`/api/nodes/${id}/review_approve`, { comment });
+  if (r && r.ok === false) toast(r.message || '审核未执行', true);
+  else { toast('审核通过，下游继续'); refresh(); }
+}
+
+async function doReviewReturn(id) {
+  const box = $('#rvComment');
+  const reason = String((box ? box.value : app.rvComment) || '').trim();
+  if (!reason) { toast('退回请写清原因，方便返工时对照', true); return; }
+  app.rvComment = '';
+  const r = await api(`/api/nodes/${id}/review_return`, { target: id, reason });
+  if (r && r.ok === false) toast(r.message || '退回未执行', true);
+  else { toast('已退回，本节点与全部下游重新排队'); refresh(); }
+}
+
+async function loadReviewEvidence(id) {
+  const box = $('#reviewEvidence');
+  if (!box) return;
+  let data = null;
+  try { data = await api('/api/reviews/evidence', { node_id: id }); } catch (e) { data = null; }
+  const ev = data && data.evidence;
+  const holder = $('#reviewEvidence');
+  if (!holder) return;
+  if (!ev) { holder.innerHTML = '<span class="muted">证据加载失败</span>'; return; }
+  const files = (ev.files || []).map(f => `<li class="mono">${esc(f.path)}${f.exists
+    ? ` <span class="muted">· ${f.lines} 行 / ${f.bytes} B</span>`
+    : ' <span style="color:#dc2626">· 未落盘</span>'}</li>`).join('') || '<li class="muted">该任务没有登记文件</li>';
+  const acc = (ev.acceptance || []).map(a => `<li>${a.status === 'pass' ? '✓' : a.status === 'fail' ? '✗' : '·'} ${esc(a.text)}</li>`).join('')
+    || '<li class="muted">没有验收条款</li>';
+  holder.innerHTML = `
+    <div class="rv-title">变更文件（${(ev.files || []).length}）</div>
+    <ul class="rv-list">${files}</ul>
+    <div class="rv-title">验收对照</div>
+    <ul class="rv-list">${acc}</ul>
+    <div class="rv-title">测试痕迹</div>
+    <ul class="rv-list">${(ev.tests || []).map(t => `<li>${esc(t)}</li>`).join('') || '<li class="muted">本次没有测试输出</li>'}</ul>
+    <div class="rv-note mono">产物哈希 ${esc(ev.artifact_hash || '—')} · ${esc(ev.diff_note || '')}</div>`;
+}
 async function doConfirm(id) {
   const r = await api(`/api/nodes/${id}/confirm`);
   if (r && r.ok === false) toast(r.message || '核对未执行', true);

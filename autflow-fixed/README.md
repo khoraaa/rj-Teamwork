@@ -547,6 +547,7 @@ python tools/demo_matrix.py
 ## 4\. 状态机与质量门
 
 节点状态：`PENDING → READY → RUNNING → SUCCESS / FAILED / WAITING\_HUMAN`，
+逐功能审核时实现节点终态前多一个 `WAITING\_REVIEW`（待审核，下游按 `BLOCKING` 阻断），
 分支未命中为 `SKIPPED`，上游未成功为 `BLOCKED`，人工取消为 `CANCELLED`，
 崩溃恢复后执行状态不确定的节点为 `UNCERTAIN`（待核对）。
 运行状态：`IDLE / RUNNING / PAUSED / WAITING\_HUMAN / SUCCESS / FAILED / CANCELLED`，
@@ -610,6 +611,10 @@ python tools/demo_matrix.py
 |POST|`/api/plan/{sid}/cancel`|中止讨论（已完成的会话不受影响）|
 |POST|`/api/specs/import`|设计规格文档导入（`{"text":"...","name":"规格.md"}`），Markdown / 纯文本 / JSON 都认，返回解析出的 `spec` 与 `trace`|
 |POST|`/api/nodes/{id}/approval`|人工审批（approve / reject，可带 `comment`）|
+|POST|`/api/nodes/{id}/review_approve`|逐功能审核通过：`WAITING_REVIEW` → `SUCCESS`，下游继续（可带 `comment` / `by`）|
+|POST|`/api/nodes/{id}/review_return`|逐功能审核退回：`{"target":"N12","reason":"..."}`，目标及全部下游重置为 `PENDING`，旧通过结论标 `superseded`|
+|POST|`/api/reviews/batch`|批量审核：`{"node_ids":[...],"action":"approve"｜"return","reason":"...","by":"..."}`|
+|POST|`/api/reviews/evidence`|审核证据：`{"node_id":"N12"}` → 变更文件（是否落盘/行数/字节）、验收对照、测试痕迹、产物哈希、审核历史|
 |GET|`/api/workflow`|当前运行所绑定的定义与校验结果（兼容路径）|
 |POST|`/api/validate`|对任意图做 DAG 校验，返回错误列表|
 |POST|`/api/run/start` \| `pause` \| `resume` \| `cancel` \| `reset`|运行控制（`start` 用当前草稿并先校验；`resume` 在恢复核对后继续）|
@@ -627,6 +632,7 @@ python tools/demo_matrix.py
 | `python tools/spec_task_test.py` | 规格稳定 ID/版本、PM 任务契约、任务级 schema、清单与 DAG 一致性、测试到编码节点的回退映射、预览只读性、模板差异、编排 API | 34 |
 | `python tools/e2e_acceptance.py` | 需求生成、编辑、校验、发布、运行、SSE 续接、退回指定节点、双审核、历史 | 54 |
 | `python tools/approval_gate_test.py` | 三套模板双审核、审核期间下游不执行、退回指定节点、上游不重跑、审核历史 | 39 |
+| `python tools/review_flow_test.py` | 逐功能审核：实现节点进入 `WAITING_REVIEW`、运行停在 `WAITING_HUMAN`、证据含哈希/文件/验收、通过放行、退回重排、批量通过、不开审核时不改变原行为 | 14 |
 | `node tools/browser_e2e.js` | Chromium 真实点击、错误提示、画布编辑、双审核和历史截图 | 23 |
 | `node tools/spec_preview_e2e.js` | 真实浏览器：分解预览覆盖画布 / 换模板重画 / 取消还原 / 新建规格取消 | 30 |
 | `python tools/smoke_test.py` | 端到端主链路 | 全部通过 |
