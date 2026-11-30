@@ -278,6 +278,12 @@ pre.output .n{color:#fca5a5}
 .ev[data-type="approval.requested"] .d,.ev[data-type="approval.resolved"] .d{background:#d97706}
 .ev[data-type="branch.selected"] .d{background:#7c3aed}
 .ev[data-type="demo.inject"] .d{background:#db2777}
+.ev.ev-link{cursor:pointer; border-radius:6px; transition:background .12s}
+.ev.ev-link:hover,.ev.ev-link:focus-visible{background:#eff6ff; outline:none}
+.ev.ev-link:hover .m b,.ev.ev-link:focus-visible .m b{color:#1d4ed8}
+.ev .ev-go{float:right; color:#93c5fd; font-size:10px; opacity:0; transition:opacity .12s}
+.ev.ev-link:hover .ev-go,.ev.ev-link:focus-visible .ev-go{opacity:1}
+.ev.ev-run .d{background:#64748b}
 
 /* ---------------- statusbar / toast ---------------- */
 .statusbar{display:flex; align-items:center; gap:12px; padding:0 16px; background:var(--card);
@@ -434,6 +440,13 @@ pre.output .n{color:#fca5a5}
 .apbox.ok{background:#f0fdf4; border-color:#bbf7d0; color:#14532d}
 .apbox.no{background:#fef2f2; border-color:#fecaca; color:#7f1d1d}
 .apbox .ap-cmt{margin-top:3px; color:#475569; font-size:11.5px}
+.rework-box{
+  margin:9px 0 0; padding:8px 11px; border-radius:9px; font-size:12px; line-height:1.6;
+  background:#fffbeb; border:1px solid #fde68a; color:#78350f;
+}
+.rework-box b{margin-right:6px; color:#b45309}
+.rework-box span{color:#a16207; font-size:11px}
+.rework-box div{margin-top:4px; color:#78350f; white-space:pre-wrap; word-break:break-word}
 
 .ap-input{
   width:100%; font:inherit; font-size:12px; padding:7px 9px; margin-bottom:8px;
@@ -853,3 +866,8 @@ table.att td{padding:3px 5px; color:#475569; border-bottom:1px solid #f1f5f9}
 .gauge-bg{fill:none;stroke:#e2e8f0;stroke-width:7}
 .gauge-fg{fill:none;stroke-width:7;stroke-linecap:round}
 .gauge-num{font-size:18px;font-weight:700;fill:#0f172a;text-anchor:middle}
+
+.prefetch-chip{margin-left:8px; font-size:11px; font-weight:500; padding:1px 7px; border-radius:999px;
+  background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe}
+.prefetch-chip.ok{background:#f0fdf4; color:#15803d; border-color:#bbf7d0}
+.prefetch-chip.warn{background:#fffbeb; color:#b45309; border-color:#fde68a}

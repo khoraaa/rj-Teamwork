@@ -438,6 +438,13 @@ class ToolAgent:
         if task.get("acceptance"):
             lines.append("验收标准：")
             lines.extend("- " + str(a) for a in task["acceptance"][:8])
+        rework = ctx.get("rework") or {}
+        if rework.get("note"):
+            lines.append("")
+            lines.append("## 人工退回意见（第 %s 轮，必须落实）"
+                         % (rework.get("round") or 1))
+            lines.append(str(rework["note"])[:800])
+            lines.append("先按这条意见修改现有实现，再重新自测；不要把上次的内容原样交回来。")
         upstream = ctx.get("upstream") or []
         if upstream:
             lines.append("")

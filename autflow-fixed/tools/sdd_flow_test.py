@@ -250,8 +250,8 @@ def main():
         check(not bad, "任务节点都带验收条款（缺：%s）" % (bad[:3] or "无"))
 
         print("\n[5] 跑完：每个节点的说明 / 产出 / 日志")
-        call("/api/config", {"speed": 8, "demo": False})
-        started = call("/api/run/start", {})
+        call("/api/config", {"speed": 8, "demo": False, "qa_mode": "pass"})
+        started = call("/api/run/start", {"qa_mode": "pass"})
         check(started.get("ok"), "运行已启动")
 
         def status():

@@ -44,7 +44,7 @@ python server.py --port 8010
 |工作流栏|当前定义与状态（草稿 · 基于 vN / 运行中 vN / 已发布 vN）、当前来源（「规格：…」或「需求：…」）、模板徽标、「设计规格」「快速生成」「历史」入口、未保存标记、「编辑画布」开关、保存草稿、发布版本、版本下拉|
 |左侧栏|运行统计（完成 / 运行中 / 重试 / 跳过 / 事件数）、状态图例、添加节点（编辑态）、节点库|
 |画布|分层 DAG，节点颜色=状态，边=流转（运行中蓝色流动虚线、已完成绿色）；编辑态可拖拽 / 连线 / 删除|
-|右侧栏|「节点详情」：配置、质量门、错误码与原因、尝试记录、产物 JSON、日志、人工审批（编辑态下变为节点属性表单）<br>「事件时间线」：全量事件流|
+|右侧栏|「节点详情」：配置、质量门、错误码与原因、尝试记录、产物 JSON、日志、人工审批（编辑态下变为节点属性表单）<br>「事件时间线」：全量事件流；带 `node_id` 的事件可点击，直接选中并居中对应节点|
 |画布底部|完成进度条、缩放 / 适应窗口（滚轮缩放，空白处拖拽平移）|
 
 \---
@@ -221,6 +221,14 @@ Run ID、版本、开始时间、用时、节点数、事件数、人工操作�
 运行记录中的 `approval_history` 保存每次通过/退回、意见、时间、退回目标和轮次，事件时间线包含
 `approval.requested`、`approval.resolved` 和 `approval.returned`。
 
+**退回会带意见重跑，不是原样循环**：退回意见写入目标节点的 `rework`
+（`{note, round, from, from_name, at}`），重跑时进入 Agent 上下文与提示词
+（`context.rework`；模拟执行器会把 `rework_note` / `revision / revised / changes` 写进产物，
+真实执行器的用户提示词会追加「人工退回意见（必须落实）」），所以重跑内容会变、节点详情也会
+显示“第 N 轮退回意见”。同一审核节点连续退回达到 `MAX_APPROVAL_RETURNS = 3` 次时，
+本次运行自动结束为 `FAILED`（`failure_reason` 记录原因，事件 `approval.terminated`），
+不再无限循环；未开始/未完成的节点标记为 `CANCELLED`，运行照常归档。
+
 ### SSE 断线续接
 
 `GET /api/stream` 支持 `Last-Event-ID` 请求头与 `?last_seq=N` 查询参数，断线重连后从断点事件续推，
@@ -323,11 +331,18 @@ Qwen 做评审），每个有自己的 Base URL / 模型 / 密钥，互不覆盖
 在任务详情中点子步骤旁的 **查看代码**，服务端按 `run_id` 定位这次运行：
 
 1. 工作区里已经有这个文件（真实执行写过）→ 原样读出，`source=workspace`，**不调用模型**；
-2. 没有文件（模拟运行、还没跑到该步骤）→ 返回 404 `missing=true`，弹窗说明“模拟运行不写盘”，
-   并给一个 **生成一次预览** 按钮；点它才让模型按任务说明写一份，缓存到
-   `data/preview_cache/<run_id>/`，`source=generated`，弹窗标注“未执行、未参与测试”。
-   **默认点开不会调用模型**；
-3. 同一子步骤再次点击 → 直接读缓存，`source=cache`，不再调模型。
+2. 否则先读**整文件缓存**（`data/preview_cache/<run_id>/<task>__file__<path>`）：运行开始时
+   服务端已经在后台把每个任务文件按模型预生成了一次（并发 2，最多 60 个文件），所以点开通常
+   直接命中 `source=cache`，**不需要点按钮、不会临时等模型**；
+3. 预生成还没轮到时，弹窗返回 404 `missing=true`，消息里带进度
+   （`prefetch: {state, total, done, failed}`，例如“后台正在预生成 3/14”），稍等再点即可；
+   也可以点 **生成一次预览** 立刻生成，同样写入整文件缓存，其它子步骤/完整文件视图直接复用；
+4. 同一子步骤或同一文件的任何子步骤再次点击 → 直接读缓存，不再调模型。
+
+预生成只在**模拟执行 + 已配置模型**时自动启动（`POST /api/run/start` 之后），
+不写工作区、不执行代码；`app.run.prefetch` 会同步给前端，任务详情的「子步骤」标题旁显示
+“代码预生成中 n/N / 代码已预生成 N”。也可以 `POST /api/tasks/prefetch` 手动补跑，
+`cancel=1` 停止。预生成失败的单个文件不影响其它文件，`failed` 与 `last_error` 会暴露出来。
 
 生成失败（模型返回空内容）会返回 502，并在消息里带上 `finish_reason`，便于判断是不是
 `max_tokens` 太小；没配模型则返回 400，提示先到「模型」面板配置。越界路径（`..`、盘符）
@@ -484,9 +499,10 @@ python tools/demo_matrix.py
 
 **④ 跑一次生成的流程**
 
-点 **启动运行**：先停在“需求与任务确认”，通过后并行实现节点进入运行中 → 质量门判定走分支 →
+点 **启动运行**：先停在“需求与任务确认”，通过后并行实现节点进入运行中 → 质量门判定（评分低于阈值直接终止）→
 测试/评审完成后停在“交付审核”。在右上「节点详情」填写意见并点 **审核通过**（意见会记入历史）→
-交付完成、运行成功；点 **退回修改** 时，配置了 `return_to` 的节点会回到指定上游重跑。
+交付完成、运行成功；点 **退回修改** 时，配置了 `return_to` 的节点会带着这条意见回到指定上游重跑
+（产物里能看到本轮修订），连续退回 3 次本次运行自动结束，不会无限循环。
 
 **⑤ 回看历史**
 
@@ -505,10 +521,11 @@ python tools/demo_matrix.py
 
 1. N3、N4 **同时进入运行中** —— 并发派发（FR-03），左侧"运行中"计数为 2；
 2. N3 首次被 **格式门** 拦截 → 状态回到就绪 → **自动重试** → 第二次通过，节点右上出现 `×1` 角标（3.2 重试、3.4 质量门）；
-3. N5 质量门判定 `qa\_score=72`，命中 **FALSE 分支**：N6 变为 **跳过**（虚线灰），N7 开始执行（3.3 条件分支）；
-4. N8 在 `join=any` 策略下 **汇聚**就绪并完成（3.3 汇聚）；
-5. N9 **上线审批**：画布顶部弹出审批横幅，流程整体进入 `WAITING\_HUMAN`（4.3 Human-in-the-loop）；
-6. 点 **批准上线** → N10 完成 → 运行成功；右栏时间线记录全部 `PENDING→READY→RUNNING→SUCCESS` 迁移。
+3. N5 质量门判定 `qa\_score=72`，低于 `qa\_score >= 80`：**硬门终止**——N5 记为 **失败**，N6/N7/N8/N9/N10
+   全部 **取消**，运行结束为 `FAILED`，`failure_reason` 写明评分与阈值（4. 状态机与质量门）；
+4. 想看成功链路：关掉 **演示模式** 再启动（此时 `qa_mode=pass`，评分 88）——N5 命中 TRUE → N6 回归 →
+   N8 汇聚 → N9 上线审批 → 批准后 N10 交付完成、运行成功；
+5. 右栏时间线记录每一次 `PENDING→READY→RUNNING→SUCCESS` 迁移，质量门失败时还能看到 `gate.terminated`。
 
 **⑤ 异常路径 · 重试上限与转人工**
 
@@ -522,7 +539,8 @@ python tools/demo_matrix.py
 * **暂停 / 继续**：暂停后不再派发新任务，在途任务继续收敛（3.2）；
 * **校验 DAG**：先用当前图跑一次正向校验，再自动用一个"注入环依赖"的负例验证拦截能力，
 提示中会给出 `E-CYCLE`（FR-02）；接口还覆盖悬空依赖 `E-DANGLING`、deps/edges 不一致 `E-INCONSISTENT`、重复边 `E-DUP-EDGE`；
-* 右栏切换 **事件时间线** 可回看每一步的状态迁移与门禁结论（FR-08）。
+* 右栏切换 **事件时间线** 可回看每一步的状态迁移与门禁结论（FR-08）；带节点的事件点击即可跳转并居中该节点，
+  运行级事件（开始/结束/暂停）标为灰色、不跳转。
 
 \---
 
@@ -537,6 +555,11 @@ python tools/demo_matrix.py
 质量门：**格式门**（输出 schema）→ **编译门**（语法/依赖）→ **评审门**（评分阈值）→ **人工门**（签署）。
 规则是"执行成功 **且** 门禁通过才算 SUCCESS"，门禁结果落在节点的 `gate` 字段，可在详情面板逐项看到。
 任一必过门失败：未超重试上限则带反馈重试，超限则 `WAITING\_HUMAN` 并阻断下游——不存在"强行成功"的旁路。
+
+条件节点严格按节点自己的 `expression` 判定（支持 `qa_score >= 90`、`<` / `<=` / `==` 以及 `and` / `or` 组合），
+不再写死 80 分阈值。判定为 FALSE 就是 **硬门失败**：节点记 `FAILED`（`E-REVIEW`），未完成节点全部
+`CANCELLED`，本次运行直接结束为 `FAILED` 并写入 `failure_reason`（含评分与阈值），不会再顺着 false
+分支"修复"下去、最后还显示成功。详情面板同时显示"评分 N · 阈值 M"，圆环颜色随判定结果（通过绿 / 未通过红）。
 
 \---
 
@@ -564,7 +587,8 @@ python tools/demo_matrix.py
 |POST|`/api/specs/{id}/decompose`|规格 → 任务清单 `tasks[]`（只读，不落库）|
 |POST|`/api/specs/{id}/preview`|规格 → 任务清单 → DAG 预演（只读，**不落库**），返回 `definition` / `tasks` / `graph`，供「分解预览」直接画在画布上|
 |POST|`/api/specs/{id}/plan`|规格 → 任务清单 → DAG，并落库为当前草稿（`{"template":"default"}`），返回 `draft` / `tasks` / `trace` / `stats`|
-|POST|`/api/tasks/preview-code`|按 `run_id` / `task_id` / `step_index` 返回该子步骤代码：优先读本次运行工作区，缺失时生成一次并缓存到 `data/preview_cache/`；响应含 `source`（workspace/cache/generated）、`code`、`symbols[]`（名字/类型/行范围/置信度）、`strategy`、`granularity`；不执行|
+|POST|`/api/tasks/preview-code`|按 `run_id` / `task_id` / `step_index` 返回该子步骤代码：优先读本次运行工作区，其次读整文件预生成缓存，缺失时才生成一次并写缓存；响应含 `source`（workspace/cache/generated）、`code`、`symbols[]`（名字/类型/行范围/置信度）、`strategy`、`granularity`、`prefetch` 进度；不执行|
+|POST|`/api/tasks/prefetch`|给当前运行补跑代码预生成（运行开始时会自动启动）；`{"run_id": "...", "cancel": 1}` 可停止；返回 `prefetch: {state,total,done,failed,current,last_error}`|
 |GET|`/api/runs`|运行历史列表（最近 20 条摘要）|
 |GET|`/api/runs/{run_id}`|单次运行详情（定义快照 + 节点 + 事件），供历史回看|
 |GET|`/api/runs/{run_id}/files`|该次运行工作区里的文件清单 + 节点登记的产物（`artifacts[]`，带字节数）|
@@ -678,7 +702,7 @@ python tools/demo_matrix.py
 }
 ```
 
-节点类型为 `start`、`agent`、`condition`、`approval`、`end`；按需可带 `expression`、`branch`、`join`、`timeout`、`pos` 等字段。测试节点还可带 `rollback_to` 和 `max_rollbacks`，前者必须指向该节点上游的对应编码节点，后者限制自动回退轮数。两者不生成反向边，也不改变拓扑依赖。每条边用 `source`、`target` 表示，条件分支边可用 `label: "true"` / `"false"`。`deps` 必须与入边一致；服务端在保存、生成和启动前校验引用、重复边、分支、回退目标和环依赖。
+节点类型为 `start`、`agent`、`condition`、`approval`、`end`；按需可带 `expression`、`branch`、`join`、`timeout`、`pos` 等字段。测试节点还可带 `rollback_to` 和 `max_rollbacks`，前者必须指向该节点上游的对应编码节点，后者限制自动回退轮数。两者不生成反向边，也不改变拓扑依赖。每条边用 `source`、`target` 表示，条件分支边可用 `label: "true"` / `"false"`；`condition` 判定为 FALSE 时现在直接终止运行（硬门），false 边只作为图结构与说明保留，不会被执行。`deps` 必须与入边一致；服务端在保存、生成和启动前校验引用、重复边、分支、回退目标和环依赖。
 
 节点状态统一使用 `PENDING`、`READY`、`RUNNING`、`SUCCESS`、`FAILED`、`BLOCKED`、`WAITING_HUMAN`、`SKIPPED`、`CANCELLED`、`UNCERTAIN`；运行状态使用 `IDLE`、`RUNNING`、`PAUSED`、`WAITING_HUMAN`、`SUCCESS`、`FAILED`、`CANCELLED`、`RECONCILING`。前端文案可以本地化，但不能改变状态含义。每次运行绑定启动时的工作流定义快照，之后编辑草稿不得改写该次运行。
 

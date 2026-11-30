@@ -350,6 +350,9 @@ async function main() {
       t.value = ${JSON.stringify(MD)};
     })()`);
     await evaluate("parseSpecText()");
+    // 页面会把内置样例规格预填进表单，先等“导入完成”，避免断言读到样例数据
+    await waitFor("(document.querySelector('#importNote').textContent || '').indexOf('已读入') >= 0",
+      20000, '导入解析完成');
     await waitFor("app.specModules.length >= 2", 20000, '解析出模块');
     check((await evaluate("app.specModules.length")) >= 2,
       '文档拆出 2 个模块（' + (await evaluate("app.specModules.length")) + '）');

@@ -4245,7 +4245,7 @@
         "tasks": [
           {
             "id": "T1",
-            "title": "改名验证 · 9705",
+            "title": "工程骨架与环境搭建",
             "phase": "设计",
             "phase_id": "P1",
             "level": 2,
@@ -4300,28 +4300,41 @@
             "phase_id": "P2",
             "level": 2,
             "what": "交付「登录」的可运行实现：验收：错误提示明确；满足 1 条验收（错误提示明确）",
-            "how": "Python 标准库实现：models.py 放数据模型与校验，service.py 放业务逻辑与接口路由，不引第三方依赖；完成后按验收条款逐条自测（取第一条条款写一条用例）",
+            "how": "Python 标准库实现：models.py 放数据模型与校验，service.py 放业务逻辑与接口路由，不引第三方依赖；完成后按验收条款逐条自查，测试留给后面的测试节点",
             "files": [
-              "src/m1/service.py",
               "src/m1/models.py",
-              "tests/test_m1.py"
+              "src/m1/service.py",
+              "src/api/m1.py"
             ],
             "steps": [
               {
-                "title": "实现数据模型",
-                "how": "写 src/m1/models.py"
+                "title": "定义登录的数据结构",
+                "how": "写 src/m1/models.py：数据类 + 字段校验",
+                "file": "src/m1/models.py",
+                "symbols": [
+                  "class Item",
+                  "validate_item()"
+                ],
+                "assertion": "字段与规格一致，非法输入被拒",
+                "est_lines": 25
               },
               {
-                "title": "实现业务逻辑与接口",
-                "how": "写 src/m1/service.py"
+                "title": "验收：错误提示明确",
+                "how": "写 src/m1/service.py：把这条行为落成函数，入参、返回值、失败分支写清楚",
+                "file": "src/m1/service.py",
+                "symbols": [],
+                "assertion": "验收：错误提示明确",
+                "est_lines": 25
               },
               {
-                "title": "补最小可运行用例",
-                "how": "写 tests/test_m1.py 并跑通"
-              },
-              {
-                "title": "按验收条款自测",
-                "how": "逐条对照：错误提示明确"
+                "title": "接通登录的调用入口",
+                "how": "写 src/api/m1.py：入参校验 → 调服务 → 统一返回体",
+                "file": "src/api/m1.py",
+                "symbols": [
+                  "POST /api/items"
+                ],
+                "assertion": "成功与失败两类返回结构一致",
+                "est_lines": 30
               }
             ],
             "module": "登录",
@@ -4364,16 +4377,22 @@
             ],
             "steps": [
               {
-                "title": "设计用例矩阵",
-                "how": "正常路径 / 边界 / 异常各至少 1 条"
+                "title": "用例：错误提示明确",
+                "how": "写 tests/test_m1.py::test_case_1，只断言这一条",
+                "file": "tests/test_m1.py",
+                "symbols": [
+                  "test_case_1()"
+                ],
+                "assertion": "错误提示明确",
+                "est_lines": 12
               },
               {
-                "title": "落地测试文件",
-                "how": "写 tests/test_m1.py，用 pytest 断言"
-              },
-              {
-                "title": "跑测试并记录证据",
-                "how": "python -m pytest -q，把通过/失败数写进产物"
+                "title": "跑 pytest 并记录证据",
+                "how": "python -m pytest -q，把通过/失败/跳过数写进产物",
+                "file": "tests/test_m1.py",
+                "symbols": [],
+                "assertion": "退出码 0 且用例数大于 0",
+                "est_lines": 0
               }
             ],
             "module": "登录",
@@ -4414,16 +4433,17 @@
             "files": [],
             "steps": [
               {
-                "title": "对照验收条款检查实现",
-                "how": "逐条读代码，标出未满足项"
+                "title": "核对：错误提示明确",
+                "how": "读实现与用例，标出未满足项与证据位置",
+                "assertion": "错误提示明确"
               },
               {
                 "title": "检查代码质量",
                 "how": "重复逻辑、异常处理、硬编码、越界与注入风险"
               },
               {
-                "title": "给出结论",
-                "how": "阻塞问题必须列出，最后给 pass/fail"
+                "title": "给出评审结论",
+                "how": "pass/fail + 阻塞问题清单，必须可执行"
               }
             ],
             "module": "登录",
@@ -4460,28 +4480,43 @@
             "phase_id": "P2",
             "level": 2,
             "what": "交付「工单流转」的可运行实现：验收：越权指派被拒绝；满足 2 条验收（状态变更写审计日志；越权指派被拒绝）",
-            "how": "Python 标准库实现：models.py 放数据模型与校验，service.py 放业务逻辑与接口路由，不引第三方依赖；完成后按验收条款逐条自测（取第一条条款写一条用例）",
+            "how": "Python 标准库实现：models.py 放数据模型与校验，service.py 放业务逻辑与接口路由，不引第三方依赖；完成后按验收条款逐条自查，测试留给后面的测试节点",
             "files": [
-              "src/m2/service.py",
               "src/m2/models.py",
-              "tests/test_m2.py"
+              "src/m2/security.py",
+              "src/api/m2.py"
             ],
             "steps": [
               {
-                "title": "实现数据模型",
-                "how": "写 src/m2/models.py"
+                "title": "定义工单流转的数据结构",
+                "how": "写 src/m2/models.py：数据类 + 字段校验",
+                "file": "src/m2/models.py",
+                "symbols": [
+                  "class Item",
+                  "validate_item()"
+                ],
+                "assertion": "字段与规格一致，非法输入被拒",
+                "est_lines": 25
               },
               {
-                "title": "实现业务逻辑与接口",
-                "how": "写 src/m2/service.py"
+                "title": "验收：越权指派被拒绝",
+                "how": "按角色与资源判定",
+                "file": "src/m2/security.py",
+                "symbols": [
+                  "check_permission()"
+                ],
+                "assertion": "越权请求被拒",
+                "est_lines": 25
               },
               {
-                "title": "补最小可运行用例",
-                "how": "写 tests/test_m2.py 并跑通"
-              },
-              {
-                "title": "按验收条款自测",
-                "how": "逐条对照：状态变更写审计日志"
+                "title": "接通工单流转的调用入口",
+                "how": "写 src/api/m2.py：入参校验 → 调服务 → 统一返回体",
+                "file": "src/api/m2.py",
+                "symbols": [
+                  "POST /api/items"
+                ],
+                "assertion": "成功与失败两类返回结构一致",
+                "est_lines": 30
               }
             ],
             "module": "工单流转",
@@ -4526,16 +4561,32 @@
             ],
             "steps": [
               {
-                "title": "设计用例矩阵",
-                "how": "正常路径 / 边界 / 异常各至少 1 条"
+                "title": "用例：状态变更写审计日志",
+                "how": "写 tests/test_m2.py::test_case_1，只断言这一条",
+                "file": "tests/test_m2.py",
+                "symbols": [
+                  "test_case_1()"
+                ],
+                "assertion": "状态变更写审计日志",
+                "est_lines": 12
               },
               {
-                "title": "落地测试文件",
-                "how": "写 tests/test_m2.py，用 pytest 断言"
+                "title": "用例：越权指派被拒绝",
+                "how": "写 tests/test_m2.py::test_case_2，只断言这一条",
+                "file": "tests/test_m2.py",
+                "symbols": [
+                  "test_case_2()"
+                ],
+                "assertion": "越权指派被拒绝",
+                "est_lines": 12
               },
               {
-                "title": "跑测试并记录证据",
-                "how": "python -m pytest -q，把通过/失败数写进产物"
+                "title": "跑 pytest 并记录证据",
+                "how": "python -m pytest -q，把通过/失败/跳过数写进产物",
+                "file": "tests/test_m2.py",
+                "symbols": [],
+                "assertion": "退出码 0 且用例数大于 0",
+                "est_lines": 0
               }
             ],
             "module": "工单流转",
@@ -4578,16 +4629,22 @@
             "files": [],
             "steps": [
               {
-                "title": "对照验收条款检查实现",
-                "how": "逐条读代码，标出未满足项"
+                "title": "核对：状态变更写审计日志",
+                "how": "读实现与用例，标出未满足项与证据位置",
+                "assertion": "状态变更写审计日志"
+              },
+              {
+                "title": "核对：越权指派被拒绝",
+                "how": "读实现与用例，标出未满足项与证据位置",
+                "assertion": "越权指派被拒绝"
               },
               {
                 "title": "检查代码质量",
                 "how": "重复逻辑、异常处理、硬编码、越界与注入风险"
               },
               {
-                "title": "给出结论",
-                "how": "阻塞问题必须列出，最后给 pass/fail"
+                "title": "给出评审结论",
+                "how": "pass/fail + 阻塞问题清单，必须可执行"
               }
             ],
             "module": "工单流转",
@@ -4632,16 +4689,16 @@
             ],
             "steps": [
               {
-                "title": "装配所有模块",
-                "how": "确认入口能同时加载各模块的接口"
+                "title": "装配各模块入口",
+                "how": "确认一份入口能同时加载所有模块的接口"
               },
               {
                 "title": "端到端跑主流程",
-                "how": "python -m pytest -q 跑一遍全量用例"
+                "how": "按第一个模块的目标串一条完整链路"
               },
               {
-                "title": "整理交付清单",
-                "how": "列出产出文件、启动方式、遗留风险"
+                "title": "全量回归",
+                "how": "python -m pytest -q 跑一遍，对比改动前后"
               }
             ],
             "module": "",
@@ -4691,16 +4748,16 @@
             ],
             "steps": [
               {
-                "title": "装配所有模块",
-                "how": "确认入口能同时加载各模块的接口"
+                "title": "写运行说明",
+                "how": "启动命令、端口、依赖版本"
               },
               {
-                "title": "端到端跑主流程",
-                "how": "python -m pytest -q 跑一遍全量用例"
+                "title": "写配置项说明",
+                "how": "环境变量、数据目录、默认值"
               },
               {
-                "title": "整理交付清单",
-                "how": "列出产出文件、启动方式、遗留风险"
+                "title": "列出已知风险与回滚",
+                "how": "遗留问题、影响范围、怎么退回上一版"
               }
             ],
             "module": "",
@@ -4760,11 +4817,24 @@
           },
           {
             "id": "N3",
+            "type": "approval",
+            "role": "human",
+            "name": "需求与任务确认",
+            "deps": [
+              "N2"
+            ],
+            "max_retries": 0,
+            "return_to": "N2",
+            "part": "skeleton",
+            "part_label": "工程骨架"
+          },
+          {
+            "id": "N4",
             "type": "agent",
             "role": "architect",
             "name": "架构与接口设计",
             "deps": [
-              "N2"
+              "N3"
             ],
             "max_retries": 2,
             "out_schema": "design-v1",
@@ -4772,12 +4842,12 @@
             "part_label": "工程骨架"
           },
           {
-            "id": "N4",
+            "id": "N5",
             "type": "agent",
             "role": "coder",
-            "name": "改名验证 · 9705",
+            "name": "T1 工程骨架与环境搭建",
             "deps": [
-              "N3"
+              "N4"
             ],
             "max_retries": 3,
             "out_schema": "code-result-v1",
@@ -4802,12 +4872,12 @@
             "spec_hash": "60b4959181fc420359fe2d421ae4ecc1d5a61a07adbb549750306189f1fc0a66"
           },
           {
-            "id": "N5",
+            "id": "N6",
             "type": "agent",
             "role": "coder",
             "name": "T2 「登录」功能实现",
             "deps": [
-              "N4"
+              "N5"
             ],
             "max_retries": 3,
             "out_schema": "code-result-v1",
@@ -4830,12 +4900,12 @@
             "spec_hash": "60b4959181fc420359fe2d421ae4ecc1d5a61a07adbb549750306189f1fc0a66"
           },
           {
-            "id": "N6",
+            "id": "N7",
             "type": "agent",
             "role": "tester",
             "name": "T3 「登录」单元测试与回归",
             "deps": [
-              "N5"
+              "N6"
             ],
             "max_retries": 3,
             "out_schema": "test-v1",
@@ -4855,15 +4925,17 @@
             "part_label": "测试验证",
             "ai": "",
             "spec_revision": 1,
-            "spec_hash": "60b4959181fc420359fe2d421ae4ecc1d5a61a07adbb549750306189f1fc0a66"
+            "spec_hash": "60b4959181fc420359fe2d421ae4ecc1d5a61a07adbb549750306189f1fc0a66",
+            "rollback_to": "N6",
+            "max_rollbacks": 2
           },
           {
-            "id": "N7",
+            "id": "N8",
             "type": "agent",
             "role": "reviewer",
             "name": "T4 「登录」代码评审",
             "deps": [
-              "N6"
+              "N7"
             ],
             "max_retries": 3,
             "out_schema": "verify-v1",
@@ -4886,12 +4958,12 @@
             "spec_hash": "60b4959181fc420359fe2d421ae4ecc1d5a61a07adbb549750306189f1fc0a66"
           },
           {
-            "id": "N8",
+            "id": "N9",
             "type": "agent",
             "role": "coder",
             "name": "T5 「工单流转」功能实现",
             "deps": [
-              "N4"
+              "N5"
             ],
             "max_retries": 3,
             "out_schema": "code-result-v1",
@@ -4916,12 +4988,12 @@
             "spec_hash": "60b4959181fc420359fe2d421ae4ecc1d5a61a07adbb549750306189f1fc0a66"
           },
           {
-            "id": "N9",
+            "id": "N10",
             "type": "agent",
             "role": "tester",
             "name": "T6 「工单流转」单元测试与回归",
             "deps": [
-              "N8"
+              "N9"
             ],
             "max_retries": 3,
             "out_schema": "test-v1",
@@ -4943,15 +5015,17 @@
             "part_label": "测试验证",
             "ai": "",
             "spec_revision": 1,
-            "spec_hash": "60b4959181fc420359fe2d421ae4ecc1d5a61a07adbb549750306189f1fc0a66"
+            "spec_hash": "60b4959181fc420359fe2d421ae4ecc1d5a61a07adbb549750306189f1fc0a66",
+            "rollback_to": "N9",
+            "max_rollbacks": 2
           },
           {
-            "id": "N10",
+            "id": "N11",
             "type": "agent",
             "role": "reviewer",
             "name": "T7 「工单流转」代码评审",
             "deps": [
-              "N9"
+              "N10"
             ],
             "max_retries": 3,
             "out_schema": "verify-v1",
@@ -4976,13 +5050,13 @@
             "spec_hash": "60b4959181fc420359fe2d421ae4ecc1d5a61a07adbb549750306189f1fc0a66"
           },
           {
-            "id": "N11",
+            "id": "N12",
             "type": "agent",
             "role": "tester",
             "name": "T8 集成联调与整体验收",
             "deps": [
-              "N7",
-              "N10"
+              "N8",
+              "N11"
             ],
             "max_retries": 3,
             "out_schema": "test-v1",
@@ -5011,12 +5085,12 @@
             "spec_hash": "60b4959181fc420359fe2d421ae4ecc1d5a61a07adbb549750306189f1fc0a66"
           },
           {
-            "id": "N12",
+            "id": "N13",
             "type": "agent",
             "role": "architect",
             "name": "T9 交付清单与上线说明",
             "deps": [
-              "N11"
+              "N12"
             ],
             "max_retries": 3,
             "out_schema": "verify-v1",
@@ -5039,12 +5113,12 @@
             "spec_hash": "60b4959181fc420359fe2d421ae4ecc1d5a61a07adbb549750306189f1fc0a66"
           },
           {
-            "id": "N13",
+            "id": "N14",
             "type": "condition",
             "role": "qa",
             "name": "质量门判定",
             "deps": [
-              "N12"
+              "N13"
             ],
             "max_retries": 0,
             "expression": "qa_score >= 80",
@@ -5052,12 +5126,12 @@
             "part_label": "测试验证"
           },
           {
-            "id": "N14",
+            "id": "N15",
             "type": "agent",
             "role": "qa",
             "name": "回归测试",
             "deps": [
-              "N13"
+              "N14"
             ],
             "max_retries": 2,
             "out_schema": "test-v1",
@@ -5065,12 +5139,12 @@
             "part_label": "测试验证"
           },
           {
-            "id": "N15",
+            "id": "N16",
             "type": "agent",
             "role": "coder",
             "name": "针对性修复与重构",
             "deps": [
-              "N13"
+              "N14"
             ],
             "max_retries": 2,
             "out_schema": "code-result-v1",
@@ -5078,13 +5152,13 @@
             "part_label": "功能实现"
           },
           {
-            "id": "N16",
+            "id": "N17",
             "type": "agent",
             "role": "qa",
             "name": "合并验证",
             "deps": [
-              "N14",
-              "N15"
+              "N15",
+              "N16"
             ],
             "max_retries": 2,
             "out_schema": "verify-v1",
@@ -5093,24 +5167,25 @@
             "part_label": "集成验收"
           },
           {
-            "id": "N17",
+            "id": "N18",
             "type": "approval",
             "role": "human",
-            "name": "上线审批",
+            "name": "交付审核",
             "deps": [
-              "N16"
+              "N17"
             ],
             "max_retries": 0,
+            "return_to": "N17",
             "part": "delivery",
             "part_label": "交付"
           },
           {
-            "id": "N18",
+            "id": "N19",
             "type": "end",
             "role": "system",
             "name": "交付完成",
             "deps": [
-              "N17"
+              "N18"
             ],
             "max_retries": 0,
             "part": "delivery",
@@ -5143,11 +5218,11 @@
             "target": "N7"
           },
           {
-            "source": "N4",
+            "source": "N7",
             "target": "N8"
           },
           {
-            "source": "N8",
+            "source": "N5",
             "target": "N9"
           },
           {
@@ -5155,12 +5230,12 @@
             "target": "N10"
           },
           {
-            "source": "N7",
+            "source": "N10",
             "target": "N11"
           },
           {
-            "source": "N10",
-            "target": "N11"
+            "source": "N8",
+            "target": "N12"
           },
           {
             "source": "N11",
@@ -5172,21 +5247,21 @@
           },
           {
             "source": "N13",
-            "target": "N14",
-            "label": "true"
-          },
-          {
-            "source": "N13",
-            "target": "N15",
-            "label": "false"
+            "target": "N14"
           },
           {
             "source": "N14",
-            "target": "N16"
+            "target": "N15",
+            "label": "true"
+          },
+          {
+            "source": "N14",
+            "target": "N16",
+            "label": "false"
           },
           {
             "source": "N15",
-            "target": "N16"
+            "target": "N17"
           },
           {
             "source": "N16",
@@ -5195,12 +5270,16 @@
           {
             "source": "N17",
             "target": "N18"
+          },
+          {
+            "source": "N18",
+            "target": "N19"
           }
         ]
       },
       "base_version": "v3",
-      "dirty": true,
-      "updated_at": "2026-11-27T13:46:49"
+      "dirty": false,
+      "updated_at": "2026-11-29T22:06:18"
     }
   }
 }

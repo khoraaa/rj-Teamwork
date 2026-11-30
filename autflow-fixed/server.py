@@ -15,6 +15,7 @@ AutoFlow · 多智能体 Workflow 编排平台 —— 原型后端
 import argparse
 import concurrent.futures
 import hashlib
+import ast
 import json
 import os
 import queue
@@ -44,6 +45,8 @@ WORKSPACES_DIR = os.path.join(DATA_DIR, "workspaces")
 PREVIEW_CACHE_DIR = os.path.join(DATA_DIR, "preview_cache")
 # 默认只跑模拟工作流。真实代码写盘/命令执行必须通过环境变量显式启用。
 LOCAL_CODE_EXECUTION_ENABLED = os.environ.get("AUTFLOW_ENABLE_LOCAL_CODE_EXECUTION") == "1"
+# 同一个审核节点连续退回达到这个次数就结束本次运行，避免"退回→重跑→再退回"无限循环
+MAX_APPROVAL_RETURNS = 3
 
 sys.path.insert(0, BASE_DIR)
 import llm_client                                    # noqa: E402  模型接入与密钥管理
@@ -119,7 +122,7 @@ BLOCKING = {"FAILED", "WAITING_HUMAN", "CANCELLED", "UNCERTAIN"}
 NODE_FIELDS = ("id", "type", "name", "role", "deps", "status", "retry_count", "attempts",
                "gate", "output", "logs", "duration", "message", "expression", "branch",
                "join", "max_retries", "out_schema", "started_at", "finished_at", "branch_taken",
-               "return_to", "return_count", "approval_history",
+               "return_to", "return_count", "approval_history", "rework",
                # 测试失败受控回退：只保存目标与运行轮次，不在 DAG 中增加反向边
                "rollback_to", "max_rollbacks", "rollback_count", "rollback_history",
                # 任务清单字段（由规格分解而来）：进快照后前端右栏才能显示验收条款与规格出处
@@ -704,7 +707,8 @@ def plan_from_tasks(spec, tasks, template="default"):
             if len(candidates) == 1:
                 node = index[node_of[t["id"]]]
                 node["rollback_to"] = node_of[candidates[0]]
-                node["max_rollbacks"] = int(t.get("max_rollbacks") or 2)
+                raw = t.get("max_rollbacks")
+                node["max_rollbacks"] = 2 if raw in (None, "") else max(0, int(raw))
         depended = set()
         for t in tasks:
             depended.update(t.get("depends_on") or [])
@@ -794,6 +798,8 @@ class RunArchive:
                 "ended_ts": time.time(),
                 "elapsed": run.get("elapsed"),
                 "stats": run.get("stats", {}),
+                "approval_history": run.get("approval_history", []),
+                "failure_reason": run.get("failure_reason", ""),
                 "nodes": snap.get("nodes", []),
                 "edges": snap.get("edges", []),
                 "events": snap.get("events", []),
@@ -1684,6 +1690,12 @@ def _step_target_file(task, step, step_index):
     return ""
 
 
+def _valid_run_id(run_id):
+    """运行编号只允许字母数字与 ._-，防止把 ../ 拼进工作区路径。"""
+    text = str(run_id or "")
+    return bool(re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]*$", text)) and ".." not in text
+
+
 def _workspace_path(ws_dir, rel):
     """把任务里的相对路径解析到运行工作区内；越界或路径非法时返回空串（不判断文件是否存在）。"""
     if not ws_dir or not rel:
@@ -1704,6 +1716,147 @@ def _preview_cache_file(run_id, task_id, step_index, target):
     key = re.sub(r"[^\w.\-]", "_", key)
     run_key = re.sub(r"[^\w.\-]", "_", str(run_id or "draft"))
     return os.path.join(PREVIEW_CACHE_DIR, run_key, key)
+
+
+def _preview_file_cache(run_id, task_id, target):
+    """一个任务文件的整份代码缓存：子步骤预览直接从这里切片，不需要再调模型。"""
+    key = "%s__file__%s" % (task_id, str(target).replace("/", "_"))
+    key = re.sub(r"[^\w.\-]", "_", key)
+    run_key = re.sub(r"[^\w.\-]", "_", str(run_id or "draft"))
+    return os.path.join(PREVIEW_CACHE_DIR, run_key, key)
+
+
+def _write_cache_file(path, text):
+    """原子写缓存：预览与后台预生成并发时，读到的永远是完整文件。"""
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "wb") as f:
+            f.write(text.encode("utf-8"))
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        return False
+
+
+# 代码预生成：运行开始时在后台把每个任务文件按模型生成一次，之后查看代码直接命中缓存
+PREFETCH = {}
+PREFETCH_LOCK = threading.Lock()
+MAX_PREFETCH_FILES = 60
+
+
+def _prefetch_status(run_id):
+    if not run_id:
+        return None
+    with PREFETCH_LOCK:
+        state = PREFETCH.get(run_id)
+        return dict(state) if state else None
+
+
+def _prefetch_targets(definition):
+    """按任务挑出要预生成的文件：优先子步骤显式声明的落点，其余任务文件次之。"""
+    items, seen = [], set()
+    for task in (definition.get("tasks") or []):
+        files = [str(f) for f in (task.get("files") or []) if str(f).strip()]
+        if not files:
+            continue
+        targets = []
+        for step in (task.get("steps") or []):
+            name = str((step or {}).get("file") or "").strip()
+            if name in files and name not in targets:
+                targets.append(name)
+        for name in files:
+            if name not in targets:
+                targets.append(name)
+        for name in targets[:6]:
+            key = (str(task.get("id")), name)
+            if key in seen:
+                continue
+            seen.add(key)
+            items.append((task, name))
+    return items[:MAX_PREFETCH_FILES]
+
+
+def _prefetch_worker(run_id, items, ai_by_task):
+    state = PREFETCH.get(run_id)
+    if not state:
+        return
+    ws_dir = state.get("workspace") or ""
+    while True:
+        with PREFETCH_LOCK:
+            if state.get("cancelled"):
+                break
+            index = state.get("cursor", 0)
+            if index >= len(items):
+                break
+            state["cursor"] = index + 1
+            task, target = items[index]
+            state["current"] = "%s · %s" % (task.get("id"), target)
+        try:
+            cache = _preview_file_cache(run_id, str(task.get("id")), target)
+            file_path = _workspace_path(ws_dir, target) if ws_dir else ""
+            if (file_path and os.path.isfile(file_path)) or os.path.isfile(cache):
+                with PREFETCH_LOCK:
+                    state["done"] += 1
+                continue
+            ai_id = ai_by_task.get(str(task.get("id"))) or None
+            try:
+                code = _generate_step_code(
+                    task,
+                    {"title": task.get("title") or "", "how": task.get("how") or ""},
+                    target, ai_id)
+            except llm_client.LLMNotConfigured:
+                if not ai_id:
+                    raise
+                # 指定 AI 没配好时退回默认接入点，别让整个任务组都预生成失败
+                code = _generate_step_code(
+                    task,
+                    {"title": task.get("title") or "", "how": task.get("how") or ""},
+                    target, None)
+            _write_cache_file(cache, code)
+            with PREFETCH_LOCK:
+                state["done"] += 1
+            if ENGINE.run.get("run_id") == run_id:
+                with ENGINE.lock:
+                    ENGINE._emit("preview.ready", None, "代码已预生成：%s" % target)
+        except Exception as exc:                    # 单个文件失败不影响其它文件
+            with PREFETCH_LOCK:
+                state["failed"] += 1
+                state["last_error"] = str(exc)[:200]
+    with PREFETCH_LOCK:
+        state["workers_left"] = int(state.get("workers_left") or 1) - 1
+        if state["workers_left"] <= 0:
+            state["state"] = "done"
+            state["current"] = ""
+
+
+def _prefetch_start(run_id, definition, workspace, ai_by_task):
+    items = _prefetch_targets(definition or {})
+    with PREFETCH_LOCK:
+        existing = PREFETCH.get(run_id)
+        if existing and existing.get("state") == "running":
+            return dict(existing)
+        workers = min(2, len(items)) or 1
+        state = {"state": "running", "total": len(items), "done": 0, "failed": 0,
+                 "current": "", "workspace": workspace, "run_id": run_id,
+                 "started_at": time.time(), "cancelled": False, "last_error": "",
+                 "cursor": 0, "workers_left": workers}
+        if not items:
+            state["state"] = "done"
+            state["workers_left"] = 0
+        PREFETCH[run_id] = state
+    for _ in range(workers if items else 0):
+        threading.Thread(target=_prefetch_worker,
+                         args=(run_id, items, dict(ai_by_task or {})),
+                         daemon=True).start()
+    return _prefetch_status(run_id)
+
+
+def _prefetch_cancel(run_id):
+    with PREFETCH_LOCK:
+        state = PREFETCH.get(run_id)
+        if state:
+            state["cancelled"] = True
 
 
 def _attach_symbols(payload, code, target):
@@ -2337,7 +2490,21 @@ class MockAgent(Agent):
         fault = context.get("fault")
         if fault:
             return AgentResult.failure(fault)
-        return AgentResult.success(_mock_output(node, context))
+        output = _mock_output(node, context)
+        # 审核退回后的重跑：把退回意见带进产物，避免"内容没有任何改变"
+        rework = context.get("rework") or {}
+        if rework:
+            note = str(rework.get("note") or "").strip()
+            round_no = int(rework.get("round") or 1)
+            output["rework_note"] = note
+            output["revision"] = round_no
+            output["revised"] = True
+            summary = output.get("summary")
+            if isinstance(summary, str):
+                output["summary"] = (summary + "｜已按第 %d 轮退回意见修订" % round_no)[:200]
+            output.setdefault("changes", []).append(
+                "第 %d 轮退回意见：%s" % (round_no, note))
+        return AgentResult.success(output)
 
 
 def _llm_prompt(node, context):
@@ -2349,6 +2516,10 @@ def _llm_prompt(node, context):
     deps = context.get("deps") or []
     if deps:
         parts.append("上游节点：" + "、".join(deps))
+    rework = context.get("rework") or {}
+    if rework.get("note"):
+        parts.append("人工已退回修改（第 %s 轮），必须落实以下意见后再输出：%s"
+                     % (rework.get("round") or 1, rework.get("note")))
     return "\n".join(parts)
 
 
@@ -2467,6 +2638,37 @@ class RunStateStore:
 # --------------------------------------------------------------------------
 # 编排引擎
 # --------------------------------------------------------------------------
+_QA_AST_OK = (ast.Expression, ast.BoolOp, ast.Compare, ast.Name, ast.Constant,
+              ast.And, ast.Or, ast.UnaryOp, ast.Not, ast.USub, ast.Load,
+              ast.Gt, ast.GtE, ast.Lt, ast.LtE, ast.Eq, ast.NotEq,
+              ast.BinOp, ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Mod)
+
+
+def _eval_qa_expression(expression, score):
+    """按节点声明的表达式（如 qa_score >= 90）判定，而不是写死 80。
+
+    只允许 qa_score、数字、比较/布尔/四则运算；解析失败或出现其它名字时
+    退回默认阈值 80，避免表达式写错时把整条流程卡死。
+    """
+    text = str(expression or "").strip()
+    if not text:
+        return score >= 80
+    try:
+        tree = ast.parse(text, mode="eval")
+    except SyntaxError:
+        return score >= 80
+    for node in ast.walk(tree):
+        if not isinstance(node, _QA_AST_OK):
+            return score >= 80
+        if isinstance(node, ast.Name) and node.id != "qa_score":
+            return score >= 80
+    try:
+        return bool(eval(compile(tree, "<qa_score>", "eval"),
+                         {"__builtins__": {}}, {"qa_score": score}))
+    except Exception:
+        return score >= 80
+
+
 class Engine:
     def __init__(self):
         self.lock = threading.RLock()
@@ -2678,6 +2880,9 @@ class Engine:
     def reset(self):
         with self.lock:
             self._stop.set()
+            old_run_id = (self.run or {}).get("run_id")
+            if old_run_id:
+                _prefetch_cancel(old_run_id)
             self._new_run()
             self.state_store.clear()
             self.cond.notify_all()
@@ -2708,6 +2913,9 @@ class Engine:
             if definition is not None:
                 self.wf = _clone(definition)     # 运行时冻结版本
                 annotate_parts(self.wf.get("nodes") or [])
+            old_run_id = (self.run or {}).get("run_id")
+            if old_run_id:
+                _prefetch_cancel(old_run_id)     # 上一次运行的后台预生成不再需要
             self._new_run()
             self.run["status"] = "RUNNING"
             self.run["mode"] = ("llm" if SETTINGS.public()["active"] else "mock")
@@ -2723,8 +2931,35 @@ class Engine:
                            % (SETTINGS.data.get("provider"), SETTINGS.data.get("model")))
             self._spawn_loop()
             self.persist()
+            self._maybe_prefetch()
             self.cond.notify_all()
             return True, "ok"
+
+    def _maybe_prefetch(self):
+        """模拟运行且配了模型时，后台把每个任务文件先生成一次，查看代码不用再点生成。"""
+        try:
+            if self.cfg.get("agent", "mock") != "mock":
+                return
+            conf = SETTINGS.data
+            configured = bool(conf.get("base_url") and conf.get("api_key"))
+            if not configured:
+                configured = any(a.get("base_url") and a.get("api_key")
+                                 for a in (conf.get("ais") or []))
+            if not configured:
+                return
+            definition = self.run.get("definition") or {}
+            ai_by_task = {}
+            for node in (definition.get("nodes") or []):
+                tid = str(node.get("task_id") or "")
+                if tid:
+                    ai_by_task[tid] = self._ai_for(node)
+            _prefetch_start(self.run.get("run_id") or "", definition,
+                            self.run.get("workspace") or "", ai_by_task)
+        except Exception:                            # 预生成是增强能力，失败不能影响主流程
+            traceback.print_exc()
+
+    def _prefetch_snapshot(self):
+        return _prefetch_status(self.run.get("run_id") or "")
 
     def _prepare_workspace(self):
         """每次运行一个隔离工作区：真实模型在这里落盘代码、跑测试。"""
@@ -2864,6 +3099,7 @@ class Engine:
                 self.run.setdefault("approval_history", []).append(history_entry)
                 n.setdefault("approval_history", []).append(dict(history_entry))
                 n["logs"].append("✓ 审核通过，签署人：张工")
+                n["return_count"] = 0          # 通过后重新计数：连续退回的上限只统计一次未过审的循环
                 self._set_status(n, "SUCCESS", "审核通过")
                 self.run["status"] = "RUNNING"
                 self._emit("approval.resolved", node_id,
@@ -2875,20 +3111,33 @@ class Engine:
                     history_entry["return_to"] = target
                     history_entry["return_to_name"] = target_node.get("name")
                     n["return_count"] = int(n.get("return_count") or 0) + 1
+                    rounds = n["return_count"]
+                    note = (comment or "退回修改").strip()[:500]
                     n["logs"].append("↩ 审核退回：%s；目标 %s %s（第 %d 轮）"
-                                     % (comment or "退回修改", target,
-                                        target_node.get("name") or "", n["return_count"]))
-                    reset_ids = self._descendants(target)
-                    self._reset_after_return(reset_ids, target, node_id, comment)
-                    self.run["status"] = "RUNNING"
+                                     % (note, target,
+                                        target_node.get("name") or "", rounds))
+                    # 退回意见挂到目标节点：重跑时进上下文与提示词，产物里能看到修订痕迹
+                    target_node["rework"] = {"note": note, "round": rounds,
+                                             "from": node_id,
+                                             "from_name": n.get("name"),
+                                             "at": round(self.run["elapsed"], 2)}
                     self.run.setdefault("stats", {}).setdefault("approval_returns", 0)
                     self.run["stats"]["approval_returns"] += 1
                     self.run.setdefault("approval_history", []).append(history_entry)
                     n.setdefault("approval_history", []).append(dict(history_entry))
+                    if rounds >= MAX_APPROVAL_RETURNS:
+                        # 同一审核连续退回达到上限：结束本次运行，避免无限循环
+                        self._terminate_by_returns(n, rounds, note)
+                        self.persist()
+                        self.cond.notify_all()
+                        return True, "ok"
+                    reset_ids = self._descendants(target)
+                    self._reset_after_return(reset_ids, target, node_id, note)
+                    self.run["status"] = "RUNNING"
                     self._emit("approval.returned", node_id,
-                               "%s：退回修改，回到 %s %s（第 %d 轮）"
+                               "%s：退回修改（带意见重跑），回到 %s %s（第 %d 轮）"
                                % (n.get("name") or node_id, target,
-                                  target_node.get("name") or "", n["return_count"]))
+                                  target_node.get("name") or "", rounds))
                     self._ensure_loop()
                 else:
                     n["message"] = "审核退回，当前节点保持等待"
@@ -2904,6 +3153,68 @@ class Engine:
             self.persist()
             self.cond.notify_all()
             return True, "ok"
+
+    def _terminate_by_gate(self, n, score, expression):
+        """质量门判定 FALSE：硬门终止本次运行。
+
+        以前 false 分支会继续走"修复/整改"，流程最终还能成功，看起来像
+        "72 分也通过了"。现在不通过就是失败：节点记 FAILED，未完成节点
+        取消，运行归档为 FAILED，并写清评分与阈值。
+        """
+        reason = "质量门「%s」未通过：评分 %d 未满足阈值表达式 %s" % (
+            n.get("name") or n["id"], score, expression)
+        n["message"] = reason
+        n["gate"] = {"review": "fail"}
+        n["attempts"][-1]["result"] = "failed"
+        n["attempts"][-1]["error_code"] = "E-REVIEW"
+        n["logs"].append("✗ %s，流程终止" % reason)
+        self._set_status(n, "FAILED", reason)
+        for other in self.run["nodes"].values():
+            if other["id"] == n["id"]:
+                continue
+            # 在途执行结果靠 token 失效丢弃，避免终止后又被写回
+            other["executing"] = False
+            other.pop("exec_token", None)
+            other.pop("exec_started", None)
+            if other["status"] not in ("SUCCESS", "SKIPPED", "FAILED", "CANCELLED"):
+                self._set_status(other, "CANCELLED", "质量门未通过，流程终止")
+        for e in self.run["edges"]:
+            if e["source"] == n["id"]:
+                e["active"] = False
+        self.run["status"] = "FAILED"
+        self.run["finished_at"] = time.time()
+        self.run["failure_reason"] = reason + "，流程已终止"
+        self._emit("gate.terminated", n["id"], reason + "，流程终止")
+        self._emit("run.finished", None, "运行失败结束：%s" % reason)
+        self._archive()
+
+    def _terminate_by_returns(self, n, rounds, note):
+        """同一审核连续退回达到上限：把本次运行收尾成失败，避免无限循环。"""
+        n["gate"]["human"] = "fail"
+        n["output"] = {"decision": "REJECTED", "approver": "值班工程师 · 张工",
+                       "comment": note, "return_count": rounds,
+                       "signed_at": round(self.run["elapsed"], 2)}
+        n["logs"].append("✗ 连续退回 %d 次，流程终止（最后意见：%s）" % (rounds, note))
+        self._set_status(n, "SUCCESS", "审核退回超过 %d 次，流程终止" % MAX_APPROVAL_RETURNS)
+        for other in self.run["nodes"].values():
+            if other["id"] == n["id"]:
+                continue
+            # 清掉异步执行标记：在途结果会因 token 失效被丢弃
+            other["executing"] = False
+            other.pop("exec_token", None)
+            other.pop("exec_started", None)
+            if other["status"] not in ("SUCCESS", "SKIPPED", "FAILED", "CANCELLED"):
+                self._set_status(other, "CANCELLED",
+                                 "审核连续退回 %d 次，流程终止" % rounds)
+        self.run["status"] = "FAILED"
+        self.run["finished_at"] = time.time()
+        self.run["failure_reason"] = ("审核「%s」连续退回 %d 次，流程已终止"
+                                      % (n.get("name") or n["id"], rounds))
+        self._emit("approval.terminated", n["id"],
+                   "连续退回 %d 次，流程终止（最后意见：%s）" % (rounds, note))
+        self._emit("run.finished", None,
+                   "运行失败结束：审核连续退回 %d 次" % rounds)
+        self._archive()
 
     def _descendants(self, start):
         """返回 start 及其全部下游节点 ID；用于审核退回后的受控重跑。"""
@@ -3237,6 +3548,7 @@ class Engine:
             "spec": spec,
             "workspace": self.run.get("workspace") or "",
             "upstream": self._upstream_summaries(n),
+            "rework": _clone(n.get("rework") or {}),
         }
         self._pool.submit(self._run_agent, n["id"], token, ctx)
 
@@ -3429,25 +3741,32 @@ class Engine:
             score = 72
         else:
             score = 72 if len(n["attempts"]) == 1 else 88
-        result = score >= 80
+        expression = n.get("expression") or "qa_score >= 80"
+        result = _eval_qa_expression(expression, score)
         n["branch_taken"] = "true" if result else "false"
         n["gate"] = {"review": "pass" if result else "fail"}
         n["output"] = {
             "qa_score": score,
-            "expression": n.get("expression", "qa_score >= 80"),
+            "expression": expression,
             "result": result,
-            "blocking": [] if result else ["覆盖率 61% 低于 80% 阈值"],
+            "blocking": [] if result else ["评分 %d 未满足阈值表达式 %s" % (score, expression)],
             "rubric_version": "v2",
         }
+        n["logs"].append("→ 执行受限表达式：%s" % expression)
+        n["logs"].append("→ 评分 qa_score = %d → %s" % (score, "TRUE（通过）" if result else "FALSE（未通过）"))
+        if not result:
+            # 硬门：质量门不通过不再走 false 分支，直接终止本次运行
+            self._emit("branch.selected", n["id"],
+                       "质量门评分 %d，未满足 %s，终止运行" % (score, expression))
+            self._terminate_by_gate(n, score, expression)
+            return
         n["attempts"][-1]["result"] = "success"
-        n["logs"].append("→ 执行受限表达式：%s" % n.get("expression"))
-        n["logs"].append("→ 评分 qa_score = %d → %s 分支" % (score, "true" if result else "false"))
         for e in self.run["edges"]:
             if e["source"] == n["id"]:
                 e["active"] = (e.get("label") == n["branch_taken"])
         self._emit("branch.selected", n["id"],
-                   "质量门评分 %d，命中 %s 分支" % (score, "TRUE" if result else "FALSE"))
-        self._set_status(n, "SUCCESS", "判定完成 → %s 分支" % ("TRUE" if result else "FALSE"))
+                   "质量门评分 %d，命中 TRUE 分支" % score)
+        self._set_status(n, "SUCCESS", "判定完成 → TRUE 分支")
         return
 
     def _succeed(self, n, msg):
@@ -3671,7 +3990,7 @@ class Engine:
                          "requirement", "elapsed", "started_at", "finished_at", "speed",
                          "demo", "qa_mode", "fail_mode", "concurrency", "stats", "seq",
                          "agent", "recovered", "tasks", "spec_id", "spec_revision", "spec_hash",
-                         "mode", "workspace", "artifacts", "approval_history")},
+                         "mode", "workspace", "artifacts", "approval_history", "failure_reason")},
                 "nodes": self._slim_nodes(),
                 "edges": [dict(e) for e in self.run["edges"]],
                 "events": self.run["events"][-200:],
@@ -3680,6 +3999,7 @@ class Engine:
                            "available": sorted(AGENTS.keys())},
                 "settings": SETTINGS.public(),
             }
+            snap["run"]["prefetch"] = _prefetch_status(self.run.get("run_id") or "")
             if include_workflow:
                 snap["workflow"] = _clone(self.run.get("definition") or self.wf)
             return snap
@@ -3749,6 +4069,8 @@ class Handler(BaseHTTPRequestHandler):
     # ---------- 运行工作区（真实落盘的代码） ----------
     def _workspace_of(self, run_id):
         """当前运行直接用它自己的工作区；历史运行按约定目录找（工作区不删除）。"""
+        if not _valid_run_id(run_id):
+            return ""
         if ENGINE.run.get("run_id") == run_id and ENGINE.run.get("workspace"):
             return ENGINE.run["workspace"]
         return os.path.join(WORKSPACES_DIR, run_id)
@@ -4164,6 +4486,8 @@ class Handler(BaseHTTPRequestHandler):
             except (TypeError, ValueError):
                 return self._json({"ok": False, "message": "子步骤编号无效"}, 400)
             run_id = str(body.get("run_id") or "")
+            if run_id and not _valid_run_id(run_id):
+                return self._json({"ok": False, "message": "运行编号无效"}, 404)
             whole = str(body.get("whole") or "").lower() in ("1", "true", "yes")
             generate = str(body.get("generate") or "").lower() in ("1", "true", "yes")
             if not task_id or (step_index < 0 and not whole):
@@ -4225,6 +4549,24 @@ class Handler(BaseHTTPRequestHandler):
                            "path": target, "code": code,
                            "truncated": len(data) > 200000,
                            "saved": False, "executed": False,
+                           "prefetch": _prefetch_status(run_id),
+                           "task_files": task_files}
+                return self._json(_preview_payload(payload, step, code, target, whole))
+            file_cache = _preview_file_cache(run_id, task_id, target)
+            if os.path.isfile(file_cache):
+                try:
+                    with open(file_cache, "rb") as f:
+                        data = f.read(200001)
+                except OSError as exc:
+                    return self._json({"ok": False, "path": target,
+                                       "message": "读取生成缓存失败：%s" % exc}, 500)
+                code = data[:200000].decode("utf-8", "replace")
+                payload = {"ok": True, "source": "cache", "run_id": run_id,
+                           "task_id": task_id, "step_index": step_index,
+                           "path": target, "code": code,
+                           "truncated": len(data) > 200000,
+                           "cached": True, "saved": False, "executed": False,
+                           "prefetch": _prefetch_status(run_id),
                            "task_files": task_files}
                 return self._json(_preview_payload(payload, step, code, target, whole))
             cache_path = _preview_cache_file(run_id, task_id, step_index, target)
@@ -4241,20 +4583,30 @@ class Handler(BaseHTTPRequestHandler):
                            "path": target, "code": code,
                            "truncated": len(data) > 200000,
                            "cached": True, "saved": False, "executed": False,
+                           "prefetch": _prefetch_status(run_id),
                            "task_files": task_files}
                 return self._json(_preview_payload(payload, step, code, target, whole))
+            status = _prefetch_status(run_id)
             if not generate:
+                if status and status.get("state") == "running":
+                    message = ("这次运行没有生成 %s，后台正在预生成（%d/%d），"
+                               "稍等再点开即可；也可以点「生成一次预览」立刻生成。"
+                               % (target, status.get("done") or 0,
+                                  status.get("total") or 0))
+                else:
+                    message = ("这次运行没有生成 %s。模拟运行不写盘；"
+                               "要看按任务推演出来的代码，点下面的「生成一次预览」"
+                               "（只预览，不落盘、不执行）。" % target)
                 return self._json({"ok": False, "path": target, "missing": True,
+                                   "prefetch": status or _prefetch_status(run_id),
                                    "task_files": task_files,
-                                   "message": "这次运行没有生成 %s。模拟运行不写盘；"
-                                              "要看按任务推演出来的代码，点下面的「生成一次预览」"
-                                              "（只预览，不落盘、不执行）。" % target}, 404)
+                                   "message": message}, 404)
             # 模拟运行没写文件：按需生成一次并缓存，之后点同一子步骤直接读缓存，不再调模型
             node = next((n for n in (definition.get("nodes") or [])
                          if str(n.get("task_id")) == task_id), None)
             ai_id = ENGINE._ai_for(node) if node else ""
             gen_step = step
-            if whole and wanted:
+            if whole:
                 # 看整份文件时按任务说明生成，不要套第 0 步的说明
                 gen_step = {"title": task.get("title") or "", "how": task.get("how") or ""}
             try:
@@ -4266,18 +4618,34 @@ class Handler(BaseHTTPRequestHandler):
                                    "code": getattr(exc, "code", "E-AGENT"),
                                    "message": str(exc)}, 502)
             cached = True
-            try:
-                os.makedirs(os.path.dirname(cache_path), exist_ok=True)
-                with open(cache_path, "wb") as f:
-                    f.write(code.encode("utf-8"))
-            except OSError:
-                cached = False
+            # 同时写整文件缓存：其它子步骤/完整文件视图直接切片，不再重复调模型
+            for cache_file in (file_cache, cache_path):
+                if not _write_cache_file(cache_file, code):
+                    cached = False
             payload = {"ok": True, "source": "generated", "run_id": run_id,
                        "task_id": task_id, "step_index": step_index,
                        "path": target, "code": code, "truncated": False,
                        "cached": cached, "saved": False, "executed": False,
+                       "prefetch": _prefetch_status(run_id),
                        "task_files": task_files}
             return self._json(_preview_payload(payload, step, code, target, whole))
+        if path == "/api/tasks/prefetch":
+            run_id = str(body.get("run_id") or ENGINE.run.get("run_id") or "")
+            if not run_id or run_id != (ENGINE.run or {}).get("run_id"):
+                return self._json({"ok": False, "message": "只能给当前运行预生成代码"}, 400)
+            if str(body.get("cancel") or "").lower() in ("1", "true", "yes"):
+                _prefetch_cancel(run_id)
+                return self._json({"ok": True, "prefetch": _prefetch_status(run_id)})
+            definition = (ENGINE.run or {}).get("definition") or ENGINE.wf or {}
+            ai_by_task = {}
+            for node in (definition.get("nodes") or []):
+                tid = str(node.get("task_id") or "")
+                if tid:
+                    ai_by_task[tid] = ENGINE._ai_for(node)
+            status = _prefetch_start(run_id, definition,
+                                     (ENGINE.run or {}).get("workspace") or "",
+                                     ai_by_task)
+            return self._json({"ok": True, "prefetch": status})
         if path == "/api/ais":
             res = SETTINGS.upsert_ai(body or {})
             return self._json({"ok": True, "ai": res, "settings": SETTINGS.public()})

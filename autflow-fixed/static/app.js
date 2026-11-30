@@ -807,6 +807,14 @@ function renderBanner() {
         `<button class="btn warn" onclick="doRetry('${waiting.id}')">修正后重试</button>
          <button class="btn ghost" onclick="doSkip('${waiting.id}')">跳过该节点</button>`;
     }
+  } else if (app.run.status === 'FAILED' && app.run.failure_reason) {
+    const failed = app.nodes.find(n => n.status === 'FAILED');
+    b.hidden = false;
+    $('#bannerTitle').textContent = '运行失败 · 已终止';
+    $('#bannerDesc').textContent = app.run.failure_reason +
+      (failed ? `｜失败节点 ${failed.id} ${failed.name}，点右栏查看详情与评分` : '');
+    $('#bannerActions').innerHTML =
+      `<button class="btn ghost" onclick="doReset()">重置运行</button>`;
   } else {
     b.hidden = true;
   }
@@ -949,10 +957,13 @@ function reviewGaugeHTML(n, o) {
   const score = (o && o.qa_score != null) ? o.qa_score : null;
   const blocking = (o && Array.isArray(o.blocking)) ? o.blocking : [];
   const passed = (o && o.result) !== false;
+  const flagged = (o && o.result) === false;
+  const m = String(n.expression || '').match(/qa_score\s*(?:>=|>|<=|<|==)\s*(\d+(?:\.\d+)?)/);
+  const threshold = m ? Number(m[1]) : null;
   let ring = '';
   if (score != null) {
     const pct = Math.max(0, Math.min(100, Number(score) || 0));
-    const color = pct >= 80 ? 'var(--green)' : 'var(--red)';
+    const color = flagged ? 'var(--red)' : 'var(--green)';
     const r = 26, c = 2 * Math.PI * r, dash = c * pct / 100;
     ring = '<svg class="gauge" width="72" height="72" viewBox="0 0 72 72" aria-hidden="true">'
       + '<circle cx="36" cy="36" r="' + r + '" class="gauge-bg"/>'
@@ -961,10 +972,13 @@ function reviewGaugeHTML(n, o) {
   }
   const blocks = blocking.map(b => '<li>' + esc(b) + '</li>').join('');
   const expr = n.expression ? '<div class="oviz-sub">表达式：' + esc(n.expression) + '</div>' : '';
+  const scoreLine = (score != null && threshold != null)
+    ? '<div class="oviz-sub">评分 ' + Math.round(Number(score) || 0) + ' · 阈值 ' + threshold + '</div>'
+    : (score != null ? '<div class="oviz-sub">评分 ' + Math.round(Number(score) || 0) + '</div>' : '');
   const blk = blocking.length ? '<div class="oviz-sub">阻断项：</div><ul class="oviz-blocks">' + blocks + '</ul>' : '';
   return '<div class="oviz"><div class="oviz-title">' + esc(n.type === 'condition' ? '质量门判定' : '评审门')
     + ' · 输出可视化</div><div class="oviz-review ' + (passed ? 'ok' : 'no') + '">' + ring
-    + '<div class="oviz-review-body"><b>' + (passed ? '通过' : '未通过') + '</b>' + expr + blk + '</div></div></div>';
+    + '<div class="oviz-review-body"><b>' + (passed ? '通过' : '未通过') + '</b>' + expr + scoreLine + blk + '</div></div></div>';
 }
 
 function outputVisual(n) {
@@ -1041,6 +1055,12 @@ function renderDetail(force) {
     ? ((app.nodeById[n.return_to] || (app.def.nodes || []).find(x => x.id === n.return_to) || {}).name
        || n.return_to)
     : '';
+  const reworkBox = (n.rework && n.rework.note) ? `
+    <div class="rework-box">
+      <b>↩ 第 ${n.rework.round || 1} 轮退回意见</b>
+      <span>${esc(n.rework.from_name || n.rework.from || '人工审核')}${n.rework.at != null ? ' · ' + fmtDur(n.rework.at) : ''}</span>
+      <div>${esc(n.rework.note)}</div>
+    </div>` : '';
   const ap = (n.type === 'approval' && n.output && n.output.decision) ? `
     <div class="section-title">人工操作结果</div>
     <div class="apbox ${n.output.decision === 'APPROVED' ? 'ok' : 'no'}">
@@ -1091,6 +1111,7 @@ function renderDetail(force) {
       <div><span>重试上限</span><b>${maxR}</b></div>
     </div>
     ${errBlock}
+    ${reworkBox}
     <div class="section-title">质量门</div>
     <div class="chips">${gateChips(n)}</div>
     ${n.type === 'approval' ? `<div class="section-title">审核规则</div>
@@ -1492,7 +1513,7 @@ function taskBlock(n) {
       <div class="task-prose">${esc(t.how)}</div>` : ''}
     ${(t.files || []).length ? `<div class="section-title">落点文件</div>
       <div class="chips">${t.files.map(f => `<span class="chip file">${esc(f)}</span>`).join('')}</div>` : ''}
-    ${(t.steps || []).length ? `<div class="section-title">子步骤（${t.steps.length}）</div>
+    ${(t.steps || []).length ? `<div class="section-title">子步骤（${t.steps.length}）${prefetchChip()}</div>
       <div class="insp-hint">点任意一步，只看这一步的代码；完整文件用下面的按钮。</div>
       <ol class="step-list">${t.steps.map((st, i) => {
         const meta = [];
@@ -1531,6 +1552,18 @@ function taskBlock(n) {
       </table>
     </div>
     <div class="insp-hint">点一行跳到图上对应的节点。</div>`;
+}
+
+function prefetchChip() {
+  const p = app.run && app.run.prefetch;
+  if (!p || !p.total) return '';
+  if (p.state === 'running') {
+    return `<span class="prefetch-chip">代码预生成中 ${p.done}/${p.total}</span>`;
+  }
+  if (p.failed) {
+    return `<span class="prefetch-chip warn">已预生成 ${p.done}/${p.total}，失败 ${p.failed}</span>`;
+  }
+  return `<span class="prefetch-chip ok">代码已预生成 ${p.done}/${p.total}</span>`;
 }
 
 function gotoTask(tid) {
@@ -1624,6 +1657,9 @@ async function openStepCode(taskId, stepIndex, whole, wantedFile, generate) {
     if (!result.ok) {
       path.textContent = result.path || '代码不可用';
       status.textContent = result.message || '读取代码失败';
+      if (result.prefetch && result.prefetch.state === 'running') {
+        status.textContent += ` · 后台预生成中 ${result.prefetch.done}/${result.prefetch.total}`;
+      }
       codePreview.path = result.path || '';
       if (whole) previewFileTabs(result.task_files || [], result.path);
       if (result.missing && genBtn) genBtn.hidden = false;
@@ -1635,7 +1671,7 @@ async function openStepCode(taskId, stepIndex, whole, wantedFile, generate) {
     else previewFileTabs([], '');
     const notes = {
       workspace: '来自本次运行的工作区 · 只读',
-      cache: '本次查看生成的结果 · 已缓存，不再调模型',
+      cache: '已预生成并缓存 · 不再调模型',
       generated: '运行没有落盘，已按该子步骤生成一次并缓存 · 未执行、未参与测试'
     };
     const note = notes[result.source] || notes.workspace;
@@ -1652,6 +1688,9 @@ async function openStepCode(taskId, stepIndex, whole, wantedFile, generate) {
       status.textContent = note;
     }
     if (result.truncated) status.textContent += ' · 文件较大，已截断';
+    if (result.prefetch && result.prefetch.state === 'running') {
+      status.textContent += ` · 后台预生成中 ${result.prefetch.done}/${result.prefetch.total}`;
+    }
     previewRender();
   } catch (error) {
     status.textContent = '请求失败：' + (error && error.message ? error.message : '网络错误');
@@ -1680,11 +1719,43 @@ function appendEvents(events) {
     const div = document.createElement('div');
     div.className = 'ev';
     div.dataset.type = e.type;
+    const known = e.node_id && (app.nodeById[e.node_id]
+      || ((app.def && app.def.nodes) || []).some(n => n.id === e.node_id));
+    if (known) {
+      div.classList.add('ev-link');
+      div.tabIndex = 0;
+      div.title = `点击定位到节点 ${e.node_id}`;
+    } else {
+      div.classList.add('ev-run');
+      div.title = '运行级事件，不对应具体节点';
+    }
     div.innerHTML = `<div class="t">${fmtClock(e.ts)}</div><div class="d"></div>
-      <div class="m">${e.node_id ? `<b>${esc(e.node_id)}</b> ` : ''}${esc(e.message)}</div>`;
+      <div class="m">${e.node_id ? `<b>${esc(e.node_id)}</b> ` : ''}${esc(e.message)}${
+        known ? '<span class="ev-go">定位 →</span>' : ''}</div>`;
+    if (known) {
+      const goto = () => focusNodeById(e.node_id);
+      div.addEventListener('click', goto);
+      div.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); goto(); }
+      });
+    }
     tl.insertBefore(div, tl.firstChild);
   });
   while (tl.children.length > 260) tl.removeChild(tl.lastChild);
+}
+
+function focusNodeById(id) {
+  if (!app.nodeById[id] && !((app.def && app.def.nodes) || []).some(n => n.id === id)) {
+    toast('事件对应的节点不在当前画布：' + id, true);
+    return;
+  }
+  selectNode(id);
+  const pos = app.pos && app.pos[id];
+  if (pos) {
+    app.vb.x = pos.x + NW / 2 - app.vb.w / 2;
+    app.vb.y = pos.y + NH / 2 - app.vb.h / 2;
+    applyVB();
+  }
 }
 
 /* ----------------------------------------------------------------- state */
