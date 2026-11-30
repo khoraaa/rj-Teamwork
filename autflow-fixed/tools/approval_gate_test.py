@@ -129,6 +129,12 @@ def main():
             common = [n for n in approvals if n.get("name") in ("需求与任务确认", "交付审核")]
             check(all(n.get("return_to") for n in common),
                   "%s 的两个通用审核都配置了 return_to" % template)
+            check(all(n.get("review_items") for n in common),
+                  "%s 的通用审核节点带有明确审核事项" % template)
+            if template == "enterprise":
+                compliance = next(n for n in approvals if n.get("name") == "合规负责人审批")
+                check(bool(compliance.get("review_items")),
+                      "企业模板合规审批带有专属审核事项")
             code, valid = call("/api/validate", {"workflow": definition})
             check(code == 200 and valid.get("valid"),
                   "%s 模板审核链路通过 DAG 校验" % template)

@@ -795,7 +795,7 @@ function renderBanner() {
         ? ((app.nodeById[waiting.return_to] || {}).name || waiting.return_to)
         : '';
       $('#bannerTitle').textContent = `${waiting.name || '人工审核'} · 等待人工审核`;
-      $('#bannerDesc').textContent = `${waiting.id} ${waiting.name}｜审核通过后流程继续；` +
+      $('#bannerDesc').textContent = `${waiting.id} ${waiting.name}｜请先查看右侧「审核材料」；审核通过后流程继续；` +
         (target ? `退回修改后自动回到 ${waiting.return_to} ${target}。` : '未配置退回目标，退回后保持等待。');
       $('#bannerActions').innerHTML =
         `<button class="btn primary" onclick="doApprove('${waiting.id}','approve')">审核通过</button>
@@ -855,6 +855,7 @@ function focusTask(taskId) {
     applyVB();
   }
 }
+
 function selectEdge(key) {
   app.selEdge = key;
   app.selected = null;
@@ -866,13 +867,17 @@ function selectEdge(key) {
 }
 
 function gateChips(n) {
-  const names = { format: '格式门', compile: '编译门', review: '评审门', human: '人工门' };
+  const names = n.type === 'approval'
+    ? { human: '人工审核' }
+    : { format: '格式门', compile: '编译门', review: '评审门', human: '人工门' };
   const g = n.gate || {};
   const keys = Object.keys(names);
   return keys.map(k => {
-    const v = g[k] || 'skip';
+    const waiting = n.type === 'approval' && k === 'human' && n.status === 'WAITING_HUMAN';
+    const v = g[k] || (waiting ? 'pending' : 'skip');
     const cls = v === 'pass' ? 'pass' : v === 'fail' ? 'fail' : 'skip';
-    const txt = v === 'pass' ? '通过' : v === 'fail' ? '未通过' : '未启用';
+    const txt = v === 'pass' ? '通过' : v === 'fail' ? '未通过'
+      : v === 'pending' ? '待审核' : '未启用';
     return `<span class="chip ${cls}">${names[k]} · ${txt}</span>`;
   }).join('');
 }
@@ -1131,9 +1136,12 @@ function renderDetail(force) {
     ${n.expression ? `<div class="section-title">判定表达式</div>
       <div class="mono" style="background:#f8fafc;border:1px solid var(--line);border-radius:8px;padding:7px 10px">${esc(n.expression)}${
         n.branch_taken ? `　→ 命中 <b style="color:${n.branch_taken === 'true' ? '#16a34a' : '#b45309'}">${n.branch_taken.toUpperCase()}</b>` : ''}</div>` : ''}
-    <div class="section-title">产出内容</div>
-    ${outputVisual(n)}
-    ${n.output ? outputBlock(n.output) : pendingOutputBlock(n)}
+    ${n.type === 'approval' ? `<div class="section-title">审核材料</div>${approvalReviewHTML(n)}` : ''}
+    <div class="section-title">${n.type === 'approval' ? '审核结果' : '产出内容'}</div>
+    ${n.type !== 'approval' ? outputVisual(n) : ''}
+    ${n.output ? outputBlock(n.output) : (n.type === 'approval'
+      ? '<div class="pending-box">审批节点本身不自动生成产物；请根据上方审核材料作出决定，提交后这里会记录结果和意见。</div>'
+      : pendingOutputBlock(n))}
     ${attTable}
     <div class="section-title">执行日志</div>
     ${(n.logs || []).length
@@ -1296,6 +1304,187 @@ function pendingWhy(n, forLogs) {
   return forLogs
     ? '还没运行：点右上角「启动运行」，跑完这个节点就会写日志。'
     : '还没运行：点右上角「启动运行」，跑完这里会写它实际做了什么。';
+}
+
+function approvalChecklist(n) {
+  if (Array.isArray(n.review_items) && n.review_items.length) return n.review_items;
+  const name = String(n.name || '');
+  if (/需求|任务/.test(name)) {
+    return ['需求范围与目标是否完整、准确', '任务是否覆盖需求且拆分清晰',
+      '任务优先级与依赖关系是否合理', '验收标准是否明确、可验证'];
+  }
+  if (/合规/.test(name)) {
+    return ['安全与合规评审结论是否通过', '高危或严重问题是否已解决',
+      '隐私、权限和数据风险是否有控制措施', '是否存在未关闭的合规阻断项'];
+  }
+  if (/交付|上线/.test(name)) {
+    return ['整体验收与回归测试是否通过', '代码评审和安全评审的阻断问题是否解决',
+      '交付内容是否齐全并符合需求', '遗留问题与风险是否已说明'];
+  }
+  return ['前置工作结果是否完整且符合预期', '测试、评审和验收问题是否已处理',
+    '是否存在尚未说明的阻断项或风险'];
+}
+
+function approvalAncestors(n) {
+  const byId = app.nodeById || {};
+  const defs = {};
+  ((app.def && app.def.nodes) || []).forEach(x => { defs[x.id] = x; });
+  const found = new Set();
+  const queue = (n.deps || []).slice();
+  while (queue.length) {
+    const id = queue.shift();
+    if (found.has(id)) continue;
+    found.add(id);
+    const source = byId[id] || defs[id];
+    if (source) queue.push(...(source.deps || []));
+  }
+  const ordered = (app.nodes || []).filter(x => found.has(x.id));
+  return ordered.length ? ordered : Array.from(found).map(id => byId[id] || defs[id]).filter(Boolean);
+}
+
+function approvalReviewHTML(n) {
+  const items = approvalChecklist(n);
+  const checklist = `<ul class="approval-checklist">${items.map((x, i) => `
+    <li><span>${esc(x)}</span>
+      <button type="button" class="btn sm ghost approval-check-detail"
+        onclick="openApprovalChecklistDetail('${esc(n.id)}',${i})">查看细节</button></li>`).join('')}</ul>`;
+  const isRequirementReview = /需求|任务/.test(String(n.name || ''));
+  let taskList = '';
+  if (isRequirementReview) {
+    const tasks = taskRows();
+    taskList = tasks.length ? `
+      <details class="approval-task-list" open>
+        <summary>需求拆解任务（${tasks.length} 项）</summary>
+        <div class="approval-task-items">${tasks.map(t => `
+          <div class="approval-task-item">
+            <b>${esc(t.id)} · ${esc(t.title || '未命名任务')}</b>
+            <span>${esc(t.phase || '未分阶段')} · ${esc(t.priority || '未设优先级')} · ${esc(t.role || '未分配角色')}</span>
+            ${(t.acceptance || []).length
+              ? `<span>验收：${t.acceptance.map(esc).join('；')}</span>`
+              : '<span class="approval-missing">尚未填写验收标准</span>'}
+          </div>`).join('')}</div>
+      </details>` : '<div class="pending-box">当前工作流没有任务拆解清单可供核对。</div>';
+  }
+
+  const ancestors = approvalAncestors(n);
+  const direct = new Set(n.deps || []);
+  const evidence = ancestors.filter(x => x.output || direct.has(x.id));
+  const evidenceHTML = evidence.length ? evidence.map(x => {
+    const status = (STATUS[x.status] && STATUS[x.status].label) || x.status || '未知';
+    return `<details class="approval-evidence" ${direct.has(x.id) ? 'open' : ''}>
+      <summary><span>${esc(x.id)} · ${esc(x.name || '前置节点')}</span><span>${esc(status)}</span></summary>
+      ${x.output ? outputBlock(x.output)
+        : `<div class="pending-box">该前置节点尚无产出内容（${esc(status)}）。</div>`}
+    </details>`;
+  }).join('') : '<div class="pending-box">尚无前置节点结果；请先查看需求和任务清单。</div>';
+
+  return `<div class="approval-review">
+    <div class="approval-review-label">本次需要你核对</div>
+    ${checklist}
+    ${taskList}
+    <div class="approval-review-label">前置审核依据</div>
+    ${evidenceHTML}
+    <div class="approval-review-note">请结合以上检查项和前置结果决定通过或退回；退回时请填写具体修改意见。</div>
+  </div>`;
+}
+
+function openApprovalChecklistDetail(nodeId, itemIndex) {
+  const node = app.nodeById[nodeId]
+    || ((app.def && app.def.nodes) || []).find(x => x.id === nodeId);
+  const item = node && approvalChecklist(node)[itemIndex];
+  if (!item) {
+    toast('找不到对应的审核核对项', true);
+    return;
+  }
+  $('#approvalChecklistItem').textContent = item;
+  $('#approvalChecklistContent').innerHTML = approvalChecklistDetailHTML(node, item, itemIndex);
+  $('#approvalChecklistDialog').showModal();
+}
+
+function approvalChecklistDetailHTML(node, item, itemIndex) {
+  const kind = approvalChecklistDetailKind(item);
+  let title = '相关审核依据';
+  let detail = '';
+  if (kind === 'scope') {
+    title = '需求范围与目标证据';
+    const sources = approvalAncestors(node).filter(source => source.output);
+    detail = sources.length ? sources.map(source => `
+      <details class="approval-check-evidence" open>
+        <summary>${esc(source.id)} · ${esc(source.name || '前置节点')}</summary>
+        ${outputBlock(source.output)}
+      </details>`).join('')
+      : '<div class="pending-box">还没有需求分析产出可供核对。</div>';
+  } else if (kind === 'coverage') {
+    title = '任务覆盖与拆分';
+    detail = taskRows().length ? `<div class="approval-check-detail-list">${taskRows().map(task => `
+      <div class="approval-check-detail-card">
+        <b>${esc(task.id)} · ${esc(task.title || '未命名任务')}</b>
+        ${task.what ? `<span>任务内容：${esc(task.what)}</span>` : ''}
+        ${task.how ? `<span>实现方式：${esc(task.how)}</span>` : ''}
+        <span>${esc(task.phase || '未分阶段')} · ${esc(task.role || '未分配角色')}</span>
+      </div>`).join('')}</div>`
+      : '<div class="pending-box">当前没有任务拆解结果。</div>';
+  } else if (kind === 'planning') {
+    title = '优先级与依赖关系';
+    detail = taskRows().length ? `<div class="approval-check-detail-list">${taskRows().map(task => `
+      <div class="approval-check-detail-card">
+        <b>${esc(task.id)} · ${esc(task.title || '未命名任务')}</b>
+        <span>优先级：${esc(task.priority || '未设置')} · 阶段：${esc(task.phase || '未分阶段')}</span>
+        <span>前置任务：${esc((task.depends_on || []).join('、') || '无')}</span>
+      </div>`).join('')}</div>`
+      : '<div class="pending-box">当前没有任务优先级和依赖关系可供核对。</div>';
+  } else if (kind === 'acceptance') {
+    title = '验收标准与结果';
+    detail = taskRows().length ? `<div class="approval-check-detail-list">${taskRows().map(task => {
+      const taskNode = taskNodeFor(task.id);
+      const results = (taskNode && taskNode.output && taskNode.output.acceptance_results) || [];
+      const acceptance = (task.acceptance || []).map(criterion => {
+        const result = results.find(entry => entry && entry.criterion === criterion);
+        const state = result ? (result.status === 'pass' ? '✓ 已通过' : result.status === 'fail' ? '✗ 未通过' : '待核对') : '尚无执行结果';
+        return `<div class="approval-check-criterion"><span>${esc(criterion)}</span><b>${state}</b></div>`;
+      }).join('');
+      return `<div class="approval-check-detail-card">
+        <b>${esc(task.id)} · ${esc(task.title || '未命名任务')}</b>
+        ${acceptance || '<span class="approval-missing">尚未填写验收标准</span>'}
+      </div>`;
+    }).join('')}</div>`
+      : '<div class="pending-box">当前没有验收标准可供核对。</div>';
+  } else {
+    title = '上游执行结果';
+    const sources = approvalAncestors(node).filter(source => source.output
+      && approvalEvidenceMatches(source, kind));
+    detail = sources.length ? sources.map(source => `
+      <details class="approval-check-evidence" open>
+        <summary>${esc(source.id)} · ${esc(source.name || '前置节点')}</summary>
+        ${outputBlock(source.output)}
+      </details>`).join('')
+      : '<div class="pending-box">当前没有与此项直接相关的上游结果；请结合审核节点下方的完整前置依据核对。</div>';
+  }
+  const fallbackKind = ['scope', 'coverage', 'planning', 'acceptance'].indexOf(kind) < 0
+    ? `（第 ${itemIndex + 1} 项）` : '';
+  return `<div class="approval-check-detail-hint">${esc(item)}${fallbackKind}。请结合这些材料判断是否满足；不满足时可在退回意见中指出具体问题。</div>
+    <div class="approval-check-detail-section"><b>${title}</b>${detail}</div>`;
+}
+
+function approvalChecklistDetailKind(item) {
+  if (/需求范围|目标/.test(item)) return 'scope';
+  if (/覆盖|拆分|分解/.test(item)) return 'coverage';
+  if (/优先级|依赖/.test(item)) return 'planning';
+  if (/验收/.test(item)) return 'acceptance';
+  if (/测试|回归/.test(item)) return 'testing';
+  if (/代码评审|安全评审|评审结论/.test(item)) return 'review';
+  if (/交付内容/.test(item)) return 'delivery';
+  if (/遗留|风险|阻断/.test(item)) return 'risk';
+  return 'general';
+}
+
+function approvalEvidenceMatches(source, kind) {
+  const name = String(source.name || '');
+  if (kind === 'testing') return /测试|回归|验收|QA/i.test(name);
+  if (kind === 'review') return /评审|安全|合规/i.test(name);
+  if (kind === 'delivery') return /交付|合并|归档/i.test(name);
+  if (kind === 'risk') return /风险|安全|合规|评审/i.test(name);
+  return true;
 }
 
 /* 没产出时显示"预计产出"：协议、角色、落点文件、验收条款 —— 有事可看，不是空白 */

@@ -218,6 +218,10 @@ Run ID、版本、开始时间、用时、节点数、事件数、人工操作�
 
 审核节点通过可选 `return_to` 指定退回目标。审核通过后继续下游；退回时只重置目标节点及其下游，
 保留已成功上游和每次尝试记录。未配置 `return_to` 的旧工作流保持原行为：审核退回后继续等待人工处理。
+节点详情中的「审核材料」展示该关口的审核清单、前置节点结果；每条「本次需要你核对」都可打开对应的细节弹窗，
+分别查看需求依据、任务拆分、优先级与依赖、验收标准和执行结果。需求确认还会单独列出完整的任务拆解清单。
+审批节点本身不自动生成产物，因此待审批时会以这些上游材料作为审核依据，并明确提示尚未提交审核结果。
+模板可通过 `review_items` 为每个审批关口配置专属审核清单。
 运行记录中的 `approval_history` 保存每次通过/退回、意见、时间、退回目标和轮次，事件时间线包含
 `approval.requested`、`approval.resolved` 和 `approval.returned`。
 
@@ -626,7 +630,7 @@ python tools/demo_matrix.py
 | `python tools/acceptance_runner.py` | 隔离式全量验收编排、环境记录、日志与报告 | 24 套件 |
 | `python tools/spec_task_test.py` | 规格稳定 ID/版本、PM 任务契约、任务级 schema、清单与 DAG 一致性、测试到编码节点的回退映射、预览只读性、模板差异、编排 API | 34 |
 | `python tools/e2e_acceptance.py` | 需求生成、编辑、校验、发布、运行、SSE 续接、退回指定节点、双审核、历史 | 54 |
-| `python tools/approval_gate_test.py` | 三套模板双审核、审核期间下游不执行、退回指定节点、上游不重跑、审核历史 | 39 |
+| `python tools/approval_gate_test.py` | 三套模板审核清单、审核期间下游不执行、退回指定节点、上游不重跑、审核历史 | 43 |
 | `node tools/browser_e2e.js` | Chromium 真实点击、错误提示、画布编辑、双审核和历史截图 | 23 |
 | `node tools/spec_preview_e2e.js` | 真实浏览器：分解预览覆盖画布 / 换模板重画 / 取消还原 / 新建规格取消 | 30 |
 | `python tools/smoke_test.py` | 端到端主链路 | 全部通过 |
@@ -643,7 +647,7 @@ python tools/demo_matrix.py
 | `python tools/multi_agent_test.py` | 群体讨论：主持人按议题选人（非固定轮转）、人工插话被后续发言正面回应、五人表态与共识判定（block→加轮→达成）、没共识时 409 拦下、人工拍板后才生成、结束后插话续议、任务归一化（补字段/修依赖/断环/非法角色/越界路径）、乱答时明确失败、中止 | 78 |
 | `python tools/sdd_flow_test.py` | 真实 SDD 全流程：模块划分表（M1~M8 + 依赖列）、F 功能点挂验收、非功能表与「不做」进约束、文档里的接口/数据表变成独立任务（另一份极简需求则没有，证明不是固定模板）、分解字段齐全、实现类子步骤带 落点文件/产出符号/验收断言 且文件都在任务里、模块依赖变任务先后且无环、编排后每个节点带任务内容、跑完后每个节点都有说明/产出/日志 | 57 |
 | `python tools/multi_ai_test.py` | 多 AI 接入与彻底清除密钥：主密钥只回掩码、磁盘可删且重启不复活（含环境变量注入场景）、空/掩码 key 不覆盖真密钥、接入点增删改与单独探活、角色/分组指派合并、两个 AI 真实参与讨论并互相反驳、节点级 AI 优先于分组、模板节点也带分组、8 类 part 齐全、删除后映射回落 | 65 |
-| `node tools/node_edit_e2e.js` | 真实浏览器：全局约束输入框高度与自增高、点节点看内容与子步骤代码弹窗、视图态改单个节点并保存、跑完一轮后产出内容可读、原始 JSON 折叠 | 34 |
+| `node tools/node_edit_e2e.js` | 真实浏览器：全局约束输入框高度与自增高、点节点看内容与子步骤代码弹窗、审批核对项细节弹窗、视图态改单个节点并保存、运行产出可读、原始 JSON 折叠 | 42 |
 | `node tools/llm_ui_e2e.js` | 真实浏览器：单入口模型配置与连通探测、多个 AI 接入面板（新增/掩码/角色分工）、画布分组同色底框与节点色条、规格文档粘贴导入、分层任务清单、运行产物页签、群体讨论（主持人理由可见、插话引导后后续发言回应、共识面板与 5 个表态 → 生成工作流）、零控制台错误 | 44 |
 | `node tools/fe_test.js` | 前端交互逻辑（编辑、连线、选中删除、需求生成、历史回看、分解预览与撤销、新建规格取消、断线提示、SSE 补丁） | 97 |
 | `python tools/check_ui.py` | DOM 引用一致性与画布布局比例 | 检查项 |
@@ -702,7 +706,7 @@ python tools/demo_matrix.py
 }
 ```
 
-节点类型为 `start`、`agent`、`condition`、`approval`、`end`；按需可带 `expression`、`branch`、`join`、`timeout`、`pos` 等字段。测试节点还可带 `rollback_to` 和 `max_rollbacks`，前者必须指向该节点上游的对应编码节点，后者限制自动回退轮数。两者不生成反向边，也不改变拓扑依赖。每条边用 `source`、`target` 表示，条件分支边可用 `label: "true"` / `"false"`；`condition` 判定为 FALSE 时现在直接终止运行（硬门），false 边只作为图结构与说明保留，不会被执行。`deps` 必须与入边一致；服务端在保存、生成和启动前校验引用、重复边、分支、回退目标和环依赖。
+节点类型为 `start`、`agent`、`condition`、`approval`、`end`；按需可带 `expression`、`branch`、`join`、`timeout`、`pos` 等字段。审批节点可用 `review_items` 指定人工审核清单。测试节点还可带 `rollback_to` 和 `max_rollbacks`，前者必须指向该节点上游的对应编码节点，后者限制自动回退轮数。两者不生成反向边，也不改变拓扑依赖。每条边用 `source`、`target` 表示，条件分支边可用 `label: "true"` / `"false"`；`condition` 判定为 FALSE 时现在直接终止运行（硬门），false 边只作为图结构与说明保留，不会被执行。`deps` 必须与入边一致；服务端在保存、生成和启动前校验引用、重复边、分支、回退目标和环依赖。
 
 节点状态统一使用 `PENDING`、`READY`、`RUNNING`、`SUCCESS`、`FAILED`、`BLOCKED`、`WAITING_HUMAN`、`SKIPPED`、`CANCELLED`、`UNCERTAIN`；运行状态使用 `IDLE`、`RUNNING`、`PAUSED`、`WAITING_HUMAN`、`SUCCESS`、`FAILED`、`CANCELLED`、`RECONCILING`。前端文案可以本地化，但不能改变状态含义。每次运行绑定启动时的工作流定义快照，之后编辑草稿不得改写该次运行。
 

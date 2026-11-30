@@ -333,6 +333,7 @@ async function main() {
     // 审批节点必须人工批准，测试里自动批准，直到运行结束
     const deadline = Date.now() + 150000;
     let status = '';
+    let checkedApprovalMaterials = false;
     while (Date.now() < deadline) {
       status = await evaluate("app.run.status");
       if (status === 'SUCCESS' || status === 'FAILED' || status === 'CANCELLED') break;
@@ -340,6 +341,44 @@ async function main() {
         const waiting = await evaluate(`(app.nodes || [])
           .filter(n => n.status === 'WAITING_HUMAN' && n.type === 'approval')
           .map(n => n.id)`);
+        if (!checkedApprovalMaterials && waiting.length) {
+          const approvalId = waiting[0];
+          await evaluate(`selectNode(${JSON.stringify(approvalId)}); true`);
+          await waitFor("document.querySelector('#paneDetail .approval-review') !== null",
+            10000, '审批材料显示');
+          const reviewText = await text('#paneDetail .approval-review');
+          check(reviewText.indexOf('需求范围与目标是否完整') >= 0
+            && reviewText.indexOf('验收标准是否明确') >= 0,
+          '需求审批展示明确的审核清单');
+          check(await evaluate("document.querySelectorAll('#paneDetail .approval-task-item').length > 0"),
+            '需求审批展示拆解出的任务、阶段和验收标准');
+          check(reviewText.indexOf('N2') >= 0
+            && reviewText.indexOf('需求分析与拆分') >= 0,
+          '审批材料引用已完成的上游需求拆解结果');
+          check((await text('#paneDetail')).indexOf('审批节点本身不自动生成产物') >= 0,
+            '明确说明审批节点不产生产出，审核材料来自上游');
+          check(await evaluate("document.querySelectorAll('#paneDetail .approval-check-detail').length"
+            + " === document.querySelectorAll('#paneDetail .approval-checklist li').length"),
+          '每条「本次需要你核对」均提供细节入口');
+          await evaluate("document.querySelector('#paneDetail .approval-check-detail').click()");
+          await waitFor("document.querySelector('#approvalChecklistDialog').open",
+            10000, '打开当前核对项细节弹窗');
+          check((await text('#approvalChecklistItem')).indexOf('需求范围与目标是否完整') >= 0
+            && (await text('#approvalChecklistContent')).indexOf('需求范围与目标证据') >= 0,
+          '弹窗显示当前核对项对应的需求分析证据');
+          const checklistDetails = [(await text('#approvalChecklistContent')).trim()];
+          await evaluate("document.querySelector('#approvalChecklistDialog').close()");
+          for (let i = 1; i < 4; i++) {
+            await evaluate(`document.querySelectorAll('#paneDetail .approval-check-detail')[${i}].click()`);
+            await waitFor("document.querySelector('#approvalChecklistDialog').open",
+              10000, '打开第 ' + (i + 1) + ' 条核对项细节');
+            checklistDetails.push((await text('#approvalChecklistContent')).trim());
+            await evaluate("document.querySelector('#approvalChecklistDialog').close()");
+          }
+          check(new Set(checklistDetails).size === 4,
+            '四条核对项分别展示需求证据、任务拆分、优先级依赖和验收结果');
+          checkedApprovalMaterials = true;
+        }
         for (const nid of waiting) {
           await evaluate(`fetch('/api/nodes/${nid}/approval', {method:'POST',
             headers:{'Content-Type':'application/json'},
@@ -349,6 +388,7 @@ async function main() {
       await sleep(500);
     }
     check(status === 'SUCCESS', '运行以 SUCCESS 结束（实际 ' + status + '）');
+    check(checkedApprovalMaterials, '等待人工审批时成功显示审核材料');
     const done = await evaluate(`(() => {
       const n = (app.nodes || []).find(x => x.output && (x.output.files || x.output.summary));
       return n ? { id: n.id, name: n.name } : null;

@@ -584,6 +584,62 @@ table.att td{padding:3px 5px; color:#475569; border-bottom:1px solid #f1f5f9}
 .file-row .fr-path{flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
 .file-row .fr-size{color:#94a3b8; font-size:11px}
 .file-row .fr-badge{font-size:10px; padding:0 5px; border-radius:4px; background:#eef2ff; color:#4338ca}
+.approval-review{display:flex; flex-direction:column; gap:8px; margin:4px 0 10px}
+.approval-review-label{font-size:11px; font-weight:700; color:#334155}
+.approval-checklist{margin:0; padding:7px 9px; border:1px solid #bfdbfe;
+  border-radius:8px; background:#eff6ff; color:#1e3a8a; font-size:12px; line-height:1.6;
+  list-style:none}
+.approval-checklist li{display:flex; align-items:flex-start; justify-content:space-between; gap:8px;
+  padding:3px 0; border-bottom:1px solid #dbeafe}
+.approval-checklist li:last-child{border-bottom:0}
+.approval-checklist li span{flex:1; min-width:0}
+.approval-check-detail{flex:none; padding:2px 7px; color:#1d4ed8}
+.approval-task-list,.approval-evidence{border:1px solid var(--line); border-radius:8px; background:#fff}
+.approval-task-list summary,.approval-evidence summary{cursor:pointer; padding:8px 10px; color:#334155;
+  font-size:11.5px; font-weight:600}
+.approval-task-items{max-height:300px; overflow:auto; padding:0 9px 8px}
+.approval-task-item{display:flex; flex-direction:column; gap:2px; padding:7px 2px;
+  border-top:1px solid #eef2f7; font-size:11px; line-height:1.5}
+.approval-task-item b{color:#1e293b}
+.approval-task-item span{color:#64748b}
+.approval-task-item .approval-missing{color:#b45309}
+.approval-evidence summary{display:flex; justify-content:space-between; gap:8px}
+.approval-evidence summary span:last-child{color:#64748b; font-weight:400}
+.approval-evidence[open]{padding-bottom:8px}
+.approval-evidence > .kv,.approval-evidence > .empty,.approval-evidence > .section-title,
+.approval-evidence > .raw-json,.approval-evidence > .oviz{margin-left:8px; margin-right:8px}
+.approval-review-note{padding:8px 10px; border-radius:7px; background:#fffbeb;
+  color:#92400e; font-size:11px; line-height:1.5}
+.approval-check-dialog {
+  display: none; flex-direction: column; width: min(680px, calc(100vw - 32px)); max-width: none;
+  max-height: 84vh; padding: 0; border: 1px solid var(--line); border-radius: 12px; color: var(--ink);
+  box-shadow: 0 24px 70px rgba(15, 23, 42, .24);
+}
+.approval-check-dialog[open] { display: flex; }
+.approval-check-dialog::backdrop { background: rgba(15, 23, 42, .48); }
+.approval-check-head {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+  padding: 13px 16px; border-bottom: 1px solid var(--line); background: #f8fafc;
+}
+.approval-check-head b { font-size: 14px; }
+.approval-check-item { margin-top: 5px; color: #334155; font-size: 12px; line-height: 1.5; }
+.approval-check-content { overflow: auto; padding: 12px 16px; }
+.approval-check-detail-hint { margin-bottom: 12px; color: #475569; font-size: 12px; line-height: 1.6; }
+.approval-check-detail-section { display: flex; flex-direction: column; gap: 7px; margin: 10px 0; }
+.approval-check-detail-section > b { color: #334155; font-size: 12px; }
+.approval-check-detail-list { display: flex; flex-direction: column; gap: 6px; }
+.approval-check-detail-card { display: flex; flex-direction: column; gap: 3px; padding: 8px 10px;
+  border: 1px solid var(--line); border-radius: 8px; background: #f8fafc; font-size: 11px; line-height: 1.5; }
+.approval-check-detail-card > b { color: #1e293b; }
+.approval-check-detail-card > span { color: #64748b; }
+.approval-check-criterion { display: flex; justify-content: space-between; gap: 8px; padding: 3px 0;
+  border-top: 1px solid #e2e8f0; color: #475569; }
+.approval-check-criterion b { flex: none; color: #64748b; font-size: 10px; }
+.approval-check-evidence { border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+.approval-check-evidence summary { cursor: pointer; padding: 8px 10px; color: #334155; font-size: 11.5px; font-weight: 600; }
+.approval-check-evidence[open] { padding-bottom: 8px; }
+.approval-check-evidence > .kv,.approval-check-evidence > .empty,.approval-check-evidence > .section-title,
+.approval-check-evidence > .raw-json,.approval-check-evidence > .oviz { margin-left: 8px; margin-right: 8px; }
 .file-view{border-top:1px solid var(--line); max-height:46%; display:flex; flex-direction:column}
 .file-view-head{display:flex; align-items:center; justify-content:space-between; gap:8px;
   padding:6px 10px; background:#f8fafc; border-bottom:1px solid var(--line)}

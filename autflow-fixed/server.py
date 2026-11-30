@@ -122,7 +122,7 @@ BLOCKING = {"FAILED", "WAITING_HUMAN", "CANCELLED", "UNCERTAIN"}
 NODE_FIELDS = ("id", "type", "name", "role", "deps", "status", "retry_count", "attempts",
                "gate", "output", "logs", "duration", "message", "expression", "branch",
                "join", "max_retries", "out_schema", "started_at", "finished_at", "branch_taken",
-               "return_to", "return_count", "approval_history", "rework",
+               "return_to", "return_count", "approval_history", "review_items", "rework",
                # 测试失败受控回退：只保存目标与运行轮次，不在 DAG 中增加反向边
                "rollback_to", "max_rollbacks", "rollback_count", "rollback_history",
                # 任务清单字段（由规格分解而来）：进快照后前端右栏才能显示验收条款与规格出处
@@ -424,7 +424,7 @@ _KIND_TYPES = {"start": "start", "agent": "agent", "fanout": "agent",
                "risk_agent": "agent", "branch": "agent", "join": "agent",
                "condition": "condition", "approval": "approval", "end": "end"}
 # 允许从模板阶段声明直接透传到节点的字段
-_NODE_PASSTHROUGH = ("out_schema", "expression", "join", "timeout",
+_NODE_PASSTHROUGH = ("out_schema", "expression", "join", "timeout", "review_items",
                      "rollback_to", "max_rollbacks")
 
 

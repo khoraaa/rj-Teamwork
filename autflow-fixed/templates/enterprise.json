@@ -20,7 +20,9 @@
     {"kind": "start", "name": "需求受理", "role": "system", "max_retries": 0},
     {"kind": "agent", "name": "需求拆解与责任分工", "role": "pm", "out_schema": "prd-v1"},
     {"kind": "approval", "name": "需求与任务确认", "role": "human", "max_retries": 0,
-     "return_to": "@previous"},
+     "return_to": "@previous",
+     "review_items": ["需求范围、责任分工和优先级是否明确", "任务及依赖是否覆盖需求",
+                      "验收标准是否可验证", "高风险需求是否已识别"]},
     {"kind": "agent", "name": "概要设计与接口契约", "role": "architect", "out_schema": "design-v1"},
     {"kind": "agent", "name": "测试计划与用例设计", "role": "qa", "out_schema": "test-v1"},
     {"kind": "fanout", "source": "domains", "max": 4, "suffix": "交付",
@@ -34,9 +36,13 @@
      "out_schema": "code-result-v1"},
     {"kind": "join", "name": "评审结论汇总", "role": "qa", "join": "any", "out_schema": "verify-v1"},
     {"kind": "risk_agent", "name": "安全与合规评审", "role": "qa", "out_schema": "scan-v1"},
-    {"kind": "approval", "name": "合规负责人审批", "role": "human", "max_retries": 0},
+    {"kind": "approval", "name": "合规负责人审批", "role": "human", "max_retries": 0,
+     "review_items": ["安全与合规评审结论是否通过", "高危/严重问题是否全部解决",
+                      "隐私、权限、数据保留等风险是否有控制措施", "是否存在未关闭的合规阻断项"]},
     {"kind": "approval", "name": "交付审核", "role": "human", "max_retries": 0,
-     "return_to": "@previous"},
+     "return_to": "@previous",
+     "review_items": ["整体验收与回归测试是否通过", "代码评审和安全评审的阻断问题是否解决",
+                      "交付内容是否齐全并符合需求", "遗留问题与风险是否已说明"]},
     {"kind": "end", "name": "归档交付", "role": "system", "max_retries": 0}
   ]
 }
