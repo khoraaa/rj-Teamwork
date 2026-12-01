@@ -668,6 +668,14 @@ def plan_from_tasks(spec, tasks, template="default"):
     模块、模块之间怎么依赖，画出来就是什么样——同一模板下不同规格得到不同结构。
     """
     tpl = load_template(template)
+    review_step = next((step for step in tpl["pipeline"]
+                        if step.get("placement") == "after_design_tasks"), None)
+    test_review_step = next((step for step in tpl["pipeline"]
+                             if step.get("placement") == "after_verification_tasks"), None)
+    walk_template = dict(tpl)
+    if review_step or test_review_step:
+        walk_template["pipeline"] = [step for step in tpl["pipeline"]
+                                     if step is not review_step and step is not test_review_step]
     text = (spec.get("summary") or spec.get("body") or spec.get("name") or "").strip()
     haystack = " ".join([text, spec.get("body") or ""])
     risk = [w for w in tpl["risk_words"] if w and w in haystack]
@@ -677,6 +685,8 @@ def plan_from_tasks(spec, tasks, template="default"):
                 len(spec.get("constraints") or []), len(tasks))]
 
     node_of = {}
+    reviewed_design_tasks = set()
+    reviewed_verification_tasks = set()
 
     def segment(step, heads, add, link, index):
         for t in tasks:
@@ -698,11 +708,50 @@ def plan_from_tasks(spec, tasks, template="default"):
             node["spec_hash"] = t.get("spec_hash")
             node["out_schema"] = t.get("out_schema") or step.get("out_schema")
             node_of[t["id"]] = nid
-        for t in tasks:
+
+        design_tasks = [t for t in tasks if t.get("phase") == "设计"]
+        other_tasks = [t for t in tasks if t.get("phase") != "设计"]
+        for t in design_tasks:
             deps = [node_of[d] for d in (t.get("depends_on") or []) if d in node_of]
             for src in (deps or heads):
                 link(src, node_of[t["id"]])
+
+        review_id = None
+        if review_step:
+            design_deps = [node_of[t["id"]] for t in design_tasks] or list(heads)
+            design_node = next((node_id for node_id in heads
+                                if index[node_id].get("role") == "architect"), "")
+            gate_step = dict(review_step)
+            if design_node:
+                gate_step["return_to"] = design_node
+            review_id = add(gate_step, gate_step["name"], "human", design_deps)
+            reviewed_design_tasks.update(t["id"] for t in design_tasks)
+            index[review_id]["part"] = "review"
+            index[review_id]["part_label"] = part_label("review")
+
+        for t in other_tasks:
+            deps = [node_of[d] for d in (t.get("depends_on") or []) if d in node_of]
+            for src in (deps or heads):
+                link(src, node_of[t["id"]])
+            if review_id:
+                link(review_id, node_of[t["id"]])
+
         task_by_id = {t["id"]: t for t in tasks}
+        verification_tasks = [t for t in tasks if t.get("kind") == "verification"]
+        review_tasks = [t for t in tasks if t.get("kind") == "review"]
+        test_review_id = None
+        if test_review_step:
+            verification_deps = [node_of[t["id"]] for t in verification_tasks] or list(heads)
+            gate_step = dict(test_review_step)
+            if verification_tasks:
+                gate_step["return_to"] = node_of[verification_tasks[0]["id"]]
+            test_review_id = add(gate_step, gate_step["name"], "human", verification_deps)
+            index[test_review_id]["part"] = "review"
+            index[test_review_id]["part_label"] = part_label("review")
+            for t in review_tasks:
+                link(test_review_id, node_of[t["id"]])
+            reviewed_verification_tasks.update(t["id"] for t in verification_tasks)
+
         for t in tasks:
             if t.get("kind") != "verification":
                 continue
@@ -720,6 +769,8 @@ def plan_from_tasks(spec, tasks, template="default"):
         depended = set()
         for t in tasks:
             depended.update(t.get("depends_on") or [])
+        depended.update(reviewed_design_tasks)
+        depended.update(reviewed_verification_tasks)
         sinks = [node_of[t["id"]] for t in tasks if t["id"] not in depended]
         trace.append("依赖连边：%d 条任务、%d 条依赖关系，%d 条任务汇入下游流程"
                      % (len(tasks),
@@ -728,7 +779,8 @@ def plan_from_tasks(spec, tasks, template="default"):
                        % (len(tasks),
                           len([t for t in tasks if not t.get("depends_on")])))
 
-    nodes, edges, index, info = _walk_pipeline(tpl, text, trace, segment, risk=bool(risk))
+    nodes, edges, index, info = _walk_pipeline(
+        walk_template, text, trace, segment, risk=bool(risk))
     annotate_parts(nodes)
     if info["fanout_line"]:
         trace.append(info["fanout_line"])

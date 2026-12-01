@@ -337,11 +337,54 @@ async function main() {
       "app.run.status === 'WAITING_HUMAN' ? " +
       "app.nodes.find(n => n.type === 'approval' && n.status === 'WAITING_HUMAN' && " +
       `n.id !== ${JSON.stringify(approvalId)}).id : null`);
-    const deliveryComment = '浏览器验收：测试结果与交付内容确认';
+    check(secondApprovalId && await evaluate(
+      `app.nodeById[${JSON.stringify(secondApprovalId)}].name === '技术方案评审'`),
+      '第二个审核节点是技术方案评审');
+    const technicalComment = '浏览器验收：架构与接口设计确认';
     if (secondApprovalId) {
-      check(await evaluate(`app.nodeById[${JSON.stringify(secondApprovalId)}].name === '交付审核'`),
-            '第二个审核节点是交付审核');
       await evaluate(`selectNode(${JSON.stringify(secondApprovalId)}); true`);
+      await waitFor("document.querySelector('#apComment') !== null", 5000, '技术方案评审意见输入框');
+      await setValue('#apComment', technicalComment);
+      await evaluate("document.querySelector('#paneDetail .actions .btn.primary').click(); true");
+    }
+    await waitFor(
+      "app.run.status === 'SUCCESS' || (app.run.status === 'WAITING_HUMAN' && " +
+      "app.nodes.some(n => n.type === 'approval' && n.status === 'WAITING_HUMAN' && " +
+      `n.id !== ${JSON.stringify(approvalId)} && n.id !== ${JSON.stringify(secondApprovalId)}))`,
+      60000, '进入测试结果审核或运行完成');
+    const testApprovalId = await evaluate(
+      "app.run.status === 'WAITING_HUMAN' ? " +
+      "app.nodes.find(n => n.type === 'approval' && n.status === 'WAITING_HUMAN' && " +
+      `n.id !== ${JSON.stringify(approvalId)} && n.id !== ${JSON.stringify(secondApprovalId)}).id : null`);
+    const testComment = '浏览器验收：通过数、验收映射和模拟来源已核对';
+    if (testApprovalId) {
+      check(await evaluate(`app.nodeById[${JSON.stringify(testApprovalId)}].name === '测试结果审核'`),
+            '第三个审核节点是测试结果审核');
+      await evaluate(`selectNode(${JSON.stringify(testApprovalId)}); true`);
+      await waitFor("document.querySelector('#paneDetail').textContent.indexOf('测试执行器') >= 0",
+                    5000, '测试执行器标识');
+      await waitFor("document.querySelector('#paneDetail').textContent.indexOf('测试结果审核') >= 0",
+                    5000, '测试结果审核材料');
+      await waitFor("document.querySelector('#apComment') !== null", 5000, '测试审核意见输入框');
+      await setValue('#apComment', testComment);
+      await evaluate("document.querySelector('#paneDetail .actions .btn.primary').click(); true");
+    }
+    await waitFor(
+      "app.run.status === 'SUCCESS' || (app.run.status === 'WAITING_HUMAN' && " +
+      "app.nodes.some(n => n.type === 'approval' && n.status === 'WAITING_HUMAN' && " +
+      `n.id !== ${JSON.stringify(approvalId)} && n.id !== ${JSON.stringify(secondApprovalId)} && ` +
+      `n.id !== ${JSON.stringify(testApprovalId)}))`,
+      60000, '进入交付审核或运行完成');
+    const deliveryApprovalId = await evaluate(
+      "app.run.status === 'WAITING_HUMAN' ? " +
+      "app.nodes.find(n => n.type === 'approval' && n.status === 'WAITING_HUMAN' && " +
+      `n.id !== ${JSON.stringify(approvalId)} && n.id !== ${JSON.stringify(secondApprovalId)} && ` +
+      `n.id !== ${JSON.stringify(testApprovalId)}).id : null`);
+    const deliveryComment = '浏览器验收：测试结果与交付内容确认';
+    if (deliveryApprovalId) {
+      check(await evaluate(`app.nodeById[${JSON.stringify(deliveryApprovalId)}].name === '交付审核'`),
+            '第四个审核节点是交付审核');
+      await evaluate(`selectNode(${JSON.stringify(deliveryApprovalId)}); true`);
       await waitFor("document.querySelector('#apComment') !== null", 5000, '交付审核意见输入框');
       await setValue('#apComment', deliveryComment);
       await evaluate("document.querySelector('#paneDetail .actions .btn.primary').click(); true");
@@ -350,7 +393,13 @@ async function main() {
     check(await evaluate(`app.nodeById[${JSON.stringify(approvalId)}].output.comment === ${JSON.stringify(approvalComment)}`),
           '审批意见写入节点产物');
     check(secondApprovalId && await evaluate(
-      `app.nodeById[${JSON.stringify(secondApprovalId)}].output.comment === ${JSON.stringify(deliveryComment)}`),
+      `app.nodeById[${JSON.stringify(secondApprovalId)}].output.comment === ${JSON.stringify(technicalComment)}`),
+      '技术方案评审意见写入节点产物');
+    check(testApprovalId && await evaluate(
+      `app.nodeById[${JSON.stringify(testApprovalId)}].output.comment === ${JSON.stringify(testComment)}`),
+      '测试结果审核意见写入节点产物');
+    check(deliveryApprovalId && await evaluate(
+      `app.nodeById[${JSON.stringify(deliveryApprovalId)}].output.comment === ${JSON.stringify(deliveryComment)}`),
       '交付审核意见写入节点产物');
     check(await evaluate("document.querySelector('#wfState').textContent.indexOf('已完成') === 0"),
           '终态工作流标签显示已完成');

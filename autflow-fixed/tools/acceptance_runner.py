@@ -146,7 +146,7 @@ def suite_definitions():
         },
         {
             "name": "approval_gate_test",
-            "title": "A · 两个关键审核关口与 return_to 受控重跑",
+            "title": "A · 三个关键审核关口与 return_to 受控重跑",
             "command": [py, "tools/approval_gate_test.py"],
             "server": False,
         },
@@ -176,7 +176,7 @@ def suite_definitions():
         },
         {
             "name": "generate_test",
-            "title": "需求生成、双审核与历史归档",
+            "title": "需求生成、四次审核与历史归档",
             "command": [py, "tools/generate_test.py"],
             "server": True,
         },

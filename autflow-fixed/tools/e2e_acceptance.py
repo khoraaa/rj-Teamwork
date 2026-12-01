@@ -249,18 +249,69 @@ def main():
         "/api/nodes/%s/approval" % approval_id,
         {"decision": "approve", "comment": approval_comment})
     check(code == 200 and approved.get("ok"), "任务确认审核通过")
-    delivery_wait = wait_state(
+    technical_wait = wait_state(
         lambda state: any(node["type"] == "approval"
                           and node["id"] != approval_id
                           and node["status"] == "WAITING_HUMAN"
                           for node in state.get("nodes", [])),
         timeout=90)
-    delivery = next((node for node in (delivery_wait or {}).get("nodes", [])
+    technical = next((node for node in (technical_wait or {}).get("nodes", [])
                      if node["type"] == "approval"
                      and node["id"] != approval_id
                      and node["status"] == "WAITING_HUMAN"), None)
+    check(technical is not None and technical.get("name") == "技术方案评审",
+          "需求确认后先进入技术方案评审")
+    technical_map = by_id(technical_wait or {})
+    design_id = (technical or {}).get("return_to")
+    check(design_id in technical_map
+          and technical_map[design_id].get("role") == "architect",
+          "技术方案评审退回架构设计节点")
+    coding_active = [node["id"] for node in (technical_wait or {}).get("nodes", [])
+                     if node.get("role") == "coder"
+                     and node.get("status") in ("READY", "RUNNING", "SUCCESS")]
+    check(not coding_active,
+          "技术方案评审期间编码未启动（异常活动：%s）" % (coding_active[:4] or "无"))
+    code, approved_technical = call(
+        "/api/nodes/%s/approval" % technical["id"],
+        {"decision": "approve", "comment": "C 验收：技术方案与接口确认"})
+    check(code == 200 and approved_technical.get("ok"), "技术方案评审通过")
+    test_wait = wait_state(
+        lambda state: any(node["type"] == "approval"
+                          and node["id"] not in (approval_id, technical["id"])
+                          and node["status"] == "WAITING_HUMAN"
+                          for node in state.get("nodes", [])),
+        timeout=90)
+    test_review = next((node for node in (test_wait or {}).get("nodes", [])
+                     if node["type"] == "approval"
+                     and node["id"] not in (approval_id, technical["id"])
+                     and node["status"] == "WAITING_HUMAN"), None)
+    check(test_review is not None and test_review.get("name") == "测试结果审核",
+          "测试执行后进入测试结果审核")
+    test_map = by_id(test_wait or {})
+    test_evidence = [test_map[d] for d in test_review.get("deps") or []
+                     if d in test_map]
+    check(bool(test_evidence and any(
+        (node.get("output") or {}).get("artifact") == "test-v1"
+        for node in test_map.values())),
+          "测试结果审核时可查看 test-v1 输出")
+    code, approved_test = call(
+        "/api/nodes/%s/approval" % test_review["id"],
+        {"decision": "approve", "comment": "测试结果与验收映射已核对"})
+    check(code == 200 and approved_test.get("ok"), "测试结果审核通过")
+    delivery_wait = wait_state(
+        lambda state: any(node["type"] == "approval"
+                          and node["id"] not in (approval_id, technical["id"],
+                                                test_review["id"])
+                          and node["status"] == "WAITING_HUMAN"
+                          for node in state.get("nodes", [])),
+        timeout=90)
+    delivery = next((node for node in (delivery_wait or {}).get("nodes", [])
+                     if node["type"] == "approval"
+                     and node["id"] not in (approval_id, technical["id"],
+                                           test_review["id"])
+                     and node["status"] == "WAITING_HUMAN"), None)
     check(delivery is not None and delivery.get("name") == "交付审核",
-          "测试与评审后进入交付审核")
+          "测试结果审核后进入交付审核")
     delivery_comment = "C 验收：测试结果与交付内容确认"
     code, approved_delivery = call(
         "/api/nodes/%s/approval" % delivery["id"],
@@ -269,7 +320,7 @@ def main():
     final = wait_state(
         lambda state: state["run"]["status"] in ("SUCCESS", "FAILED", "CANCELLED"))
     check(final and final["run"]["status"] == "SUCCESS",
-          "两次审核后运行成功结束（实际 %s）" % (
+          "四次审核后运行成功结束（实际 %s）" % (
               final and final["run"]["status"]))
     final_map = by_id(final or {})
     check(final_map.get(inserted_id, {}).get("status") == "SUCCESS",
@@ -278,8 +329,8 @@ def main():
           == approval_comment, "审批意见写入节点产物")
     check(final_map.get(delivery["id"], {}).get("output", {}).get("comment")
           == delivery_comment, "交付审核意见写入节点产物")
-    check(len((final or {}).get("run", {}).get("approval_history") or []) == 3,
-          "运行记录保留三次审核操作")
+    check(len((final or {}).get("run", {}).get("approval_history") or []) == 5,
+          "运行记录保留五次审核操作")
     check(final and final["run"].get("recovered") is False,
           "正常运行未误标为崩溃恢复")
     EVIDENCE["run_id"] = run_id

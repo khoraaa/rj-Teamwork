@@ -4193,20 +4193,660 @@
             }
           ]
         }
+      },
+      {
+        "version": "v4",
+        "created_at": "2026-12-01T09:11:10",
+        "note": "C 验收发布",
+        "definition": {
+          "workflow_id": "wf_login_001",
+          "name": "验收：做一个内部管理后台，支持用… · 工作流",
+          "version": "v4",
+          "description": "验收：做一个内部管理后台，支持用户名密码登录、订单支付结算、报表统计导出，并要求权限审计",
+          "requirement": "验收：做一个内部管理后台，支持用户名密码登录、订单支付结算、报表统计导出，并要求权限审计",
+          "concurrency_limit": 3,
+          "template": "default",
+          "nodes": [
+            {
+              "id": "N1",
+              "type": "start",
+              "role": "system",
+              "name": "需求输入",
+              "deps": [],
+              "max_retries": 0,
+              "description": "验收：做一个内部管理后台，支持用户名密码登录、订单支付结算、报表统计导出，并要求权限审计",
+              "part": "skeleton",
+              "part_label": "工程骨架"
+            },
+            {
+              "id": "N2",
+              "type": "agent",
+              "role": "pm",
+              "name": "需求分析与拆分",
+              "deps": [
+                "N1"
+              ],
+              "max_retries": 2,
+              "out_schema": "prd-v1",
+              "part": "skeleton",
+              "part_label": "工程骨架"
+            },
+            {
+              "id": "N3",
+              "type": "approval",
+              "role": "human",
+              "name": "需求与任务确认",
+              "deps": [
+                "N90"
+              ],
+              "max_retries": 0,
+              "review_items": [
+                "需求范围与目标是否完整、准确",
+                "任务是否覆盖需求且拆分清晰",
+                "任务优先级与依赖关系是否合理",
+                "验收标准是否明确、可验证"
+              ],
+              "return_to": "N2",
+              "part": "skeleton",
+              "part_label": "工程骨架"
+            },
+            {
+              "id": "N4",
+              "type": "agent",
+              "role": "architect",
+              "name": "架构与接口设计",
+              "deps": [
+                "N3"
+              ],
+              "max_retries": 2,
+              "out_schema": "design-v1",
+              "part": "skeleton",
+              "part_label": "工程骨架"
+            },
+            {
+              "id": "N5",
+              "type": "approval",
+              "role": "human",
+              "name": "技术方案评审",
+              "deps": [
+                "N4"
+              ],
+              "max_retries": 0,
+              "review_items": [
+                "模块划分与职责边界是否清晰",
+                "接口、数据结构与错误处理约定是否完整",
+                "技术路线与依赖选择是否可行",
+                "设计是否覆盖需求及验收标准",
+                "关键技术风险与测试要点是否已识别"
+              ],
+              "return_to": "N4",
+              "part": "delivery",
+              "part_label": "交付"
+            },
+            {
+              "id": "N6",
+              "type": "agent",
+              "role": "coder",
+              "name": "认证与账号实现",
+              "deps": [
+                "N5"
+              ],
+              "max_retries": 3,
+              "out_schema": "code-result-v1",
+              "part": "feature",
+              "part_label": "功能实现"
+            },
+            {
+              "id": "N7",
+              "type": "agent",
+              "role": "coder",
+              "name": "交易与支付实现",
+              "deps": [
+                "N5"
+              ],
+              "max_retries": 3,
+              "out_schema": "code-result-v1",
+              "part": "feature",
+              "part_label": "功能实现"
+            },
+            {
+              "id": "N8",
+              "type": "agent",
+              "role": "coder",
+              "name": "数据与报表实现",
+              "deps": [
+                "N5"
+              ],
+              "max_retries": 3,
+              "out_schema": "code-result-v1",
+              "part": "feature",
+              "part_label": "功能实现"
+            },
+            {
+              "id": "N9",
+              "type": "condition",
+              "role": "qa",
+              "name": "质量门判定",
+              "deps": [
+                "N6",
+                "N7",
+                "N8"
+              ],
+              "max_retries": 0,
+              "expression": "qa_score >= 80",
+              "part": "test",
+              "part_label": "测试验证"
+            },
+            {
+              "id": "N10",
+              "type": "agent",
+              "role": "qa",
+              "name": "回归测试",
+              "deps": [
+                "N9"
+              ],
+              "max_retries": 2,
+              "out_schema": "test-v1",
+              "part": "test",
+              "part_label": "测试验证"
+            },
+            {
+              "id": "N11",
+              "type": "agent",
+              "role": "coder",
+              "name": "针对性修复与重构",
+              "deps": [
+                "N9"
+              ],
+              "max_retries": 2,
+              "out_schema": "code-result-v1",
+              "part": "feature",
+              "part_label": "功能实现"
+            },
+            {
+              "id": "N12",
+              "type": "agent",
+              "role": "qa",
+              "name": "合并验证",
+              "deps": [
+                "N10",
+                "N11"
+              ],
+              "max_retries": 2,
+              "out_schema": "verify-v1",
+              "join": "any",
+              "part": "integrate",
+              "part_label": "集成验收"
+            },
+            {
+              "id": "N13",
+              "type": "agent",
+              "role": "qa",
+              "name": "安全与合规评审",
+              "deps": [
+                "N12"
+              ],
+              "max_retries": 2,
+              "out_schema": "scan-v1",
+              "part": "review",
+              "part_label": "代码评审"
+            },
+            {
+              "id": "N14",
+              "type": "approval",
+              "role": "human",
+              "name": "交付审核",
+              "deps": [
+                "N13"
+              ],
+              "max_retries": 0,
+              "review_items": [
+                "整体验收与回归测试是否通过",
+                "代码评审和安全评审的阻断问题是否解决",
+                "交付内容是否齐全并符合需求",
+                "遗留问题与风险是否已说明"
+              ],
+              "return_to": "N13",
+              "part": "delivery",
+              "part_label": "交付"
+            },
+            {
+              "id": "N15",
+              "type": "end",
+              "role": "system",
+              "name": "交付完成",
+              "deps": [
+                "N14"
+              ],
+              "max_retries": 0,
+              "part": "delivery",
+              "part_label": "交付"
+            },
+            {
+              "id": "N90",
+              "type": "agent",
+              "name": "验收补充复核",
+              "role": "qa",
+              "deps": [
+                "N2"
+              ],
+              "max_retries": 1,
+              "out_schema": "verify-v1",
+              "pos": {
+                "x": 620,
+                "y": 760
+              }
+            }
+          ],
+          "edges": [
+            {
+              "source": "N1",
+              "target": "N2"
+            },
+            {
+              "source": "N3",
+              "target": "N4"
+            },
+            {
+              "source": "N4",
+              "target": "N5"
+            },
+            {
+              "source": "N5",
+              "target": "N6"
+            },
+            {
+              "source": "N5",
+              "target": "N7"
+            },
+            {
+              "source": "N5",
+              "target": "N8"
+            },
+            {
+              "source": "N6",
+              "target": "N9"
+            },
+            {
+              "source": "N7",
+              "target": "N9"
+            },
+            {
+              "source": "N8",
+              "target": "N9"
+            },
+            {
+              "source": "N9",
+              "target": "N10",
+              "label": "true"
+            },
+            {
+              "source": "N9",
+              "target": "N11",
+              "label": "false"
+            },
+            {
+              "source": "N10",
+              "target": "N12"
+            },
+            {
+              "source": "N11",
+              "target": "N12"
+            },
+            {
+              "source": "N12",
+              "target": "N13"
+            },
+            {
+              "source": "N13",
+              "target": "N14"
+            },
+            {
+              "source": "N14",
+              "target": "N15"
+            },
+            {
+              "source": "N2",
+              "target": "N90"
+            },
+            {
+              "source": "N90",
+              "target": "N3"
+            }
+          ]
+        }
+      },
+      {
+        "version": "v5",
+        "created_at": "2026-12-01T09:11:40",
+        "note": "需求生成 v2",
+        "definition": {
+          "workflow_id": "wf_login_001",
+          "name": "做一个内部管理后台：支持用户名密… · 工作流",
+          "version": "v5",
+          "description": "做一个内部管理后台：支持用户名密码登录与短信验证码，订单支付结算，报表统计导出",
+          "requirement": "做一个内部管理后台：支持用户名密码登录与短信验证码，订单支付结算，报表统计导出",
+          "concurrency_limit": 3,
+          "template": "default",
+          "nodes": [
+            {
+              "id": "N1",
+              "type": "start",
+              "role": "system",
+              "name": "需求输入",
+              "deps": [],
+              "max_retries": 0,
+              "description": "做一个内部管理后台：支持用户名密码登录与短信验证码，订单支付结算，报表统计导出",
+              "part": "skeleton",
+              "part_label": "工程骨架"
+            },
+            {
+              "id": "N2",
+              "type": "agent",
+              "role": "pm",
+              "name": "需求分析与拆分",
+              "deps": [
+                "N1"
+              ],
+              "max_retries": 2,
+              "out_schema": "prd-v1",
+              "part": "skeleton",
+              "part_label": "工程骨架"
+            },
+            {
+              "id": "N3",
+              "type": "approval",
+              "role": "human",
+              "name": "需求与任务确认",
+              "deps": [
+                "N2"
+              ],
+              "max_retries": 0,
+              "review_items": [
+                "需求范围与目标是否完整、准确",
+                "任务是否覆盖需求且拆分清晰",
+                "任务优先级与依赖关系是否合理",
+                "验收标准是否明确、可验证"
+              ],
+              "return_to": "N2",
+              "part": "skeleton",
+              "part_label": "工程骨架"
+            },
+            {
+              "id": "N4",
+              "type": "agent",
+              "role": "architect",
+              "name": "架构与接口设计",
+              "deps": [
+                "N3"
+              ],
+              "max_retries": 2,
+              "out_schema": "design-v1",
+              "part": "skeleton",
+              "part_label": "工程骨架"
+            },
+            {
+              "id": "N5",
+              "type": "approval",
+              "role": "human",
+              "name": "技术方案评审",
+              "deps": [
+                "N4"
+              ],
+              "max_retries": 0,
+              "review_items": [
+                "模块划分与职责边界是否清晰",
+                "接口、数据结构与错误处理约定是否完整",
+                "技术路线与依赖选择是否可行",
+                "设计是否覆盖需求及验收标准",
+                "关键技术风险与测试要点是否已识别"
+              ],
+              "return_to": "N4",
+              "part": "delivery",
+              "part_label": "交付"
+            },
+            {
+              "id": "N6",
+              "type": "agent",
+              "role": "coder",
+              "name": "认证与账号实现（已人工修改）",
+              "deps": [
+                "N5"
+              ],
+              "max_retries": 3,
+              "out_schema": "code-result-v1",
+              "part": "feature",
+              "part_label": "功能实现"
+            },
+            {
+              "id": "N7",
+              "type": "agent",
+              "role": "coder",
+              "name": "交易与支付实现",
+              "deps": [
+                "N5"
+              ],
+              "max_retries": 3,
+              "out_schema": "code-result-v1",
+              "part": "feature",
+              "part_label": "功能实现"
+            },
+            {
+              "id": "N8",
+              "type": "agent",
+              "role": "coder",
+              "name": "数据与报表实现",
+              "deps": [
+                "N5"
+              ],
+              "max_retries": 3,
+              "out_schema": "code-result-v1",
+              "part": "feature",
+              "part_label": "功能实现"
+            },
+            {
+              "id": "N9",
+              "type": "condition",
+              "role": "qa",
+              "name": "质量门判定",
+              "deps": [
+                "N6",
+                "N7",
+                "N8"
+              ],
+              "max_retries": 0,
+              "expression": "qa_score >= 80",
+              "part": "test",
+              "part_label": "测试验证"
+            },
+            {
+              "id": "N10",
+              "type": "agent",
+              "role": "qa",
+              "name": "回归测试",
+              "deps": [
+                "N9"
+              ],
+              "max_retries": 2,
+              "out_schema": "test-v1",
+              "part": "test",
+              "part_label": "测试验证"
+            },
+            {
+              "id": "N11",
+              "type": "agent",
+              "role": "coder",
+              "name": "针对性修复与重构",
+              "deps": [
+                "N9"
+              ],
+              "max_retries": 2,
+              "out_schema": "code-result-v1",
+              "part": "feature",
+              "part_label": "功能实现"
+            },
+            {
+              "id": "N12",
+              "type": "agent",
+              "role": "qa",
+              "name": "合并验证",
+              "deps": [
+                "N10",
+                "N11"
+              ],
+              "max_retries": 2,
+              "out_schema": "verify-v1",
+              "join": "any",
+              "part": "integrate",
+              "part_label": "集成验收"
+            },
+            {
+              "id": "N13",
+              "type": "agent",
+              "role": "qa",
+              "name": "安全与合规评审",
+              "deps": [
+                "N12"
+              ],
+              "max_retries": 2,
+              "out_schema": "scan-v1",
+              "part": "review",
+              "part_label": "代码评审"
+            },
+            {
+              "id": "N14",
+              "type": "approval",
+              "role": "human",
+              "name": "交付审核",
+              "deps": [
+                "N13"
+              ],
+              "max_retries": 0,
+              "review_items": [
+                "整体验收与回归测试是否通过",
+                "代码评审和安全评审的阻断问题是否解决",
+                "交付内容是否齐全并符合需求",
+                "遗留问题与风险是否已说明"
+              ],
+              "return_to": "N13",
+              "part": "delivery",
+              "part_label": "交付"
+            },
+            {
+              "id": "N15",
+              "type": "end",
+              "role": "system",
+              "name": "交付完成",
+              "deps": [
+                "N14"
+              ],
+              "max_retries": 0,
+              "part": "delivery",
+              "part_label": "交付"
+            },
+            {
+              "id": "N90",
+              "type": "agent",
+              "name": "人工补充节点",
+              "role": "qa",
+              "deps": [
+                "N6"
+              ],
+              "out_schema": "verify-v1",
+              "max_retries": 1
+            }
+          ],
+          "edges": [
+            {
+              "source": "N1",
+              "target": "N2"
+            },
+            {
+              "source": "N2",
+              "target": "N3"
+            },
+            {
+              "source": "N3",
+              "target": "N4"
+            },
+            {
+              "source": "N4",
+              "target": "N5"
+            },
+            {
+              "source": "N5",
+              "target": "N6"
+            },
+            {
+              "source": "N5",
+              "target": "N7"
+            },
+            {
+              "source": "N5",
+              "target": "N8"
+            },
+            {
+              "source": "N6",
+              "target": "N9"
+            },
+            {
+              "source": "N7",
+              "target": "N9"
+            },
+            {
+              "source": "N8",
+              "target": "N9"
+            },
+            {
+              "source": "N9",
+              "target": "N10",
+              "label": "true"
+            },
+            {
+              "source": "N9",
+              "target": "N11",
+              "label": "false"
+            },
+            {
+              "source": "N10",
+              "target": "N12"
+            },
+            {
+              "source": "N11",
+              "target": "N12"
+            },
+            {
+              "source": "N12",
+              "target": "N13"
+            },
+            {
+              "source": "N13",
+              "target": "N14"
+            },
+            {
+              "source": "N14",
+              "target": "N15"
+            },
+            {
+              "source": "N6",
+              "target": "N90"
+            }
+          ]
+        }
       }
     ],
     "draft": {
       "definition": {
         "workflow_id": "wf_login_001",
         "name": "软件设计文档.md · 任务编排",
-        "version": "v3+草稿",
+        "version": "v5+草稿",
         "description": "<!-- Converted from 软件设计文档.pdf; original PDF retained. -->",
         "requirement": "<!-- Converted from 软件设计文档.pdf; original PDF retained. -->",
-        "spec_id": "SP10",
+        "spec_id": "SP12",
         "spec_revision": 1,
         "spec_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5",
         "spec_snapshot": {
-          "id": "SP10",
+          "id": "SP12",
           "name": "软件设计文档.md",
           "summary": "<!-- Converted from 软件设计文档.pdf; original PDF retained. -->",
           "body": "<!-- Converted from 软件设计文档.pdf; original PDF retained. -->\n\n<!-- PDF page 01 -->\n![PDF page 1 image](软件设计文档_assets/page-001-image-01.jpeg)\n\n# 《高级实践》软件设计说明书\n\n## 核酸检测管理系统\n\n![PDF page 1 image](软件设计文档_assets/page-001-image-02.jpeg)\n\n学 院\n\n智能与计算学部\n\n专 业\n\n软件工程\n\n年 级\n\n2019 级\n\n组 长\n\n林剑泓\n\n组 员 唐涛、杜宇轩、董自硕\n\n2022 年 4 月 26 日\n\n<!-- PDF page 02 -->\n目录\n\n第一章 软件架构设计 ....................................................... - 1 -\n\n- 1.1 技术栈说明 ....................................................................... - 1 -\n\n- 1.2 部署架构图 ....................................................................... - 1 -\n\n第二章 软件分层和接口说明 ........................................... - 2 -\n\n- 2.1 软件分层 .......................................................................... - 2 -\n\n- 2.2 接口说明 .......................................................................... - 2 -\n\n- 2.2.1 用户信息管理模块 .................................................................... - 2 -\n\n- 2.2.2 信息传输模块 ........................................................................... - 10 -\n\n- 2.2.3 申请模块 .................................................................................... - 17 -\n\n- 2.2.4 公告模块 .................................................................................... - 27 -\n\n第三章 业务对象及相互关系 ......................................... - 39 -\n\n- 3.1 用户信息管理模块类图 ................................................. - 39 -\n\n- 3.2 信息传输模块类图 ......................................................... - 40 -\n\n- 3.3 申请模块类图 ................................................................. - 40 -\n\n- 3.4 公告类图 ......................................................................... - 41 -\n\n第四章 设计模式 ............................................................. - 42 -\n\n- 4.1 面向接口而非实现进行编程 ......................................... - 42 -\n\n- 4.2 多用接口、组合和委托代替继承 ................................. - 42 -\n\n- 4.3 单一职责原则 ................................................................. - 42 -\n\n- 4.4 接口隔离原则 ................................................................. - 43 -\n\n<!-- PDF page 03 -->\n- 4.5 迪米特法则 ..................................................................... - 43 -\n\n- 4.6 责任链模式 ..................................................................... - 43 -\n\n- 4.7 享元模式 ......................................................................... - 44 -\n\n第五章 数据库设计 ......................................................... - 44 -\n\n第六章 原型设计 .............................................................. - 45 -\n\n- 6.1 普通用户部分 ................................................................ - 45 -\n\n- 6.1.1 首页 ............................................................................................ - 45 -\n\n- 6.1.2 切换用户页面 .......................................................................... - 46 -\n\n- 6.1.3 修改密码 ................................................................................... - 46 -\n\n- 6.1.4 查看个人信息 .......................................................................... - 46 -\n\n- 6.1.5 修改个人信息 .......................................................................... - 47 -\n\n- 6.1.6 核酸结果查看 .......................................................................... - 47 -\n\n- 6.1.7 核酸检测预约 .......................................................................... - 48 -\n\n- 6.1.8 志愿者申请 .............................................................................. - 48 -\n\n- 6.2 医护人员部分 ................................................................ - 49 -\n\n- 6.2.1 上传核酸检测结果 ................................................................. - 49 -\n\n- 6.3 志愿者部分 .................................................................... - 49 -\n\n- 6.3.1 志愿者主页 .............................................................................. - 49 -\n\n- 6.4 审批员部分 .................................................................... - 50 -\n\n- 6.4.1 审批志愿者申请 ..................................................................... - 50 -\n\n- 6.4.2 发布公告主页 ........................................................................... - 50 -\n\n- 6.4.3 新增公告 ................................................................................... - 51 -\n\n<!-- PDF page 04 -->\n|  | 6.4.4 修改公告 ................................................................................... - 51 - |\n| --- | --- |\n| 6.5 | 管理员部分 .................................................................... - 52 - |\n|  | 6.5.1 管理用户 ................................................................................... - 52 - |\n|  | 6.5.2 管理核酸检测结果 ................................................................. - 52 - |\n|  | 6.5.3 发布公告主页 .......................................................................... - 53 - |\n|  | 6.5.4 新增公告 ................................................................................... - 53 - |\n|  | 6.5.5 修改公告 ................................................................................... - 54 - |\n|  | 6.5.6 查看日志 ................................................................................... - 54 - |\n\n<!-- PDF page 05 -->\n# 第一章 软件架构设计\n\n## 1.1 技术栈说明\n\n前端技术栈：vue axios vuex vue-router mockjs element-ui\n\n后端技术栈：springcloudAlibaba、nacos、sentinel、openfeign, gateway、springsecurity、\n\nmybatis mockmvc MySQL Redis\n\n微信小程序技术栈：小程序框架、小程序组件、小程序API、db-json\n\n## 1.2 部署架构图\n\n![PDF page 5 image](软件设计文档_assets/page-005-image-01.jpeg)\n\n<!-- PDF page 06 -->\n# 第二章 软件分层和接口说明\n\n## 2.1 软件分层\n\n![PDF page 6 image](软件设计文档_assets/page-006-image-01.jpeg)\n\n## 2.2 接口说明\n\n### 2.2.1 用户信息管理模块\n\n#### 1. 用户注册：\n\n要求：\n\n- 请求url ：/user/register\n\n<!-- PDF page 07 -->\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| userId | 身份证号 | 无 | 是 |\n| password | 秘密 | 无 | 是 |\n| type | 用户类型 | 无 | 是 |\n| name | 姓名 | 无 | 是 |\n| defaultRegion | 默认地区 | 无 | 是 |\n| phoneNumber | 手机号 | 无 | 否 |\n| address | 详细地址 | 无 | 否 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n#### 2. 手机号登录：\n\n要求：\n\n- 请求url ：/user/loginByPhone\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| phoneNumber | 手机号 | 无 | 是 |\n| password | 秘密 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 返回数据<br>{token, name, | 无 | 是 |\n\n<!-- PDF page 08 -->\ntype, userId}\n\n#### 3. 身份证号登录：\n\n要求：\n\n- 请求url ：/user/loginByCardId\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| userId | 身份证号 | 无 | 是 |\n| password | 秘密 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 返回数据<br>{token, name,<br>type, userId} | 无 | 是 |\n\n#### 4. 修改个人信息：\n\n要求：\n\n- 请求url ：/user/updateInfo\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| defaultRegion | 默认地区 | 无 | 是 |\n| phoneNumber | 手机号 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n\n<!-- PDF page 09 -->\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n| --- | --- | --- | --- |\n\n#### 5. 获取个人信息：\n\n要求：\n\n- 请求url ：/user/getInfo\n\n- 请求方式：get\n\n- 参数类型：json\n\n请求参数：\n\n无\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中返回<br>的个人信息，<br>包括：{name,<br>defaultRegion,<br>phoneNumber,<br>Type,address} | 无 | 是 |\n\n#### 6. 修改密码：\n\n要求：\n\n- 请求url ：/user/updatePwd\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| oldPwd | 旧密码 | 无 | 是 |\n| newPwd | 新密码 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n|  |  | - 5 - |  |\n\n<!-- PDF page 10 -->\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| --- | --- | --- | --- |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n#### 7. 管理员删除某个用户账户：\n\n要求：\n\n- 请求url ：/user/delete\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| userId | Id{已加密} | 无 | 是 |\n| phoneNumber | 身份证号 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n#### 8.地区获取：\n\n要求：\n\n- 请求url ：/region/allInfo\n\n- 请求方式：get\n\n- 参数类型：json\n\n请求参数：\n\n无\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n\n<!-- PDF page 11 -->\n| msg | 接口信息 | 无 | 是 |\n| --- | --- | --- | --- |\n| data | 数据库中返回<br>的个人信息，<br>包括：<br>{regionId,<br>province, area,<br>,testLocation} | 无 | 是 |\n\n#### 9.日志查询：\n\n要求：\n\n- 请求url ：/user/LogCheck\n\n- 请求方式：get\n\n- 参数类型：json\n\n请求参数：\n\n无\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中返回<br>的个人信息，<br>包括：{id,<br>userId,<br>userAction,<br>createTime} | 无 | 是 |\n\nService 接口：\n\npublic boolean register(UserInfo userInfo)：\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| userInfo | 注册对象 | UserInfo | 无 | 是 |\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| true/false | 数据库操作结<br>果 | boolean | 无 | 是 |\n\n<!-- PDF page 12 -->\npublic Map<String, String> loginByCardId(Map<String,String> map)：\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| map | 登录对象 | Map<String,String> | 无 | 是 |\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 返回登录结果 | 数据库操作结<br>果 | Map<String,<br>String> | 无 | 是 |\n\npublic Map<String, String> loginByPhoneNumber(Map<String,String> map)：\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| map | 登录对象 | Map<String,String> | 无 | 是 |\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 返回登录结果 | 数据库操作结<br>果 | Map<String,<br>String> | 无 | 是 |\n\npublic boolean updateUserInfo(Map<String,String> map)：\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| map | 更新用户数据 | Map<String,String> | 无 | 是 |\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| True/false | 数据库操作结<br>果 | boolean | 无 | 是 |\n\npublic boolean updateUserType(Map<String,String> map)：\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| map | 更新用户类型 | Map<String,String> | 无 | 是 |\n\n返回参数：\n\n数据\n\n说明\n\n类型\n\n备注\n\n是否必填\n\n<!-- PDF page 13 -->\n| True/false | 数据库操作结<br>果 | boolean | 无 | 是 |\n| --- | --- | --- | --- | --- |\n\npublic Map<String, String> getInfo()：\n\n请求参数\n\n无\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 返回搜寻结果<br>数据 | 数据库操作结<br>果 | Map<String,<br>String> | 无 | 是 |\n\npublic boolean updatePwd(Map<String,String> map)：\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| map | 更新密码 | Map<String,String> | 无 | 是 |\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| True/false | 数据库操作结<br>果 | boolean | 无 | 是 |\n\npublic List<UserInfo> getAllUserInfo();\n\n请求参数\n\n无\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 拿到用户数据 | 数据库操作结<br>果 | List<UserInfo> | 无 | 是 |\n\npublic boolean deleteUserInfo(Map<String,String> map)：\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| map | 删除用户 | Map<String,String> | 无 | 是 |\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| True/false | 数据库操作结 | boolean | 无 | 是 |\n\n<!-- PDF page 14 -->\n果\n\n### 2.2.2 信息传输模块\n\n#### 1. 提交试剂瓶信息 及对应 志愿者Id：\n\n要求：\n\n- 请求url ：/reagent/Info\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| volunteerId | 志愿者id | 无 | 是 |\n| samplingTime | 样本时间 | 无 | 是 |\n| samplingPlace | 样本检测地 | 无 | 是 |\n| reagentBottleId | 试剂瓶id | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n#### 2. 提交试剂瓶对应的核酸检测用户信息：\n\n要求：\n\n- 请求url ：/reagent/UserInfo\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| reagentBottleId | 试剂瓶id | 该两个字段可<br>上传多个 | 是 |\n| userId | 用户id | 该两个字段可<br>上传多个 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n|  |  | - 10 - |  |\n\n<!-- PDF page 15 -->\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| --- | --- | --- | --- |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数： | 无 | 是 |\n\n#### 3.用户对于检测结果的查询\n\n要求：\n\n- 请求url ：/result/check\n\n- 请求方式：get\n\n- 参数类型：json\n\n请求参数：\n\n无\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中返回的<br>个人信息，包<br>括：<br>{reagentBottleId,<br>samplingTime,<br>institution,<br>result} | 无 | 是 |\n\n#### 4. 医护人员进行检测结果的单个上传：\n\n要求：\n\n- 请求url ：/result/doctorSend/one\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| reagentBottleId | 试剂瓶Id | 无 | 是 |\n| samplingTime | 样本时间 | 无 | 是 |\n| institution | 检测机构 | 无 | 是 |\n| result | 结果 | 无 | 是 |\n\n返回参数：\n\n<!-- PDF page 16 -->\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n#### 5.管理员进行检测结果的修改：\n\n要求：\n\n- 请求url ：/result/managerUpdate\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| reagentBottleId | 试剂瓶Id | 无 | 是 |\n| samplingTime | 样本时间 | 无 | 是 |\n| institution | 检测机构 | 无 | 是 |\n| result | 结果 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n#### 6.管理员查询某个人的检测结果：\n\n要求：\n\n- 请求url ：/reagent/ManagerGetResult\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| userId | Id(已加密) | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200 | 是 |\n\n<!-- PDF page 17 -->\n|  |  | 失败：其他 |  |\n| --- | --- | --- | --- |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中返回的<br>个人信息，包<br>括：<br>{reagentBottleId,<br>samplingTime,<br>institution,<br>result} | 无 | 是 |\n\n#### 7.管理员查看核酸检测结果：\n\n要求：\n\n- 请求url ：/reagent/Allresult\n\n- 请求方式：get\n\n- 参数类型：json\n\n请求参数：\n\n无\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中返回的<br>个人信息，包<br>括：<br>{reagentBottleId,<br>samplingTime,<br>institution,<br>result} | 无 | 是 |\n\n#### 8.管理员查看核酸检测结果：\n\n要求：\n\n- 请求url ：/reagent/Allresult\n\n- 请求方式：get\n\n- 参数类型：json\n\n请求参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n|  |  | - 13 - |  |\n\n<!-- PDF page 18 -->\nreagenBottleId\n\n试剂瓶id\n\n无\n\n是\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库修改行<br>数 | 无 | 是 |\n\nService:\n\n--ReagentResultService:\n\n/* 用户对于检测结果的查询 */\n\npublic List<ReagentResult> checkTestResultById():\n\n请求参数\n\n无\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 返回检测结果 | 数据库操作结<br>果 | List<ReagentResult> | 无 | 是 |\n\n/* 医护人员进行检测结果的单个上传 */\n\npublic boolean saveTestResultOnce(ReagentResult reagentResult);\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| reagentResult | 保存核酸检测<br>结果 | ReagentResult | 无 | 是 |\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| True/false | 数据库操作结<br>果 | boolean | 无 | 是 |\n\n/* 医护人员进行检测结果的批量上传 */\n\npublic boolean saveTestResultBatch(List<ReagentResult> reagentResultList)：\n\n请求参数\n\n<!-- PDF page 19 -->\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| reagentResultList | 保存核酸检<br>测结果 | List<ReagentResult> | 无 | 是 |\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| True/false | 数据库操作结<br>果 | boolean | 无 | 是 |\n\n/* 管理员进行检测结果的修改 */\n\npublic boolean resultManage(ReagentResult reagentResult);\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| reagentResult | 结果修改 | ReagentResult | 无 | 是 |\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| True/false | 数据库操作结<br>果 | boolean | 无 | 是 |\n\npublic List<ReagentResult> getResultByIdForManager(Map<String,String> map);\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| map | 管理员获得结<br>果 | Map<String,String> | 无 | 是 |\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 返回核酸结果 | 数据库操作结<br>果 | List<ReagentResult> | 无 | 是 |\n\npublic List<ReagentResult> getAllResult()：\n\n请求参数\n\n无\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 返回所有核酸<br>结果 | 拿到所有结果 | List<ReagentResult> | 无 | 是 |\n\n<!-- PDF page 20 -->\npublic boolean deleteResult(String bottleId);\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| bottleId | 删除结果 | String | 无 | 是 |\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| True/false | 数据库操作结<br>果 | boolean | 无 | 是 |\n\nReagentUserService ：\n\n/* 提交试剂瓶对应的核酸检测用户信息 */\n\npublic boolean saveReagentUserInfo(List<ReagentUser> map);\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| map | 保存用户信息 | List<ReagentUser> | 无 | 是 |\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| True/false | 数据库操作结<br>果 | boolean | 无 | 是 |\n\n// 地区信息\n\npublic List<Region> getAllRegionInfo();\n\n请求参数\n\n无\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| True/false | 数据库操作结<br>果 | List<Region> | 无 | 是 |\n\nSamplingInfoService\n\n/* 提交试剂瓶信息 及对应 志愿者Id */\n\npublic boolean saveSampleInfo(SamplingInfo samplingInfo)：\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| samplingInfo | 保存用户信息 | SamplingInfo | 无 | 是 |\n\n<!-- PDF page 21 -->\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| True/false | 数据库操作结<br>果 | boolean | 无 | 是 |\n\n### 2.2.3 申请模块\n\n前后端接口\n\n用户申请核酸检测\n\n要求：\n\n- 请求url ：/apply/test/create\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| userId | 身份证号 | 无 | 是 |\n| testLocation | 检测地点 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n用户查看核酸检测申请\n\n要求：\n\n- 请求url：/apply/test/retrieve\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| userId | 身份证号 | 无 | 是 |\n\n<!-- PDF page 22 -->\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data |  | 无 | 是 |\n\ndata：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| testLocation | 检测地点 | 无 | 是 |\n| QrCode | 二维码 | 无 | 是 |\n\n用户提出志愿者申请\n\n要求：\n\n- 请求url：/apply/volunteer/create\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| userId | 身份证号 | 无 | 是 |\n| volunteerLocation | 志愿地点 | 无 | 是 |\n| volunteerTime | 志愿时间 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n用户修改志愿者申请\n\n要求：\n\n- 请求url:：/apply/volunteer/update\n\n- 请求方式：post\n\n- 参数类型：json\n\n<!-- PDF page 23 -->\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| id | 志愿信息唯一<br>id | 无 | 是 |\n| volunteerLocation | 志愿地点 | 无 | 是 |\n| volunteerTime | 志愿时间 | 格 式 为 \"yyyy-<br>MM-dd\" | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n用户撤回志愿者申请\n\n要求：\n\n- 请求url：/apply/volunteer/delete\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| id | 志愿信息唯一<br>id | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n用户查看志愿者申请\n\n要求：\n\n- 请求url：/apply/volunteer/retrieve\n\n- 请求方式：post\n\n<!-- PDF page 24 -->\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| userId | 身份证号 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data |  | 无 | 是 |\n\ndata：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| id | 志愿信息唯一<br>id | 无 | 是 |\n| name | 用户姓名 | 无 | 是 |\n| volunteerLocation | 志愿地点 | 无 | 是 |\n| volunteerTime | 志愿时间 | 格 式 为 \"yyyy-<br>MM-dd\" | 是 |\n| state | 申请状态 | 待定，同意，拒<br>绝 | 是 |\n\n审批员查看志愿者申请\n\n要求：\n\n- 请求url：/approval/volunteerApply/retrieve\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| approvalId | 身份证号 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data |  | 无 | 是 |\n\n<!-- PDF page 25 -->\ndata：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| id | 志愿信息唯一<br>id | 无 | 是 |\n| name | 用户姓名 | 无 | 是 |\n| volunteerLocation | 志愿地点 | 无 | 是 |\n| volunteerTime | 志愿时间 | 格 式 为 \"yyyy-<br>MM-dd\" | 是 |\n| state | 申请状态 | 待定，同意，拒<br>绝 | 是 |\n\n审批员处理志愿者申请\n\n要求：\n\n- 请求url：/approval/volunteerApply/handle\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| approvalId | 身份证号 | 无 | 是 |\n| state | 申请状态 | 同意，拒绝 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\nService 层中接口类\n\nApplyTestService\n\nint create(String userId, String testLocation)\n\n请求参数\n\n<!-- PDF page 26 -->\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| userId | 身份证号 | String | 无 | 是 |\n| testLocation | 检测地点 | String | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nList<UserApplyTest> retrieve(String userId)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| userId | 身份证号 | String | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 无 | UserApplyTest | 无 | 是 |\n\nApplyVolunteerService\n\nint create(String userId, String volunteerLocation, String volunteerTime)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| userId | 身份证号 | String | 无 | 是 |\n| volunteerLocation | 志愿地点 | String | 无 | 是 |\n| volunteerTime | 志愿时间 | String | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nint delete(int id)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| id | 志愿信息唯一<br>id | Int | 无 | 是 |\n\n<!-- PDF page 27 -->\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nList<UserApplyVolunteer> userRetrieve(String userId)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| userId | 身份证号 | String | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 无 | UserApplyVolunteer | 无 | 是 |\n\nint userUpdate(int id, String volunteerLocation, String volunteerTime)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| id | 志愿信息唯一<br>id | Int | 无 | 是 |\n| volunteerLocation | 志愿地点 | String | 无 | 是 |\n| volunteerTime | 志愿时间 | String | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nList<UserApplyVolunteer> approvalRetrieve(String approvalId)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| approvalId | 审核员id | Int | 无 | 是 |\n| volunteerLocation | 志愿地点 | String | 无 | 是 |\n| volunteerTime | 志愿时间 | String | 无 | 是 |\n\n返回参数：\n\n<!-- PDF page 28 -->\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 无 | UserApplyVolunteer | 无 | 是 |\n\nint approvalUpdate(int id, String state)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| id | 志愿信息唯一<br>id | Int | 无 | 是 |\n| State | 志愿状态 | String | 同意或者拒绝 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 无 | UserApplyVolunteer | 无 | 是 |\n\nDao 层中接口类\n\nApplyVolunteerDao\n\nint create(ApplyVolunteer applyVolunteer)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| applyVolunteer | 无 | ApplyVolunteer | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nList<UserApplyTest> retrieve(String userId)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| userId | 身份证号 | String | 无 | 是 |\n| 返回参数： |  |  |  |  |\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n|  |  | - 24 - |  |  |\n\n<!-- PDF page 29 -->\n无\n\n无\n\nUserApplyTest\n\n无\n\n是\n\nApplyVolunteerDao\n\nint create(String userId, String volunteerLocation, String volunteerTime)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| userId | 身份证号 | String | 无 | 是 |\n| volunteerLocation | 志愿地点 | String | 无 | 是 |\n| volunteerTime | 志愿时间 | String | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nint delete(int id)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| id | 志愿信息唯一<br>id | Int | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nList<UserApplyVolunteer> userRetrieve(String userId)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| userId | 身份证号 | String | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 无 | UserApplyVolunteer | 无 | 是 |\n\n<!-- PDF page 30 -->\nint userUpdate(int id, String volunteerLocation, String volunteerTime)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| id | 志愿信息唯一<br>id | Int | 无 | 是 |\n| volunteerLocation | 志愿地点 | String | 无 | 是 |\n| volunteerTime | 志愿时间 | String | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nint selectApprovalRegion(String userId)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| userId | 用户id | String | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 用户默认地区<br>编号 | Int | 无 | 是 |\n\nList<UserApplyVolunteer> approvalRetrieve(Integer defaultRegion)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| defaultRegion | 用户默认id | Int | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 无 | UserApplyVolunteer | 无 | 是 |\n\nint approvalUpdate(int id, String state)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| id | 志愿信息唯一 | Int | 无 | 是 |\n\n<!-- PDF page 31 -->\n|  | id |  |  |  |\n| --- | --- | --- | --- | --- |\n| State | 志愿状态 | String | 同意或者拒绝 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 无 | UserApplyVolunteer | 无 | 是 |\n\n### 2.2.4 公告模块\n\n前后端接口\n\n用户查看管理员发布的公告\n\n要求：\n\n- 请求url ：/user/notice/manager\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数：无\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data |  | 无 | 是 |\n\ndata：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| title | 公告标题 | 无 | 是 |\n| notice | 公告内容 | 无 | 是 |\n| publishTime | 发布时间 | 格 式 为 \"yyyy-<br>mm-dd<br>hh:mm:ss\" | 是 |\n\n用户查看审核员发布的公告\n\n要求：\n\n<!-- PDF page 32 -->\n- 请求url ：/user/notice/approvalr\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| userId | 身份证号 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data |  | 无 | 是 |\n\ndata：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| title | 公告标题 | 无 | 是 |\n| notice | 公告内容 | 无 | 是 |\n| publishTime | 发布时间 | 格 式 为 \"yyyy-<br>mm-dd<br>hh:mm:ss\" | 是 |\n\n志愿者查看审核员发布的公告\n\n要求：\n\n- 请求url ：/volunteer/notice/approval\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| userId | 身份证号 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data |  | 无 | 是 |\n\ndata：\n\n<!-- PDF page 33 -->\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| title | 公告标题 | 无 | 是 |\n| notice | 公告内容 | 无 | 是 |\n| publishTime | 发布时间 | 格 式 为 \"yyyy-<br>mm-dd<br>hh:mm:ss\" | 是 |\n\n审核员创建公告\n\n要求：\n\n- 请求url ：/approval/notice/create\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| approvalId | 身份证号 | 无 | 是 |\n| title | 公告标题 | 无 | 是 |\n| notice | 公告内容 | 无 | 是 |\n| onlyForVolunteer | 是否为志愿者 | 是（只能给志愿<br>者看）或者否<br>（给所有人看） | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n审核员修改公告\n\n要求：\n\n- 请求url ：/approval/notice/update\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n|  |  | - 29 - |  |\n\n<!-- PDF page 34 -->\n| Id | 公告唯一ID | 无 | 是 |\n| --- | --- | --- | --- |\n| title | 公告标题 | 无 | 是 |\n| notice | 公告内容 | 无 | 是 |\n| onlyForVolunteer | 是否为志愿者 | 是（只能给志愿<br>者看）或者否<br>（给所有人看） | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n审核员删除公告\n\n要求：\n\n- 请求url ：/approval/notice/delete\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| Id | 公告唯一ID | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n审核员查看自己发布的公告\n\n要求：\n\n- 请求url ：/approval/notice/retrieve\n\n- 请求方式：post\n\n- 参数类型：json\n\n<!-- PDF page 35 -->\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| approvalId | 身份证号 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data |  | 无 | 是 |\n\ndata：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| Id | 公告唯一ID | 无 | 是 |\n| title | 公告标题 | 无 | 是 |\n| notice | 公告内容 | 无 | 是 |\n| publishTime | 发布时间 | 格 式 为 \"yyyy-<br>mm-dd<br>hh:mm:ss\" | 是 |\n| onlyForVolunteer | 是否为志愿者 | 是（只能给志愿<br>者看）或者否<br>（给所有人看） | 是 |\n\n管理员创建公告\n\n要求：\n\n- 请求url ：/manager/notice/create\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| managerId | 身份证号 | 无 | 是 |\n| title | 公告标题 | 无 | 是 |\n| notice | 公告内容 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n\n<!-- PDF page 36 -->\n| msg | 接口信息 | 无 | 是 |\n| --- | --- | --- | --- |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n管理员修改公告\n\n要求：\n\n- 请求url ：/manager/notice/update\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| Id | 公告唯一ID | 无 | 是 |\n| title | 公告标题 | 无 | 是 |\n| notice | 公告内容 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n管理员删除公告\n\n要求：\n\n- 请求url ：/manager/notice/delete\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| Id | 公告唯一ID | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n\n<!-- PDF page 37 -->\n| msg | 接口信息 | 无 | 是 |\n| --- | --- | --- | --- |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n管理员查看自己发布的公告\n\n要求：\n\n- 请求url ：/approval/notice/retrieve\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| approvalId | 身份证号 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data |  | 无 | 是 |\n\ndata：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| Id | 公告唯一ID | 无 | 是 |\n| title | 公告标题 | 无 | 是 |\n| notice | 公告内容 | 无 | 是 |\n| publishTime | 发布时间 | 格 式 为 \"yyyy-<br>mm-dd<br>hh:mm:ss\" | 是 |\n\nService 层中接口类\n\nUserNoticeService\n\nList<NoticeForUser> fromManager()\n\n请求参数：无\n\n<!-- PDF page 38 -->\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 公告相关信息 | NoticeForUser | 无 | 是 |\n\nList<NoticeForUser> fromApproval(String userId, String isVolunteer)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| userId | 身份证号 | String | 无 | 是 |\n| isVolunteer | 是否为志愿者 | String | “0”或者“1” | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 公告相关信息 | NoticeForUser | 无 | 是 |\n\nApprovalNoticeService\n\nint create(String approvalId, String title, String notice, String onlyForVolunteer);\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| approvalId | 身份证号 | String | 无 | 是 |\n| title | 公告标题 | String | 无 | 是 |\n| notice | 公告内容 | String | 无 | 是 |\n| onlyForVolunteer | 是否只提供给<br>志愿者 | String | “0”或者“1” | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nint update(int id, String title, String notice, String onlyForVolunteer);\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| id | 公告唯一id | Int | 无 | 是 |\n| title | 公告标题 | String | 无 | 是 |\n\n<!-- PDF page 39 -->\n| notice | 公告内容 | String | 无 | 是 |\n| --- | --- | --- | --- | --- |\n| onlyForVolunteer | 是否只提供给<br>志愿者 | String | “0”或者“1” | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nint delete(int id)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| id | 公告唯一id | Int | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nList<ApprovalNoticeForApproval> retrieve(String approvalId)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| approvalId | 审核员id | String | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 无 | ApprovalNoticeForApproval | 无 | 是 |\n\nManagerNoticeService\n\nint create(String approvalId, String title, String notice)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| approvalId | 身份证号 | String | 无 | 是 |\n| title | 公告标题 | String | 无 | 是 |\n| notice | 公告内容 | String | 无 | 是 |\n\n<!-- PDF page 40 -->\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nint update(int id, String title, String notice)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| id | 公告唯一id | Int | 无 | 是 |\n| title | 公告标题 | String | 无 | 是 |\n| notice | 公告内容 | String | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nint delete(int id)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| id | 公告唯一id | Int | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nList< ManagerNoticeForManager> retrieve(String managerId)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| managerId | 管理员id | String | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 无 | ManagerNoticeForManager | 无 | 是 |\n\n<!-- PDF page 41 -->\nDao 层中接口类\n\nUserNoticeDao\n\nList<NoticeForUser> fromManager()\n\n请求参数：无\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 公告相关信息 | NoticeForUser | 无 | 是 |\n\nint selectUserRegion(String userId)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| userId | 用户id | String | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 公告相关信息 | NoticeForUser | 无 | 是 |\n\nList<NoticeForUser> fromApproval(int defaultRegion, String isVolunteer)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| defaultRegion | 用户默认地区 | Int | 无 | 是 |\n| isVolunteer | 是否为志愿者 | String | “0”或者“1” | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 公告相关信息 | NoticeForUser | 无 | 是 |\n\n<!-- PDF page 42 -->\nApprovalNoticeDao\n\nint create(ApprovalNotice approvalNotice)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| approvalNotice | 无 | ApprovalNotice | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nint update(int id, String title, String notice, Date publishTime, String\n\nonlyForVolunteer);\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| id | 公告唯一id | Int | 无 | 是 |\n| title | 公告标题 | String | 无 | 是 |\n| notice | 公告内容 | String | 无 | 是 |\n| publishTime | 发布时间 | Date | 格式为\" yyyy-<br>MM-dd<br>HH:mm:ss \" | 是 |\n| onlyForVolunteer | 是否只提供给<br>志愿者 | String | “0”或者“1” | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nint delete(int id)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| id | 公告唯一id | Int | 无 | 是 |\n\n返回参数：\n\n<!-- PDF page 43 -->\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nList< ManagerNoticeForManager > retrieve(String managerId)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| managerId | 管理员id | String | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 无 | ManagerNoticeForManager | 无 | 是 |\n\n# 第三章 业务对象及相互关系\n\n## 3.1 用户信息管理模块类图\n\n![PDF page 43 image](软件设计文档_assets/page-043-image-01.png)\n\n<!-- PDF page 44 -->\n## 3.2 信息传输模块类图\n\n![PDF page 44 image](软件设计文档_assets/page-044-image-01.png)\n\n![PDF page 44 image](软件设计文档_assets/page-044-image-02.jpeg)\n\n## 3.3 申请模块类图\n\n![PDF page 44 image](软件设计文档_assets/page-044-image-03.png)\n\n<!-- PDF page 45 -->\n![PDF page 45 image](软件设计文档_assets/page-045-image-01.jpeg)\n\n## 3.4 公告类图\n\n![PDF page 45 image](软件设计文档_assets/page-045-image-02.jpeg)\n\n![PDF page 45 image](软件设计文档_assets/page-045-image-03.jpeg)\n\n<!-- PDF page 46 -->\n![PDF page 46 image](软件设计文档_assets/page-046-image-01.png)\n\n# 第四章 设计模式\n\n## 4.1 面向接口而非实现进行编程\n\n![PDF page 46 image](软件设计文档_assets/page-046-image-02.png)\n\nController 层调用的是service 层的接口而非实现，将接口和实现相分离，封装不稳定的\n\n实现，暴露稳定的接口。上游系统面向接口而非实现编程，不依赖不稳定的实现细节，这样\n\n当实现发生变化的时候，上游系统的代码基本不需要改动，以此来降低耦合性，提高扩展性。\n\n## 4.2 多用接口、组合和委托代替继承\n\nService 层的实现类需要使用到dao 层的类，因此使用组合代替继承，加强类的扩展性，\n\n实现高内聚低耦合。\n\n## 4.3 单一职责原则\n\n将整体的业务逻辑拆分成四个模块，各个模块又根据具体业务的不同，拆分成若干个\n\ncontroller 及其对应的service，确保一个类只干一件事或者一类事，降低类的复杂度，提高\n\n<!-- PDF page 47 -->\n类的可读性，提高系统的可维护性，降低变更引起的风险。\n\n## 4.4 接口隔离原则\n\nController 层中每一个类中的每一个接口只负责一件事情，将臃肿庞大的接口分解为多\n\n个粒度小的接口，可以预防外来变更的扩散，提高系统的灵活性和可维护性。接口隔离提高\n\n了系统的内聚性，减少了对外交互，降低了系统的耦合性。\n\n## 4.5 迪米特法则\n\nController 层最终的目的就是实现对数据库的增删改查操作，也就是调用dao 层中与数\n\n据库交互的类，但为了降低类之间的耦合度，引入了service 层，增加了中介类，将调用dao\n\n层的操作统统交给service 层，而提高了类的可复用率和系统的扩展性。\n\n## 4.6 责任链模式\n\n![PDF page 47 image](软件设计文档_assets/page-047-image-01.jpeg)\n\nSecurity 中的认证过滤器使用了责任链模式，为了避免请求发送者与多个请求处理者耦\n\n合在一起，于是将所有请求的过滤者通过前一对象记住其下一个对象的引用而连成一条链；\n\n当有请求发生时，就沿着这条过滤链传递，直到有对象处理它为止。责任链降低了对象之间\n\n的耦合度，增强了系统的可扩展性，增强了给对象指派职责的灵活性，简化了对象之间的连\n\n接。\n\n<!-- PDF page 48 -->\n## 4.7 享元模式\n\n![PDF page 48 image](软件设计文档_assets/page-048-image-01.png)\n\n此次项目中，我们接口返回的实体是commonResult, 其中如果每一个接口都要new 的\n\n话，会导致内存的爆满，因为如果大量的访问进入的话，会导致大量新的对象，而这些对象\n\n基本相同。整理使用享元模式，构建享元池，防止常用的公共的对象重复创建。此设计模式\n\n在访问量少的情况下表现不是明显。如果在大量的访问量进来后对有很好的反应。并且会随\n\n着访问量的增大与之前相比效果的差异越来愈大。\n\n# 第五章 数据库设计\n\n使用的是MySQL 数据库，新建数据库名为NATMS，在数据库中一共建立了十张表格，\n\n分别为用户信息表、核酸检测申请表、志愿服务申请表、地区编号表、审核员公告表、管理\n\n员公告表、用户接种信息表、试剂瓶对应用户表、试剂瓶检测结果表、采样信息表\n\n<!-- PDF page 49 -->\n![PDF page 49 image](软件设计文档_assets/page-049-image-01.png)\n\n# 第六章 原型设计\n\n## 6.1 普通用户部分\n\n### 6.1.1 首页\n\n![PDF page 49 image](软件设计文档_assets/page-049-image-02.jpeg)\n\n<!-- PDF page 50 -->\n### 6.1.2 切换用户页面\n\n![PDF page 50 image](软件设计文档_assets/page-050-image-01.jpeg)\n\n### 6.1.3 修改密码\n\n![PDF page 50 image](软件设计文档_assets/page-050-image-02.png)\n\n### 6.1.4 查看个人信息\n\n<!-- PDF page 51 -->\n![PDF page 51 image](软件设计文档_assets/page-051-image-01.png)\n\n### 6.1.5 修改个人信息\n\n![PDF page 51 image](软件设计文档_assets/page-051-image-02.png)\n\n### 6.1.6 核酸结果查看\n\n<!-- PDF page 52 -->\n![PDF page 52 image](软件设计文档_assets/page-052-image-01.png)\n\n### 6.1.7 核酸检测预约\n\n![PDF page 52 image](软件设计文档_assets/page-052-image-02.jpeg)\n\n### 6.1.8 志愿者申请\n\n<!-- PDF page 53 -->\n![PDF page 53 image](软件设计文档_assets/page-053-image-01.png)\n\n## 6.2 医护人员部分\n\n### 6.2.1 上传核酸检测结果\n\n![PDF page 53 image](软件设计文档_assets/page-053-image-02.png)\n\n## 6.3 志愿者部分\n\n### 6.3.1 志愿者主页\n\n<!-- PDF page 54 -->\n![PDF page 54 image](软件设计文档_assets/page-054-image-01.jpeg)\n\n## 6.4 审批员部分\n\n### 6.4.1 审批志愿者申请\n\n![PDF page 54 image](软件设计文档_assets/page-054-image-02.png)\n\n### 6.4.2 发布公告主页\n\n<!-- PDF page 55 -->\n![PDF page 55 image](软件设计文档_assets/page-055-image-01.png)\n\n### 6.4.3 新增公告\n\n![PDF page 55 image](软件设计文档_assets/page-055-image-02.png)\n\n### 6.4.4 修改公告\n\n<!-- PDF page 56 -->\n![PDF page 56 image](软件设计文档_assets/page-056-image-01.png)\n\n## 6.5 管理员部分\n\n### 6.5.1 管理用户\n\n![PDF page 56 image](软件设计文档_assets/page-056-image-02.png)\n\n### 6.5.2 管理核酸检测结果\n\n<!-- PDF page 57 -->\n![PDF page 57 image](软件设计文档_assets/page-057-image-01.png)\n\n### 6.5.3 发布公告主页\n\n![PDF page 57 image](软件设计文档_assets/page-057-image-02.png)\n\n### 6.5.4 新增公告\n\n<!-- PDF page 58 -->\n![PDF page 58 image](软件设计文档_assets/page-058-image-01.png)\n\n### 6.5.5 修改公告\n\n![PDF page 58",
@@ -4243,8 +4883,8 @@
             }
           ],
           "constraints": [],
-          "created_at": "2026-11-30T18:16:06",
-          "updated_at": "2026-11-30T18:16:06",
+          "created_at": "2026-12-01T10:22:08",
+          "updated_at": "2026-12-01T10:22:08",
           "revision": 1,
           "content_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5"
         },
@@ -4283,17 +4923,17 @@
               "目录结构与模板、规格存放就位"
             ],
             "acceptance_sources": [
-              "SP10/derived/engineering-skeleton",
-              "SP10/derived/engineering-skeleton"
+              "SP12/derived/engineering-skeleton",
+              "SP12/derived/engineering-skeleton"
             ],
-            "spec_ref": "SP10",
+            "spec_ref": "SP12",
             "spec_revision": 1,
             "spec_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5",
             "kind": "foundation",
             "out_schema": "code-result-v1",
             "part": "skeleton",
             "source": {
-              "spec_id": "SP10",
+              "spec_id": "SP12",
               "revision": 1,
               "module_id": "",
               "module_name": ""
@@ -4355,16 +4995,16 @@
               "满足「用户信息管理模块类图」职责：![PDF page 43 image](软件设计文档_assets/page-043-image-01.png)"
             ],
             "acceptance_sources": [
-              "SP10/M1/acceptance/1"
+              "SP12/M1/acceptance/1"
             ],
-            "spec_ref": "SP10/M1",
+            "spec_ref": "SP12/M1",
             "spec_revision": 1,
             "spec_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5",
             "kind": "implementation",
             "out_schema": "code-result-v1",
             "part": "feature",
             "source": {
-              "spec_id": "SP10",
+              "spec_id": "SP12",
               "revision": 1,
               "module_id": "M1",
               "module_name": "用户信息管理模块类图"
@@ -4413,16 +5053,16 @@
               "满足「用户信息管理模块类图」职责：![PDF page 43 image](软件设计文档_assets/page-043-image-01.png)"
             ],
             "acceptance_sources": [
-              "SP10/M1/acceptance/1"
+              "SP12/M1/acceptance/1"
             ],
-            "spec_ref": "SP10/M1",
+            "spec_ref": "SP12/M1",
             "spec_revision": 1,
             "spec_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5",
             "kind": "verification",
             "out_schema": "test-v1",
             "part": "test",
             "source": {
-              "spec_id": "SP10",
+              "spec_id": "SP12",
               "revision": 1,
               "module_id": "M1",
               "module_name": "用户信息管理模块类图"
@@ -4464,16 +5104,16 @@
               "满足「用户信息管理模块类图」职责：![PDF page 43 image](软件设计文档_assets/page-043-image-01.png)"
             ],
             "acceptance_sources": [
-              "SP10/M1/acceptance/1"
+              "SP12/M1/acceptance/1"
             ],
-            "spec_ref": "SP10/M1",
+            "spec_ref": "SP12/M1",
             "spec_revision": 1,
             "spec_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5",
             "kind": "review",
             "out_schema": "verify-v1",
             "part": "review",
             "source": {
-              "spec_id": "SP10",
+              "spec_id": "SP12",
               "revision": 1,
               "module_id": "M1",
               "module_name": "用户信息管理模块类图"
@@ -4535,16 +5175,16 @@
               "满足「信息传输模块类图」职责：![PDF page 44 image](软件设计文档_assets/page-044-image-01.png)"
             ],
             "acceptance_sources": [
-              "SP10/M2/acceptance/1"
+              "SP12/M2/acceptance/1"
             ],
-            "spec_ref": "SP10/M2",
+            "spec_ref": "SP12/M2",
             "spec_revision": 1,
             "spec_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5",
             "kind": "implementation",
             "out_schema": "code-result-v1",
             "part": "feature",
             "source": {
-              "spec_id": "SP10",
+              "spec_id": "SP12",
               "revision": 1,
               "module_id": "M2",
               "module_name": "信息传输模块类图"
@@ -4593,16 +5233,16 @@
               "满足「信息传输模块类图」职责：![PDF page 44 image](软件设计文档_assets/page-044-image-01.png)"
             ],
             "acceptance_sources": [
-              "SP10/M2/acceptance/1"
+              "SP12/M2/acceptance/1"
             ],
-            "spec_ref": "SP10/M2",
+            "spec_ref": "SP12/M2",
             "spec_revision": 1,
             "spec_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5",
             "kind": "verification",
             "out_schema": "test-v1",
             "part": "test",
             "source": {
-              "spec_id": "SP10",
+              "spec_id": "SP12",
               "revision": 1,
               "module_id": "M2",
               "module_name": "信息传输模块类图"
@@ -4644,16 +5284,16 @@
               "满足「信息传输模块类图」职责：![PDF page 44 image](软件设计文档_assets/page-044-image-01.png)"
             ],
             "acceptance_sources": [
-              "SP10/M2/acceptance/1"
+              "SP12/M2/acceptance/1"
             ],
-            "spec_ref": "SP10/M2",
+            "spec_ref": "SP12/M2",
             "spec_revision": 1,
             "spec_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5",
             "kind": "review",
             "out_schema": "verify-v1",
             "part": "review",
             "source": {
-              "spec_id": "SP10",
+              "spec_id": "SP12",
               "revision": 1,
               "module_id": "M2",
               "module_name": "信息传输模块类图"
@@ -4715,16 +5355,16 @@
               "满足「申请模块类图」职责：![PDF page 44 image](软件设计文档_assets/page-044-image-03.png)"
             ],
             "acceptance_sources": [
-              "SP10/M3/acceptance/1"
+              "SP12/M3/acceptance/1"
             ],
-            "spec_ref": "SP10/M3",
+            "spec_ref": "SP12/M3",
             "spec_revision": 1,
             "spec_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5",
             "kind": "implementation",
             "out_schema": "code-result-v1",
             "part": "feature",
             "source": {
-              "spec_id": "SP10",
+              "spec_id": "SP12",
               "revision": 1,
               "module_id": "M3",
               "module_name": "申请模块类图"
@@ -4773,16 +5413,16 @@
               "满足「申请模块类图」职责：![PDF page 44 image](软件设计文档_assets/page-044-image-03.png)"
             ],
             "acceptance_sources": [
-              "SP10/M3/acceptance/1"
+              "SP12/M3/acceptance/1"
             ],
-            "spec_ref": "SP10/M3",
+            "spec_ref": "SP12/M3",
             "spec_revision": 1,
             "spec_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5",
             "kind": "verification",
             "out_schema": "test-v1",
             "part": "test",
             "source": {
-              "spec_id": "SP10",
+              "spec_id": "SP12",
               "revision": 1,
               "module_id": "M3",
               "module_name": "申请模块类图"
@@ -4824,16 +5464,16 @@
               "满足「申请模块类图」职责：![PDF page 44 image](软件设计文档_assets/page-044-image-03.png)"
             ],
             "acceptance_sources": [
-              "SP10/M3/acceptance/1"
+              "SP12/M3/acceptance/1"
             ],
-            "spec_ref": "SP10/M3",
+            "spec_ref": "SP12/M3",
             "spec_revision": 1,
             "spec_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5",
             "kind": "review",
             "out_schema": "verify-v1",
             "part": "review",
             "source": {
-              "spec_id": "SP10",
+              "spec_id": "SP12",
               "revision": 1,
               "module_id": "M3",
               "module_name": "申请模块类图"
@@ -4879,17 +5519,17 @@
               "回归既有功能无退化"
             ],
             "acceptance_sources": [
-              "SP10/derived/integration-e2e",
-              "SP10/derived/integration-regression"
+              "SP12/derived/integration-e2e",
+              "SP12/derived/integration-regression"
             ],
-            "spec_ref": "SP10",
+            "spec_ref": "SP12",
             "spec_revision": 1,
             "spec_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5",
             "kind": "integration",
             "out_schema": "test-v1",
             "part": "integrate",
             "source": {
-              "spec_id": "SP10",
+              "spec_id": "SP12",
               "revision": 1,
               "module_id": "",
               "module_name": ""
@@ -4932,16 +5572,16 @@
               "启动方式、配置文件、遗留风险写清楚"
             ],
             "acceptance_sources": [
-              "SP10/derived/delivery"
+              "SP12/derived/delivery"
             ],
-            "spec_ref": "SP10",
+            "spec_ref": "SP12",
             "spec_revision": 1,
             "spec_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5",
             "kind": "delivery",
             "out_schema": "verify-v1",
             "part": "delivery",
             "source": {
-              "spec_id": "SP10",
+              "spec_id": "SP12",
               "revision": 1,
               "module_id": "",
               "module_name": ""
@@ -5019,7 +5659,7 @@
             "out_schema": "code-result-v1",
             "task_id": "T1",
             "module": "",
-            "spec_ref": "SP10",
+            "spec_ref": "SP12",
             "priority": "P0",
             "estimate": 1,
             "acceptance": [
@@ -5027,8 +5667,8 @@
               "目录结构与模板、规格存放就位"
             ],
             "acceptance_sources": [
-              "SP10/derived/engineering-skeleton",
-              "SP10/derived/engineering-skeleton"
+              "SP12/derived/engineering-skeleton",
+              "SP12/derived/engineering-skeleton"
             ],
             "kind": "foundation",
             "part": "skeleton",
@@ -5043,20 +5683,21 @@
             "role": "coder",
             "name": "T2 「用户信息管理模块类图」功能实现",
             "deps": [
-              "N5"
+              "N5",
+              "N17"
             ],
             "max_retries": 3,
             "out_schema": "code-result-v1",
             "task_id": "T2",
             "module": "用户信息管理模块类图",
-            "spec_ref": "SP10/M1",
+            "spec_ref": "SP12/M1",
             "priority": "P1",
             "estimate": 3,
             "acceptance": [
               "满足「用户信息管理模块类图」职责：![PDF page 43 image](软件设计文档_assets/page-043-image-01.png)"
             ],
             "acceptance_sources": [
-              "SP10/M1/acceptance/1"
+              "SP12/M1/acceptance/1"
             ],
             "kind": "implementation",
             "part": "feature",
@@ -5071,20 +5712,21 @@
             "role": "tester",
             "name": "T3 「用户信息管理模块类图」单元测试与回归",
             "deps": [
-              "N6"
+              "N6",
+              "N17"
             ],
             "max_retries": 3,
             "out_schema": "test-v1",
             "task_id": "T3",
             "module": "用户信息管理模块类图",
-            "spec_ref": "SP10/M1",
+            "spec_ref": "SP12/M1",
             "priority": "P1",
             "estimate": 1,
             "acceptance": [
               "满足「用户信息管理模块类图」职责：![PDF page 43 image](软件设计文档_assets/page-043-image-01.png)"
             ],
             "acceptance_sources": [
-              "SP10/M1/acceptance/1"
+              "SP12/M1/acceptance/1"
             ],
             "kind": "verification",
             "part": "test",
@@ -5101,20 +5743,22 @@
             "role": "reviewer",
             "name": "T4 「用户信息管理模块类图」代码评审",
             "deps": [
-              "N7"
+              "N7",
+              "N17",
+              "N18"
             ],
             "max_retries": 3,
             "out_schema": "verify-v1",
             "task_id": "T4",
             "module": "用户信息管理模块类图",
-            "spec_ref": "SP10/M1",
+            "spec_ref": "SP12/M1",
             "priority": "P1",
             "estimate": 1,
             "acceptance": [
               "满足「用户信息管理模块类图」职责：![PDF page 43 image](软件设计文档_assets/page-043-image-01.png)"
             ],
             "acceptance_sources": [
-              "SP10/M1/acceptance/1"
+              "SP12/M1/acceptance/1"
             ],
             "kind": "review",
             "part": "review",
@@ -5129,20 +5773,21 @@
             "role": "coder",
             "name": "T5 「信息传输模块类图」功能实现",
             "deps": [
-              "N5"
+              "N5",
+              "N17"
             ],
             "max_retries": 3,
             "out_schema": "code-result-v1",
             "task_id": "T5",
             "module": "信息传输模块类图",
-            "spec_ref": "SP10/M2",
+            "spec_ref": "SP12/M2",
             "priority": "P1",
             "estimate": 3,
             "acceptance": [
               "满足「信息传输模块类图」职责：![PDF page 44 image](软件设计文档_assets/page-044-image-01.png)"
             ],
             "acceptance_sources": [
-              "SP10/M2/acceptance/1"
+              "SP12/M2/acceptance/1"
             ],
             "kind": "implementation",
             "part": "feature",
@@ -5157,20 +5802,21 @@
             "role": "tester",
             "name": "T6 「信息传输模块类图」单元测试与回归",
             "deps": [
-              "N9"
+              "N9",
+              "N17"
             ],
             "max_retries": 3,
             "out_schema": "test-v1",
             "task_id": "T6",
             "module": "信息传输模块类图",
-            "spec_ref": "SP10/M2",
+            "spec_ref": "SP12/M2",
             "priority": "P1",
             "estimate": 1,
             "acceptance": [
               "满足「信息传输模块类图」职责：![PDF page 44 image](软件设计文档_assets/page-044-image-01.png)"
             ],
             "acceptance_sources": [
-              "SP10/M2/acceptance/1"
+              "SP12/M2/acceptance/1"
             ],
             "kind": "verification",
             "part": "test",
@@ -5187,20 +5833,22 @@
             "role": "reviewer",
             "name": "T7 「信息传输模块类图」代码评审",
             "deps": [
-              "N10"
+              "N10",
+              "N17",
+              "N18"
             ],
             "max_retries": 3,
             "out_schema": "verify-v1",
             "task_id": "T7",
             "module": "信息传输模块类图",
-            "spec_ref": "SP10/M2",
+            "spec_ref": "SP12/M2",
             "priority": "P1",
             "estimate": 1,
             "acceptance": [
               "满足「信息传输模块类图」职责：![PDF page 44 image](软件设计文档_assets/page-044-image-01.png)"
             ],
             "acceptance_sources": [
-              "SP10/M2/acceptance/1"
+              "SP12/M2/acceptance/1"
             ],
             "kind": "review",
             "part": "review",
@@ -5215,20 +5863,21 @@
             "role": "coder",
             "name": "T8 「申请模块类图」功能实现",
             "deps": [
-              "N5"
+              "N5",
+              "N17"
             ],
             "max_retries": 3,
             "out_schema": "code-result-v1",
             "task_id": "T8",
             "module": "申请模块类图",
-            "spec_ref": "SP10/M3",
+            "spec_ref": "SP12/M3",
             "priority": "P1",
             "estimate": 3,
             "acceptance": [
               "满足「申请模块类图」职责：![PDF page 44 image](软件设计文档_assets/page-044-image-03.png)"
             ],
             "acceptance_sources": [
-              "SP10/M3/acceptance/1"
+              "SP12/M3/acceptance/1"
             ],
             "kind": "implementation",
             "part": "feature",
@@ -5243,20 +5892,21 @@
             "role": "tester",
             "name": "T9 「申请模块类图」单元测试与回归",
             "deps": [
-              "N12"
+              "N12",
+              "N17"
             ],
             "max_retries": 3,
             "out_schema": "test-v1",
             "task_id": "T9",
             "module": "申请模块类图",
-            "spec_ref": "SP10/M3",
+            "spec_ref": "SP12/M3",
             "priority": "P1",
             "estimate": 1,
             "acceptance": [
               "满足「申请模块类图」职责：![PDF page 44 image](软件设计文档_assets/page-044-image-03.png)"
             ],
             "acceptance_sources": [
-              "SP10/M3/acceptance/1"
+              "SP12/M3/acceptance/1"
             ],
             "kind": "verification",
             "part": "test",
@@ -5273,20 +5923,22 @@
             "role": "reviewer",
             "name": "T10 「申请模块类图」代码评审",
             "deps": [
-              "N13"
+              "N13",
+              "N17",
+              "N18"
             ],
             "max_retries": 3,
             "out_schema": "verify-v1",
             "task_id": "T10",
             "module": "申请模块类图",
-            "spec_ref": "SP10/M3",
+            "spec_ref": "SP12/M3",
             "priority": "P1",
             "estimate": 1,
             "acceptance": [
               "满足「申请模块类图」职责：![PDF page 44 image](软件设计文档_assets/page-044-image-03.png)"
             ],
             "acceptance_sources": [
-              "SP10/M3/acceptance/1"
+              "SP12/M3/acceptance/1"
             ],
             "kind": "review",
             "part": "review",
@@ -5303,13 +5955,14 @@
             "deps": [
               "N8",
               "N11",
-              "N14"
+              "N14",
+              "N17"
             ],
             "max_retries": 3,
             "out_schema": "test-v1",
             "task_id": "T11",
             "module": "",
-            "spec_ref": "SP10",
+            "spec_ref": "SP12",
             "priority": "P0",
             "estimate": 2,
             "acceptance": [
@@ -5317,8 +5970,8 @@
               "回归既有功能无退化"
             ],
             "acceptance_sources": [
-              "SP10/derived/integration-e2e",
-              "SP10/derived/integration-regression"
+              "SP12/derived/integration-e2e",
+              "SP12/derived/integration-regression"
             ],
             "kind": "integration",
             "part": "integrate",
@@ -5333,20 +5986,21 @@
             "role": "architect",
             "name": "T12 交付清单与上线说明",
             "deps": [
-              "N15"
+              "N15",
+              "N17"
             ],
             "max_retries": 3,
             "out_schema": "verify-v1",
             "task_id": "T12",
             "module": "",
-            "spec_ref": "SP10",
+            "spec_ref": "SP12",
             "priority": "P1",
             "estimate": 1,
             "acceptance": [
               "启动方式、配置文件、遗留风险写清楚"
             ],
             "acceptance_sources": [
-              "SP10/derived/delivery"
+              "SP12/derived/delivery"
             ],
             "kind": "delivery",
             "part": "delivery",
@@ -5357,6 +6011,48 @@
           },
           {
             "id": "N17",
+            "type": "approval",
+            "role": "human",
+            "name": "技术方案评审",
+            "deps": [
+              "N5"
+            ],
+            "max_retries": 0,
+            "review_items": [
+              "模块划分与职责边界是否清晰",
+              "接口、数据结构与错误处理约定是否完整",
+              "技术路线与依赖选择是否可行",
+              "设计是否覆盖需求及验收标准",
+              "关键技术风险与测试要点是否已识别"
+            ],
+            "return_to": "N4",
+            "part": "review",
+            "part_label": "代码评审"
+          },
+          {
+            "id": "N18",
+            "type": "approval",
+            "role": "human",
+            "name": "测试结果审核",
+            "deps": [
+              "N7",
+              "N10",
+              "N13"
+            ],
+            "max_retries": 0,
+            "review_items": [
+              "必需的单元、集成和回归测试是否均已执行",
+              "通过、失败和跳过数量是否清晰，失败项是否附有证据",
+              "需求验收标准是否都有对应测试覆盖",
+              "是否存在未处理的阻断级失败或未说明的跳过项",
+              "测试环境和结果来源是否明确、可复现"
+            ],
+            "return_to": "N7",
+            "part": "review",
+            "part_label": "代码评审"
+          },
+          {
+            "id": "N19",
             "type": "condition",
             "role": "qa",
             "name": "质量门判定",
@@ -5369,12 +6065,12 @@
             "part_label": "测试验证"
           },
           {
-            "id": "N18",
+            "id": "N20",
             "type": "agent",
             "role": "qa",
             "name": "回归测试",
             "deps": [
-              "N17"
+              "N19"
             ],
             "max_retries": 2,
             "out_schema": "test-v1",
@@ -5382,12 +6078,12 @@
             "part_label": "测试验证"
           },
           {
-            "id": "N19",
+            "id": "N21",
             "type": "agent",
             "role": "coder",
             "name": "针对性修复与重构",
             "deps": [
-              "N17"
+              "N19"
             ],
             "max_retries": 2,
             "out_schema": "code-result-v1",
@@ -5395,13 +6091,13 @@
             "part_label": "功能实现"
           },
           {
-            "id": "N20",
+            "id": "N22",
             "type": "agent",
             "role": "qa",
             "name": "合并验证",
             "deps": [
-              "N18",
-              "N19"
+              "N20",
+              "N21"
             ],
             "max_retries": 2,
             "out_schema": "verify-v1",
@@ -5410,12 +6106,25 @@
             "part_label": "集成验收"
           },
           {
-            "id": "N21",
+            "id": "N23",
+            "type": "agent",
+            "role": "tester",
+            "name": "集成测试执行与结果汇总",
+            "deps": [
+              "N22"
+            ],
+            "max_retries": 2,
+            "out_schema": "test-v1",
+            "part": "test",
+            "part_label": "测试验证"
+          },
+          {
+            "id": "N24",
             "type": "approval",
             "role": "human",
             "name": "交付审核",
             "deps": [
-              "N20"
+              "N23"
             ],
             "max_retries": 0,
             "review_items": [
@@ -5424,17 +6133,17 @@
               "交付内容是否齐全并符合需求",
               "遗留问题与风险是否已说明"
             ],
-            "return_to": "N20",
+            "return_to": "N23",
             "part": "delivery",
             "part_label": "交付"
           },
           {
-            "id": "N22",
+            "id": "N25",
             "type": "end",
             "role": "system",
             "name": "交付完成",
             "deps": [
-              "N21"
+              "N24"
             ],
             "max_retries": 0,
             "part": "delivery",
@@ -5460,6 +6169,14 @@
           },
           {
             "source": "N5",
+            "target": "N17"
+          },
+          {
+            "source": "N5",
+            "target": "N6"
+          },
+          {
+            "source": "N17",
             "target": "N6"
           },
           {
@@ -5467,7 +6184,15 @@
             "target": "N7"
           },
           {
+            "source": "N17",
+            "target": "N7"
+          },
+          {
             "source": "N7",
+            "target": "N8"
+          },
+          {
+            "source": "N17",
             "target": "N8"
           },
           {
@@ -5475,7 +6200,15 @@
             "target": "N9"
           },
           {
+            "source": "N17",
+            "target": "N9"
+          },
+          {
             "source": "N9",
+            "target": "N10"
+          },
+          {
+            "source": "N17",
             "target": "N10"
           },
           {
@@ -5483,7 +6216,15 @@
             "target": "N11"
           },
           {
+            "source": "N17",
+            "target": "N11"
+          },
+          {
             "source": "N5",
+            "target": "N12"
+          },
+          {
+            "source": "N17",
             "target": "N12"
           },
           {
@@ -5491,7 +6232,15 @@
             "target": "N13"
           },
           {
+            "source": "N17",
+            "target": "N13"
+          },
+          {
             "source": "N13",
+            "target": "N14"
+          },
+          {
+            "source": "N17",
             "target": "N14"
           },
           {
@@ -5507,44 +6256,80 @@
             "target": "N15"
           },
           {
+            "source": "N17",
+            "target": "N15"
+          },
+          {
             "source": "N15",
             "target": "N16"
           },
           {
-            "source": "N16",
-            "target": "N17"
+            "source": "N17",
+            "target": "N16"
           },
           {
-            "source": "N17",
-            "target": "N18",
-            "label": "true"
+            "source": "N7",
+            "target": "N18"
           },
           {
-            "source": "N17",
-            "target": "N19",
-            "label": "false"
+            "source": "N10",
+            "target": "N18"
+          },
+          {
+            "source": "N13",
+            "target": "N18"
           },
           {
             "source": "N18",
-            "target": "N20"
+            "target": "N8"
+          },
+          {
+            "source": "N18",
+            "target": "N11"
+          },
+          {
+            "source": "N18",
+            "target": "N14"
+          },
+          {
+            "source": "N16",
+            "target": "N19"
           },
           {
             "source": "N19",
-            "target": "N20"
+            "target": "N20",
+            "label": "true"
+          },
+          {
+            "source": "N19",
+            "target": "N21",
+            "label": "false"
           },
           {
             "source": "N20",
-            "target": "N21"
+            "target": "N22"
           },
           {
             "source": "N21",
             "target": "N22"
+          },
+          {
+            "source": "N22",
+            "target": "N23"
+          },
+          {
+            "source": "N23",
+            "target": "N24"
+          },
+          {
+            "source": "N24",
+            "target": "N25"
           }
         ]
       },
-      "base_version": "v3",
+      "base_version": "v5",
       "dirty": false,
-      "updated_at": "2026-11-30T18:16:07"
+      "updated_at": "2026-12-01T10:22:13"
     }
   }
 }

@@ -105,7 +105,7 @@ check(any(n["id"] == "N90" for n in r3["draft"]["definition"]["nodes"]), "新增
 code, r4 = call("/api/workflows/%s/publish" % wid, {"note": "需求生成 v2"})
 check(code == 200 and r4.get("ok"), "发布新版本（%s）" % r4.get("version"))
 
-print("\n[5] 启动 → 两个关键审核 → 完成 → 归档")
+print("\n[5] 启动 → 需求/技术方案/测试结果/交付审核 → 完成 → 归档")
 code, r5 = call("/api/workflows/%s/runs" % wid, {"speed": 12, "demo": False, "qa_mode": "pass"})
 check(code == 200 and r5.get("ok"), "按草稿启动运行")
 run_id = r5.get("run_id")
@@ -129,9 +129,9 @@ while time.time() < deadline:
     if st in ("SUCCESS", "FAILED", "CANCELLED"):
         break
     time.sleep(0.25)
-check(len(seen_approvals) == 2,
-      "两次关键审核都到点暂停（实际 %d）" % len(seen_approvals))
-check(st == "SUCCESS", "两次审核后运行成功结束（当前 %s）" % st)
+check(len(seen_approvals) == 4,
+      "四次关键审核都到点暂停（实际 %d）" % len(seen_approvals))
+check(st == "SUCCESS", "四次审核后运行成功结束（当前 %s）" % st)
 
 print("\n[6] 历史查看")
 code, hl = call("/api/runs")

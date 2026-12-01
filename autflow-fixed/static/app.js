@@ -1381,10 +1381,24 @@ function approvalReviewHTML(n) {
   const ancestors = approvalAncestors(n);
   const direct = new Set(n.deps || []);
   const evidence = ancestors.filter(x => x.output || direct.has(x.id));
+  const isTestReview = /测试结果审核/.test(String(n.name || ''));
+  const testExecutor = app.run && (app.run.agent || app.run.mode);
+  const testExecutorNote = isTestReview
+    ? `<div class="approval-review-note">测试执行器：${testExecutor === 'mock'
+      ? '模拟模式（结果不代表实际运行）'
+      : esc(testExecutor || '运行记录未标注')}。请展开下方测试节点，核对命令、数量、验收结果和失败证据。</div>`
+    : '';
   const evidenceHTML = evidence.length ? evidence.map(x => {
     const status = (STATUS[x.status] && STATUS[x.status].label) || x.status || '未知';
+    const task = isTestReview && x.task_id
+      ? taskRows().find(item => item.id === x.task_id) : null;
+    const testPlan = task ? `<div class="approval-review-note">
+      测试任务计划（不是执行证明）：${esc(task.how || task.what || '未提供测试方式')}
+      ${(task.files || []).length ? `<div>涉及文件：${task.files.map(esc).join('、')}</div>` : ''}
+    </div>` : '';
     return `<details class="approval-evidence" ${direct.has(x.id) ? 'open' : ''}>
       <summary><span>${esc(x.id)} · ${esc(x.name || '前置节点')}</span><span>${esc(status)}</span></summary>
+      ${testPlan}
       ${x.output ? outputBlock(x.output)
         : `<div class="pending-box">该前置节点尚无产出内容（${esc(status)}）。</div>`}
     </details>`;
@@ -1394,6 +1408,7 @@ function approvalReviewHTML(n) {
     <div class="approval-review-label">本次需要你核对</div>
     ${checklist}
     ${taskList}
+    ${testExecutorNote}
     <div class="approval-review-label">前置审核依据</div>
     ${evidenceHTML}
     <div class="approval-review-note">请结合以上检查项和前置结果决定通过或退回；退回时请填写具体修改意见。</div>
@@ -1492,7 +1507,7 @@ function approvalChecklistDetailKind(item) {
 
 function approvalEvidenceMatches(source, kind) {
   const name = String(source.name || '');
-  if (kind === 'testing') return /测试|回归|验收|QA/i.test(name);
+  if (kind === 'testing') return /测试|回归|验收|QA|集成|验证|integration|test/i.test(name);
   if (kind === 'review') return /评审|安全|合规/i.test(name);
   if (kind === 'delivery') return /交付|合并|归档/i.test(name);
   if (kind === 'risk') return /风险|安全|合规|评审/i.test(name);
@@ -1532,6 +1547,14 @@ function outputBlock(o) {
     const p = o.passed == null ? '—' : o.passed, t = o.total == null ? '—' : o.total;
     push('测试结果', `${p} / ${t} 通过`);
   }
+  if (o.failed != null) push('失败数量', esc(String(o.failed)));
+  else if (o.total != null && o.passed != null) {
+    const failed = Math.max(0, Number(o.total) - Number(o.passed) - Number(o.skipped || 0));
+    if (Number.isFinite(failed)) push('失败数量（按总数推算）', esc(String(failed)));
+  }
+  if (o.skipped != null) push('跳过数量', esc(String(o.skipped)));
+  else if (o.total != null) push('跳过数量', '产物未提供');
+  if (o.duration_ms != null) push('测试耗时', esc(String(o.duration_ms)) + ' ms');
   if (o.command) push('测试命令', `<span class="mono">${esc(String(o.command))}</span>`);
   if (o.merged != null) push('已合并', o.merged ? '是' : '否');
   if (o.security_score != null) push('安全评分', esc(String(o.security_score)));
@@ -1541,7 +1564,8 @@ function outputBlock(o) {
   if (Array.isArray(o.acceptance_results) && o.acceptance_results.length) {
     push('验收结果', o.acceptance_results.map(r =>
       `<div class="${r.status === 'pass' ? 'acc-pass' : (r.status === 'fail' ? 'acc-fail' : '')}">${
-        r.status === 'pass' ? '✓ ' : (r.status === 'fail' ? '✗ ' : '· ')}${esc(r.criterion || '')}</div>`).join(''));
+        r.status === 'pass' ? '✓ ' : (r.status === 'fail' ? '✗ ' : '· ')}${esc(r.criterion || '')}${
+          r.evidence ? `<div class="mono">${esc(String(r.evidence))}</div>` : ''}</div>`).join(''));
   }
   const table = rows.length
     ? `<div class="kv out-kv">${rows.map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`).join('')}</div>`

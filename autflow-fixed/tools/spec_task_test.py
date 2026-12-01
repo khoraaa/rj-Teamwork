@@ -94,6 +94,39 @@ def main():
 
     valid, errors, _, _ = server.validate_workflow(definition)
     check(valid, "任务清单与 DAG 节点一一对应")
+    technical_review = next((n for n in definition["nodes"]
+                             if n.get("name") == "技术方案评审"), None)
+    test_review = next((n for n in definition["nodes"]
+                        if n.get("name") == "测试结果审核"), None)
+    design_node = next((n for n in definition["nodes"]
+                        if n.get("role") == "architect" and not n.get("task_id")), None)
+    task_nodes = {n.get("task_id"): n for n in definition["nodes"] if n.get("task_id")}
+    design_task_ids = [t["id"] for t in tasks if t.get("phase") == "设计"]
+    coding_task_ids = [t["id"] for t in tasks if t.get("phase") == "编码"]
+    verification_task_ids = [t["id"] for t in tasks if t.get("kind") == "verification"]
+    review_task_ids = [t["id"] for t in tasks if t.get("kind") == "review"]
+    check(bool(technical_review and design_node
+               and technical_review.get("return_to") == design_node["id"]),
+          "技术方案评审退回模板架构设计节点")
+    check(bool(technical_review and design_task_ids
+               and set(task_nodes[t]["id"] for t in design_task_ids)
+               <= set(technical_review.get("deps") or [])),
+          "技术方案评审等待所有设计阶段任务完成")
+    check(bool(technical_review and coding_task_ids
+               and all(technical_review["id"] in (task_nodes[t].get("deps") or [])
+                       for t in coding_task_ids)),
+          "所有编码任务都等待技术方案评审通过")
+    check(bool(test_review and verification_task_ids
+               and set(task_nodes[t]["id"] for t in verification_task_ids)
+               <= set(test_review.get("deps") or [])),
+          "测试结果审核等待所有模块测试完成")
+    check(bool(test_review and review_task_ids
+               and all(test_review["id"] in (task_nodes[t].get("deps") or [])
+                       for t in review_task_ids)),
+          "所有模块代码评审都等待测试结果审核通过")
+    check(bool(test_review and test_review.get("return_to")
+               in set(task_nodes[t]["id"] for t in verification_task_ids)),
+          "测试结果审核退回到测试任务")
     rollback_nodes = [n for n in definition["nodes"] if n.get("rollback_to")]
     check(rollback_nodes, "测试任务带有显式 rollback_to 映射")
     check(all(next(x for x in definition["nodes"] if x["id"] == n["rollback_to"])
