@@ -48,6 +48,9 @@ from service import add
 
 
 class TestAdd(unittest.TestCase):
+    def test_ac1_add(self):
+        self.assertEqual(add(1, 2), 3)
+
     def test_add(self):
         self.assertEqual(add(1, 2), 3)
 
@@ -91,8 +94,15 @@ class FakeLLM(BaseHTTPRequestHandler):
         with FakeLLM.lock:
             FakeLLM.calls += 1
 
-        if kind in ("verification", "review", "integration"):
-            body = {"content": "测试与评审由执行器实跑，见 pytest 输出。"}
+        if kind == "verification":
+            if tool_rounds == 0:
+                return self._tool("write_file", {
+                    "path": "tests/test_service.py", "content": TEST_PY})
+            return self._tool("finish", {
+                "summary": "已生成 AC-1 加法用例",
+                "files": ["tests/test_service.py"]})
+        if kind in ("review", "integration"):
+            body = {"content": "测试与评审由结构化报告执行。"}
             return self._send(body)
 
         if tool_rounds == 0:
@@ -376,13 +386,17 @@ def end_to_end(llm_url):
         mk(agent_tpl, "T1", name="跑测试", role="tester", deps=["C1"], kind="verification",
            out_schema="test-v1", timeout=90, acceptance=["add(1,2)==3"], task_id=None,
            task_title=None, files=[], steps=[]),
-        mk(end_tpl, "E", name="结束", role="system", deps=["T1"]),
+        mk(agent_tpl, "R1", name="读取测试报告评审", role="reviewer", deps=["T1"],
+           kind="review", out_schema="verify-v1", timeout=90,
+           acceptance=["add(1,2)==3"], task_id=None, files=[], steps=[]),
+        mk(end_tpl, "E", name="结束", role="system", deps=["R1"]),
     ]
     definition = dict(base_def, workflow_id="wf_llm_e2e", name="LLM 端到端", version="v1",
                       nodes=new_nodes,
                       edges=[{"source": "S", "target": "C1", "label": ""},
                              {"source": "C1", "target": "T1", "label": ""},
-                             {"source": "T1", "target": "E", "label": ""}])
+                             {"source": "T1", "target": "R1", "label": ""},
+                             {"source": "R1", "target": "E", "label": ""}])
     code, saved = call("/api/workflows/wf_login_001", {"definition": definition}, method="PUT")
     check(code == 200 and saved.get("ok"), "自定义草稿保存成功（含 tester 节点）")
 
@@ -390,8 +404,15 @@ def end_to_end(llm_url):
     check(code == 200 and started.get("ok"), "运行已启动（agent=llm）")
     run_id = started.get("run_id")
 
-    snap = wait_until(lambda s: s["run"]["status"] in ("SUCCESS", "FAILED", "WAITING_HUMAN"),
-                      timeout=120)
+    def advance(s):
+        if s["run"]["status"] == "WAITING_REVIEW":
+            for node in s.get("nodes") or []:
+                if node.get("status") == "WAITING_REVIEW":
+                    call("/api/nodes/%s/test-review" % node["id"],
+                         {"decision": "approve", "comment": "审查通过"})
+        return s["run"]["status"] in ("SUCCESS", "FAILED", "WAITING_HUMAN")
+
+    snap = wait_until(advance, timeout=120)
     status = (snap or {}).get("run", {}).get("status")
     check(status == "SUCCESS", "运行以 SUCCESS 结束（实际 %s）" % status)
     check(FakeLLM.calls >= 4, "假模型确实收到多轮工具调用（%d 次）" % FakeLLM.calls)
@@ -407,12 +428,23 @@ def end_to_end(llm_url):
     check(t1.get("status") == "SUCCESS", "T1 测试节点成功")
     check((out2.get("passed") or 0) >= 2, "测试节点记录了真实通过数（%s）" % out2.get("passed"))
     check((out2.get("total") or 0) >= 2, "测试节点记录了真实用例总数（%s）" % out2.get("total"))
+    check((out2.get("test_report") or {}).get("coverage"),
+          "测试节点保存了验收覆盖映射")
+    check(bool(out2.get("test_report_path")), "测试节点给评审留下结构化报告路径")
     check(("pytest" in (out2.get("command") or ""))
           or ("unittest" in (out2.get("command") or "")),
           "测试命令来自真实探测：%s" % out2.get("command"))
     check(("passed" in (out2.get("output_tail") or ""))
+          or ("PASSED " in (out2.get("output_tail") or ""))
           or ("Ran " in (out2.get("output_tail") or "")),
           "带回测试原始输出片段")
+    r1 = nodes_now.get("R1") or {}
+    out3 = r1.get("output") or {}
+    check(r1.get("status") == "SUCCESS", "评审节点成功")
+    check(out3.get("merged") is True and out3.get("regression") == "pass",
+          "评审节点只读结构化报告并判定通过")
+    check((out3.get("report_summary") or {}).get("passed") == 3,
+          "评审带回了报告中的通过数")
 
     code, files = call("/api/runs/%s/files" % run_id)
     paths = [f["path"] for f in (files.get("files") or [])]

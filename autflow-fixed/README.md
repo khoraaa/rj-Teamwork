@@ -269,7 +269,7 @@ node tools/browser_e2e.js
 ```
 
 浏览器套件会实际注入网络中断，确认红色故障条出现、恢复后可继续操作；不会再依赖 Node DOM 桩
-推断页面行为。全量验收现为 24 个套件；新增套件覆盖规格稳定引用、PM 完整任务契约、
+推断页面行为。全量验收现为 25 个套件；新增套件覆盖规格稳定引用、PM 完整任务契约、
 任务级 schema、任务清单与 DAG 的一致性，以及**真实模型链路**（`llm_tool_test`：假 OpenAI 端点
 下发 `write_file`/`run_command`/`finish`，验证工作区里真的落盘、测试阶段真的执行并回报通过数）。
 
@@ -520,12 +520,53 @@ python tools/demo_matrix.py
 
 \---
 
+## 阶段 3 测试单元：生成、审查、执行、报告
+
+Verification 节点不再由 ToolAgent 一次完成“读代码、写测试、跑测试”。执行路径拆成：
+
+1. `TestGenAgent` 只读业务代码，把测试写入 `.autflow/test_staging/<node>/attempt-N/`；
+2. 节点进入 `WAITING_REVIEW`，右栏直接展示 staging 测试、用例 ↔ 验收 ID 映射和未覆盖条款；
+3. 人工点 **通过并执行** 后，`TestRunnerAgent` 才把测试落盘并启动独立 pytest 子进程；
+   点 **带反馈重试** 则只让 TestGenAgent 重写测试；
+4. 执行结果写入工作区根目录 `test_report.json`，同时按节点保存
+   `.autflow/reports/<node>.json`，避免并行模块互相覆盖；
+5. 评审节点只读结构化报告，不解析控制台文本。
+
+测试生成 Prompt 强制用例函数名带验收 ID（如 `test_ac3_register_success`），也接受
+`# acceptance: AC-3`。缺失映射会显示“有未验证的验收条款”，并在报告
+`uncovered_acceptance` 中列出。
+
+错误按稳定错误码分流：
+
+| 错误码 | 触发条件 | 处理 |
+|---|---|---|
+| `FAILED_ENV` | AST + `find_spec` 发现缺包，或运行期 `ModuleNotFoundError` | 阻断并转人工，不回退业务代码 |
+| `FAILED_TEST` | 测试语法、导入符号或收集错误 | 只退回 TestGenAgent |
+| `FAILED_ASSERTION` | pytest 退出码 1 | 回退最近实现节点，并携带真实报错 |
+| `FAILED_TIMEOUT` | 默认 60 秒超时 | 强制终止进程树并转人工，不自动回退 |
+| `FAILED_COVERAGE` | 有验收条款没有用例映射 | 只重写测试 |
+
+回退上下文固定取 pytest 输出最后 50 行并写入重写节点 Prompt。同一测试节点连续回退
+3 次后触发 `test.circuit_open`，流程进入 `WAITING_HUMAN`。节点可配置
+`test_timeout`、`max_rollbacks` 和 `test_command`。
+
+生产测试执行需要 pytest。应用本身仍只依赖 Python 标准库；建议用项目虚拟环境运行测试：
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install pytest
+.venv/bin/python tools/test_unit_acceptance_test.py
+```
+
+\---
+
 ## 4\. 状态机与质量门
 
-节点状态：`PENDING → READY → RUNNING → SUCCESS / FAILED / WAITING\_HUMAN`，
+节点状态：`PENDING → READY → RUNNING → SUCCESS / FAILED / WAITING\_HUMAN`；
+测试节点额外经过 `RUNNING（生成）→ WAITING\_REVIEW → RUNNING（执行）→ SUCCESS`，
 分支未命中为 `SKIPPED`，上游未成功为 `BLOCKED`，人工取消为 `CANCELLED`，
 崩溃恢复后执行状态不确定的节点为 `UNCERTAIN`（待核对）。
-运行状态：`IDLE / RUNNING / PAUSED / WAITING\_HUMAN / SUCCESS / FAILED / CANCELLED`，
+运行状态：`IDLE / RUNNING / PAUSED / WAITING\_HUMAN / WAITING\_REVIEW / SUCCESS / FAILED / CANCELLED`，
 重启恢复后的核对期为 `RECONCILING`（待核对）。
 
 质量门：**格式门**（输出 schema）→ **编译门**（语法/依赖）→ **评审门**（评分阈值）→ **人工门**（签署）。
@@ -580,6 +621,8 @@ python tools/demo_matrix.py
 |POST|`/api/plan/{sid}/cancel`|中止讨论（已完成的会话不受影响）|
 |POST|`/api/specs/import`|设计规格文档导入（`{"text":"...","name":"规格.md"}`），Markdown / 纯文本 / JSON 都认，返回解析出的 `spec` 与 `trace`|
 |POST|`/api/nodes/{id}/approval`|人工审批（approve / reject，可带 `comment`）|
+|GET|`/api/nodes/{id}/test-review`|读取测试 staging 代码、验收映射、执行报告和回退现场|
+|POST|`/api/nodes/{id}/test-review`|测试代码人工门：`{"decision":"approve"}` 放行执行；`{"decision":"reject","comment":"..."}` 带反馈重写|
 |GET|`/api/workflow`|当前运行所绑定的定义与校验结果（兼容路径）|
 |POST|`/api/validate`|对任意图做 DAG 校验，返回错误列表|
 |POST|`/api/run/start` \| `pause` \| `resume` \| `cancel` \| `reset`|运行控制（`start` 用当前草稿并先校验；`resume` 在恢复核对后继续）|
@@ -593,7 +636,7 @@ python tools/demo_matrix.py
 
 | 脚本 | 覆盖 | 断言数 |
 |-|-|-|
-| `python tools/acceptance_runner.py` | 隔离式全量验收编排、环境记录、日志与报告 | 24 套件 |
+| `python tools/acceptance_runner.py` | 隔离式全量验收编排、环境记录、日志与报告 | 25 套件 |
 | `python tools/spec_task_test.py` | 规格稳定 ID/版本、PM 任务契约、任务级 schema、清单与 DAG 一致性、预览只读性、模板差异、编排 API | 34 |
 | `python tools/e2e_acceptance.py` | 需求生成、编辑、校验、发布、运行、SSE 续接、退回指定节点、双审核、历史 | 54 |
 | `python tools/approval_gate_test.py` | 三套模板双审核、审核期间下游不执行、退回指定节点、上游不重跑、审核历史 | 39 |
@@ -605,6 +648,7 @@ python tools/demo_matrix.py
 | `python tools/graph_edit_test.py` | 结构改图后跑通（删节点 / 插节点 / 改连线）+ 单分支拦截 | 14 |
 | `python tools/generate_test.py` | 需求生成 + 编辑/发布/启动 + 双审核 + 历史归档 | 43 |
 | `python tools/executor_test.py` | 可替换执行器 / 超时重试 / 持续超时转人工 / 错误分类 / 取消 | 22 |
+| `python tools/test_unit_acceptance_test.py` | 阶段 3：测试 staging 不执行、人工放行、环境阻断、断言/测试错误分级、进程树超时、50 行现场、三次熔断、验收覆盖、JSON 报告评审 | 14 |
 | `python tools/agent_async_test.py` | 慢执行器不阻塞接口与调度（异步执行 / 超时 / 取消） | 14 |
 | `python tools/recovery_test.py` | 运行中杀进程 → 重启恢复（RECONCILING / UNCERTAIN）→ 核对后跑完归档 | 14 |
 | `python tools/code_preview_test.py` | 子步骤代码查看 API：读工作区真实文件、缺失时生成一次并缓存、空内容带 finish_reason、越界路径拒绝且不生成、历史运行按自己的目录读、响应带符号索引（缩进/花括号两种策略）、默认模拟执行、子步骤只返回自己的符号、whole=1 返回整份文件、整文件模式可切换任务内任意文件、拒绝任务外路径、默认不调用模型 | 16 |

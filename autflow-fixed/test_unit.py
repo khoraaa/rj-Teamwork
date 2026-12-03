@@ -1,0 +1,1017 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+"""Verification 节点：测试生成、人工审查、隔离执行和结构化报告。
+
+这个模块刻意把测试单元的四个阶段分开：
+
+1. ``TestGenAgent`` 只读代码、把测试写入 staging，不执行任何命令；
+2. 编排器把节点挂到 WAITING_REVIEW，人工放行后才进入下一步；
+3. ``TestRunnerAgent`` 将 staging 落到工作区，用独立子进程跑 pytest；
+4. ``review_report`` 只读 ``test_report.json``，给阶段 4 的评审节点提供证据。
+
+测试失败时会保留最后 50 行真实输出，供定向重写使用。环境缺失、超时和测试代码
+错误不会被混成一个模糊的“测试失败”。
+"""
+
+import ast
+import importlib.util
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import xml.etree.ElementTree as ET
+
+
+DEFAULT_TEST_TIMEOUT = 60
+DEFAULT_MAX_ROLLBACKS = 3
+REWORK_LINES = 50
+STAGE_DIRNAME = ".autflow/test_staging"
+REPORT_NAME = "test_report.json"
+
+
+def acceptance_spec(task):
+    """把任务验收条款归一为稳定 ID：AC-1、AC-2……。
+
+    规格出处仍原样保留，ID 用于测试函数名、JSON 报告和评审门之间的稳定关联。
+    """
+    criteria = list((task or {}).get("acceptance") or [])
+    sources = list((task or {}).get("acceptance_sources") or [])
+    out = []
+    for i, text in enumerate(criteria):
+        out.append({
+            "id": "AC-%d" % (i + 1),
+            "text": str(text),
+            "source": str(sources[i]) if i < len(sources) else "",
+        })
+    return out
+
+
+def acceptance_ids(task):
+    return [item["id"] for item in acceptance_spec(task)]
+
+
+def last_lines(text, limit=REWORK_LINES):
+    lines = str(text or "").splitlines()
+    return "\n".join(lines[-limit:])
+
+
+def _safe_name(value):
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", str(value or "node"))[:80]
+
+
+def stage_dir(workspace, node_id, attempt=1):
+    root = os.path.abspath(workspace)
+    path = os.path.join(root, *STAGE_DIRNAME.split("/"), _safe_name(node_id),
+                        "attempt-%d" % max(1, int(attempt or 1)))
+    if path != root and not path.startswith(root + os.sep):
+        raise ValueError("staging 路径越界")
+    return path
+
+
+def _copy_workspace(source, destination):
+    ignored = {".git", ".autflow", "__pycache__", "node_modules", ".venv", "venv"}
+
+    def ignore(_dir, names):
+        return [name for name in names if name in ignored or name.endswith(".pyc")]
+
+    os.makedirs(os.path.dirname(destination), exist_ok=True)
+    shutil.copytree(source, destination, ignore=ignore)
+
+
+def _read_text(path):
+    with open(path, "r", encoding="utf-8", errors="replace") as stream:
+        return stream.read()
+
+
+def _relative_file(root, rel):
+    value = str(rel or "").replace("\\", "/")
+    if not value or value.startswith("/") or re.match(r"^[A-Za-z]:", value):
+        raise ValueError("测试文件必须是工作区相对路径：%s" % value)
+    parts = [part for part in value.split("/") if part not in ("", ".")]
+    if any(part == ".." for part in parts):
+        raise ValueError("测试文件不能跳出工作区：%s" % value)
+    root = os.path.abspath(root)
+    target = os.path.abspath(os.path.join(root, *parts))
+    if target != root and not target.startswith(root + os.sep):
+        raise ValueError("测试文件路径越界：%s" % value)
+    return target, "/".join(parts)
+
+
+def _write_json(path, payload):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as stream:
+        json.dump(payload, stream, ensure_ascii=False, indent=2)
+        stream.write("\n")
+    os.replace(tmp, path)
+
+
+def _write_manifest(stage, files, task, node):
+    payload = {
+        "node_id": node.get("id"),
+        "task_id": node.get("task_id"),
+        "acceptance": acceptance_spec(task),
+        "files": files,
+        "created_at": time.time(),
+    }
+    _write_json(os.path.join(stage, "manifest.json"), payload)
+    return payload
+
+
+def load_manifest(stage):
+    path = os.path.join(stage, "manifest.json")
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as stream:
+            value = json.load(stream)
+        return value if isinstance(value, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def scan_acceptance_map(sources):
+    """从真实测试源码提取“用例 → 验收 ID”映射。
+
+    支持 ``test_ac3_register_success``、``test_ac_3`` 和
+    ``# acceptance: AC-3`` 三种写法。返回的 code 行号可用于人工审查。
+    """
+    mapping = {}
+    for file_name, code in (sources or {}).items():
+        try:
+            tree = ast.parse(code)
+        except SyntaxError:
+            continue
+        lines = code.splitlines()
+        functions = [node for node in ast.walk(tree)
+                     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                     and node.name.startswith("test")]
+        for node in functions:
+            ids = []
+            match = re.search(r"(?i)test_ac_?(\d+)(?:_|$)", node.name)
+            if match:
+                ids.append("AC-%d" % int(match.group(1)))
+            line_no = int(getattr(node, "lineno", 1))
+            # 只认紧贴在函数上方的注释，不能把上一个用例的标记串到下一个用例。
+            index = line_no - 2
+            while index >= 0:
+                stripped = lines[index].strip()
+                if stripped.startswith("@"):
+                    index -= 1
+                    continue
+                if not stripped.startswith("#"):
+                    break
+                match = re.search(
+                    r"(?i)#\s*acceptance\s*:\s*AC[-_ ]?(\d+)", stripped)
+                if match:
+                    ids.append("AC-%d" % int(match.group(1)))
+                index -= 1
+            ids = sorted(set(ids), key=lambda value: int(value.split("-")[1]))
+            if ids:
+                mapping.setdefault(file_name, []).append({
+                    "case_id": node.name,
+                    "acceptance_ids": ids,
+                    "line": line_no,
+                })
+    return mapping
+
+
+def uncovered_acceptance(task, cases):
+    covered = {
+        item.get("acceptance_id")
+        for item in (cases or [])
+        if item.get("acceptance_id")
+    }
+    return [
+        item for item in acceptance_spec(task)
+        if item["id"] not in covered
+    ]
+
+
+def _python_files(root, limit=240):
+    out = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [
+            name for name in dirnames
+            if name not in {".git", ".autflow", "__pycache__", "node_modules", ".venv", "venv"}
+        ]
+        for name in filenames:
+            if not name.endswith(".py"):
+                continue
+            full = os.path.join(dirpath, name)
+            rel = os.path.relpath(full, root).replace("\\", "/")
+            out.append((rel, full))
+            if len(out) >= limit:
+                return out
+    return out
+
+
+def _local_module(root, module):
+    parts = str(module or "").split(".")
+    if not parts or not parts[0]:
+        return False
+    bases = ["", "src", "lib", "app"]
+    for base in bases:
+        rel = os.path.join(base, *parts) if base else os.path.join(*parts)
+        if os.path.isfile(os.path.join(root, rel + ".py")):
+            return True
+        if os.path.isfile(os.path.join(root, rel, "__init__.py")):
+            return True
+        if os.path.isdir(os.path.join(root, rel)):
+            return True
+    # 测试常把 src/app 临时加入 sys.path；按文件基名识别这种本地导入。
+    target = parts[0] + ".py"
+    for _rel, full in _python_files(root):
+        if os.path.basename(full) == target:
+            return True
+    return False
+
+
+def environment_preflight(workspace, extra_files=None):
+    """用 AST + find_spec 检查导入，并区分语法错误与环境缺包。
+
+    返回 ``missing_packages``、``parse_errors`` 和 ``imports``。缺包检查只关注
+    非标准库、非工作区本地模块，避免把相对导入和项目包误报成第三方依赖。
+    """
+    # 当前测试以 staging 的 extra_files 为准；工作区里其它模块的测试不参与本次
+    # import 判定，否则一个模块缺依赖会把并行模块全部误判为 FAILED_ENV。
+    files = [
+        (rel, full) for rel, full in _python_files(workspace)
+        if not rel.startswith("tests/") and not os.path.basename(rel).startswith("test_")
+    ]
+    for rel, code in (extra_files or {}).items():
+        files.append((rel, None))
+    missing, parse_errors, imports = set(), [], []
+    stdlib = getattr(sys, "stdlib_module_names", set())
+    seen_paths = set()
+    for rel, full in files:
+        if rel in seen_paths:
+            continue
+        seen_paths.add(rel)
+        try:
+            code = extra_files[rel] if extra_files and rel in extra_files else _read_text(full)
+            tree = ast.parse(code, filename=rel)
+        except SyntaxError as exc:
+            parse_errors.append({
+                "file": rel,
+                "line": exc.lineno or 0,
+                "message": exc.msg or str(exc),
+            })
+            continue
+        except OSError:
+            continue
+        for node in ast.walk(tree):
+            names = []
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
+                names = [node.module]
+            for name in names:
+                top = name.split(".")[0]
+                imports.append({"file": rel, "module": name})
+                if not top or top == "__future__" or top in stdlib:
+                    continue
+                if _local_module(workspace, top):
+                    continue
+                try:
+                    found = importlib.util.find_spec(top)
+                except (ImportError, ModuleNotFoundError, ValueError):
+                    found = None
+                if found is None:
+                    missing.add(top)
+    return {
+        "ok": not missing and not parse_errors,
+        "missing_packages": sorted(missing),
+        "parse_errors": parse_errors,
+        "imports": imports,
+    }
+
+
+def _materialize(stage, workspace, stage_manifest=None):
+    manifest = stage_manifest or load_manifest(stage) or {}
+    copied = []
+    files = manifest.get("files") or []
+    if not files:
+        raise ValueError("staging 中没有可执行的测试文件")
+    for rel in files:
+        source, normalized = _relative_file(stage, rel)
+        if not os.path.isfile(source):
+            raise ValueError("staging 文件不存在：%s" % rel)
+        target, _ = _relative_file(workspace, rel)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        shutil.copy2(source, target)
+        copied.append(normalized)
+    return copied
+
+
+def _kill_tree(proc):
+    if proc.poll() is not None:
+        return
+    try:
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,
+            )
+        else:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+    except (OSError, ProcessLookupError, subprocess.SubprocessError):
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+
+def _run_process(argv, cwd, timeout):
+    env = {
+        key: value for key, value in os.environ.items()
+        if not re.search(r"(?i)(api[_-]?key|token|secret|password|passwd|credential|authorization)", key)
+        and not key.upper().startswith("AUTFLOW_LLM")
+    }
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    kwargs = {
+        "cwd": cwd,
+        "env": env,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.STDOUT,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        kwargs["start_new_session"] = True
+    started = time.time()
+    proc = subprocess.Popen(argv, **kwargs)
+    timed_out = False
+    try:
+        output, _ = proc.communicate(timeout=max(1, int(timeout)))
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        _kill_tree(proc)
+        try:
+            output, _ = proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            output = ""
+    return {
+        "code": proc.returncode,
+        "output": output or "",
+        "timeout": timed_out,
+        "duration_ms": int((time.time() - started) * 1000),
+    }
+
+
+def _xml_cases(path):
+    if not os.path.isfile(path):
+        return []
+    try:
+        root = ET.parse(path).getroot()
+    except (ET.ParseError, OSError):
+        return []
+    cases = []
+    for item in root.iter("testcase"):
+        name = item.get("name") or "test_unknown"
+        classname = item.get("classname") or ""
+        file_name = item.get("file") or ""
+        status = "passed"
+        detail = ""
+        child = item.find("failure")
+        if child is None:
+            child = item.find("error")
+        if child is not None:
+            status = "failed"
+            detail = child.get("message") or (child.text or "")[:1000]
+        elif item.find("skipped") is not None:
+            status = "skipped"
+            detail = item.find("skipped").get("message") or ""
+            child = item.find("skipped")
+        acceptance_match = re.search(r"(?i)test_ac_?(\d+)(?:_|$)", name)
+        cases.append({
+            "id": name if not classname else "%s::%s" % (classname, name),
+            "case_id": name,
+            "acceptance_id": ("AC-%d" % int(acceptance_match.group(1))
+                              if acceptance_match else ""),
+            "status": status,
+            "file": file_name.replace("\\", "/"),
+            "detail": detail,
+        })
+    return cases
+
+
+def _output_cases(output):
+    cases = []
+    pattern = re.compile(r"(?m)^(PASSED|FAILED|SKIPPED|ERROR)\s+([^\s]+)")
+    for match in pattern.finditer(output or ""):
+        nodeid = match.group(2)
+        name = nodeid.rsplit("::", 1)[-1]
+        file_name = nodeid.split("::", 1)[0]
+        acceptance_match = re.search(r"(?i)test_ac_?(\d+)(?:_|$)", name)
+        cases.append({
+            "id": nodeid,
+            "case_id": name,
+            "acceptance_id": ("AC-%d" % int(acceptance_match.group(1))
+                              if acceptance_match else ""),
+            "status": {
+                "PASSED": "passed", "FAILED": "failed",
+                "SKIPPED": "skipped", "ERROR": "failed",
+            }[match.group(1)],
+            "file": file_name,
+            "detail": "",
+        })
+    return cases
+
+
+def build_report(task, cases, collect_errors=0, error_code="", extra=None):
+    summary = {
+        "passed": sum(item.get("status") == "passed" for item in cases),
+        "failed": sum(item.get("status") == "failed" for item in cases),
+        "skipped": sum(item.get("status") == "skipped" for item in cases),
+        "collect_errors": int(collect_errors or 0),
+    }
+    coverage = []
+    by_acceptance = {}
+    for item in cases:
+        acceptance_ids = item.get("acceptance_ids") or (
+            [item.get("acceptance_id")] if item.get("acceptance_id") else [])
+        for acceptance_id in acceptance_ids:
+            if acceptance_id:
+                by_acceptance.setdefault(acceptance_id, []).append(item)
+    for item in acceptance_spec(task):
+        linked = by_acceptance.get(item["id"]) or []
+        coverage.append({
+            "acceptance_id": item["id"],
+            "status": "covered" if linked else "uncovered",
+            "case_id": linked[0].get("case_id") if linked else "",
+        })
+    payload = {
+        "summary": summary,
+        "cases": cases,
+        "coverage": coverage,
+        "uncovered_acceptance": [
+            item["acceptance_id"] for item in coverage
+            if item["status"] != "covered"
+        ],
+    }
+    if error_code:
+        payload["error_code"] = error_code
+    if extra:
+        payload.update(extra)
+    return payload
+
+
+def report_path(workspace, node=None):
+    """每次测试报告的稳定落点；同时保留根目录 test_report.json 供通用查看。"""
+    if node and node.get("id"):
+        return os.path.join(workspace, ".autflow", "reports",
+                            "%s.json" % _safe_name(node.get("id")))
+    return os.path.join(workspace, REPORT_NAME)
+
+
+def write_report(workspace, report, stage=None, node=None):
+    target = os.path.join(workspace, REPORT_NAME)
+    _write_json(target, report)
+    if stage:
+        _write_json(os.path.join(stage, REPORT_NAME), report)
+    if node and node.get("id"):
+        target = report_path(workspace, node)
+        _write_json(target, report)
+    return target
+
+
+def _missing_module_text(output):
+    match = re.search(
+        r"(?:ModuleNotFoundError|ImportError):\s+No module named ['\"]([^'\"]+)['\"]",
+        output or "",
+    )
+    return match.group(1).split(".")[0] if match else ""
+
+
+def _test_error(output):
+    if re.search(r"(?m)^E\s+(?:SyntaxError|IndentationError|NameError|AttributeError|"
+                 r"ImportError|ModuleNotFoundError)\b", output or ""):
+        return "FAILED_TEST"
+    if re.search(r"(?m)^(?:SyntaxError|IndentationError|ImportError):", output or ""):
+        return "FAILED_TEST"
+    if re.search(r"(?im)^ERROR collecting|errors during collection|"
+                 r"cannot import name|fixture ['\"].+['\"] not found", output or ""):
+        return "FAILED_TEST"
+    return ""
+
+
+def execute_test_unit(workspace, stage, node, task=None, timeout=None):
+    """落盘 staging 后执行 pytest，并无论成败都生成结构化报告。"""
+    workspace = os.path.abspath(workspace)
+    stage = os.path.abspath(stage)
+    manifest = load_manifest(stage) or {}
+    files = manifest.get("files") or []
+    sources = {}
+    for rel in files:
+        try:
+            full, _ = _relative_file(stage, rel)
+        except ValueError:
+            continue
+        if os.path.isfile(full):
+            sources[str(rel)] = _read_text(full)
+
+    # 业务代码以工作区为准，待审测试以 staging 源码为准。
+    preflight = environment_preflight(workspace, sources)
+    if preflight["missing_packages"] or preflight["parse_errors"]:
+        code = "FAILED_ENV" if preflight["missing_packages"] else "FAILED_TEST"
+        reason = (
+            "缺少第三方包：%s" % "、".join(preflight["missing_packages"])
+            if preflight["missing_packages"]
+            else "测试代码语法错误：%s 第 %s 行 %s" % (
+                preflight["parse_errors"][0]["file"],
+                preflight["parse_errors"][0]["line"],
+                preflight["parse_errors"][0]["message"],
+            )
+        )
+        report = build_report(task or node, [], collect_errors=len(preflight["parse_errors"]),
+                              error_code=code, extra={"preflight": preflight})
+        path = write_report(workspace, report, stage, node)
+        return {
+            "ok": False,
+            "status": code,
+            "error": {"code": code, "reason": reason, "retryable": False},
+            "output": {
+                "artifact": "test-v1",
+                "passed": 0,
+                "total": 0,
+                "files": [],
+                "test_files": files,
+                "test_report": report,
+                "test_report_path": path,
+                "preflight": preflight,
+                "error_code": code,
+            },
+            "report": report,
+        }
+
+    try:
+        copied = _materialize(stage, workspace, manifest)
+    except (OSError, ValueError) as exc:
+        report = build_report(task or node, [], collect_errors=1, error_code="FAILED_TEST")
+        path = write_report(workspace, report, stage, node)
+        return {
+            "ok": False,
+            "status": "FAILED_TEST",
+            "error": {"code": "FAILED_TEST", "reason": str(exc), "retryable": False},
+            "output": {
+                "artifact": "test-v1", "passed": 0, "total": 0, "files": [],
+                "test_files": files, "test_report": report,
+                "test_report_path": path, "error_code": "FAILED_TEST",
+            },
+            "report": report,
+        }
+
+    timeout = int(timeout or node.get("test_timeout") or node.get("timeout")
+                  or DEFAULT_TEST_TIMEOUT)
+    junit_path = os.path.join(workspace, ".autflow", "junit-%s.xml" % _safe_name(node.get("id")))
+    os.makedirs(os.path.dirname(junit_path), exist_ok=True)
+    command = node.get("test_command") or ""
+    runner = "pytest"
+    if command:
+        argv = shlex.split(command) if isinstance(command, str) else list(command)
+    elif importlib.util.find_spec("pytest") is None:
+        reason = "当前 Python 环境没有 pytest，请先安装 pytest 后重试"
+        report = build_report(task or node, [], error_code="FAILED_ENV",
+                              extra={"preflight": {"missing_packages": ["pytest"]}})
+        path = write_report(workspace, report, stage, node)
+        return {
+            "ok": False,
+            "status": "FAILED_ENV",
+            "error": {"code": "FAILED_ENV", "reason": reason, "retryable": False},
+            "output": {
+                "artifact": "test-v1", "passed": 0, "total": 0, "files": [],
+                "test_files": files, "test_report": report,
+                "test_report_path": path, "error_code": "FAILED_ENV",
+            },
+            "report": report,
+        }
+    else:
+        argv = [
+            sys.executable, "-m", "pytest", "-q", "-rA",
+            "--junitxml=" + junit_path,
+        ]
+        argv.extend(files)
+    result = _run_process(argv, workspace, timeout)
+    cases = _xml_cases(junit_path) or _output_cases(result["output"])
+    source_mapping = scan_acceptance_map(sources)
+    by_case_id = {}
+    for entries in source_mapping.values():
+        for entry in entries:
+            by_case_id.setdefault(entry["case_id"], list(entry["acceptance_ids"]))
+    for case in cases:
+        if not case.get("acceptance_id"):
+            ids = by_case_id.get(case.get("case_id")) or []
+            if ids:
+                case["acceptance_id"] = ids[0]
+                case["acceptance_ids"] = ids
+
+    code = result["code"]
+    error_code = ""
+    reason = ""
+    collect_errors = 0
+    if result["timeout"]:
+        error_code = "FAILED_TIMEOUT"
+        reason = "测试执行超过 %d 秒，已强制终止进程树" % timeout
+    elif code == 0 and not cases:
+        error_code = "FAILED_TEST"
+        reason = "pytest 退出码为 0，但没有收集到任何测试用例"
+    elif code == 0:
+        missing = uncovered_acceptance(task or node, cases)
+        if missing:
+            error_code = "FAILED_COVERAGE"
+            reason = "有未验证的验收条款：%s" % "、".join(
+                "%s（%s）" % (item["id"], item["text"]) for item in missing)
+    elif _missing_module_text(result["output"]):
+        error_code = "FAILED_ENV"
+        reason = "缺少第三方包：%s" % _missing_module_text(result["output"])
+    elif code == 2:
+        collect_errors = max(
+            len(re.findall(r"(?im)^ERROR collecting", result["output"])),
+            1,
+        )
+        error_code = _test_error(result["output"]) or "FAILED_TEST"
+        reason = "测试收集失败：%s" % last_lines(result["output"], 6)
+    elif code == 1 and _test_error(result["output"]):
+        error_code = "FAILED_TEST"
+        reason = "测试代码自身错误：%s" % last_lines(result["output"], 6)
+    elif code == 1:
+        error_code = "FAILED_ASSERTION"
+        reason = "测试断言失败（pytest 退出码 1）"
+    else:
+        error_code = "FAILED_TEST"
+        reason = "pytest 异常退出（退出码 %s）" % code
+
+    report = build_report(
+        task or node, cases, collect_errors=collect_errors, error_code=error_code,
+        extra={
+            "command": " ".join(shlex.quote(part) for part in argv),
+            "exit_code": code,
+            "duration_ms": result["duration_ms"],
+            "timeout": timeout,
+            "runner": runner,
+            "output_tail": last_lines(result["output"], REWORK_LINES),
+            "uncovered_acceptance": [
+                item["id"] for item in uncovered_acceptance(task or node, cases)
+            ],
+        },
+    )
+    path = write_report(workspace, report, stage, node)
+    output = {
+        "artifact": "test-v1",
+        "summary": ("测试通过 %d/%d" % (report["summary"]["passed"],
+                                         len(report["cases"]))
+                    if not error_code else reason),
+        "passed": report["summary"]["passed"],
+        "total": len(report["cases"]),
+        "failed": report["summary"]["failed"],
+        "skipped": report["summary"]["skipped"],
+        "collect_errors": report["summary"]["collect_errors"],
+        "duration_ms": result["duration_ms"],
+        "command": " ".join(argv),
+        "output_tail": last_lines(result["output"], REWORK_LINES),
+        "test_files": copied,
+        "test_report": report,
+        "test_report_path": path,
+        "uncovered_acceptance": report["uncovered_acceptance"],
+        "error_code": error_code,
+    }
+    return {
+        "ok": not error_code,
+        "status": "PASSED" if not error_code else error_code,
+        "error": ({"code": error_code, "reason": reason, "retryable": False}
+                  if error_code else None),
+        "output": output,
+        "report": report,
+    }
+
+
+def review_report(workspace, task=None, report_path=""):
+    """阶段 4 评审入口：只读取 test_report.json 判断是否放行。"""
+    path = report_path or os.path.join(workspace, REPORT_NAME)
+    try:
+        with open(path, "r", encoding="utf-8") as stream:
+            report = json.load(stream)
+    except (OSError, ValueError) as exc:
+        return {
+            "ok": False,
+            "output": {
+                "artifact": "verify-v1",
+                "merged": False,
+                "summary": "无法读取结构化测试报告",
+                "test_report_path": path,
+                "blocking": [str(exc)],
+            },
+            "error": {"code": "E-REVIEW", "reason": "缺少可解析的 test_report.json：%s" % exc,
+                      "retryable": False},
+        }
+    summary = report.get("summary") or {}
+    failures = []
+    if int(summary.get("failed") or 0):
+        failures.append("存在 %d 条失败用例" % int(summary["failed"]))
+    if int(summary.get("collect_errors") or 0):
+        failures.append("存在 %d 条收集错误" % int(summary["collect_errors"]))
+    uncovered = report.get("uncovered_acceptance") or []
+    if not uncovered:
+        uncovered = [
+            item.get("acceptance_id") for item in (report.get("coverage") or [])
+            if item.get("status") == "uncovered"
+        ]
+    expected_ids = acceptance_ids(task or {})
+    covered_ids = {
+        item.get("acceptance_id") for item in (report.get("coverage") or [])
+        if item.get("status") == "covered"
+    }
+    missing_expected = [
+        acceptance_id for acceptance_id in expected_ids
+        if acceptance_id not in covered_ids
+    ]
+    uncovered = sorted(
+        set(str(item) for item in (uncovered + missing_expected) if item),
+        key=lambda value: (
+            int(value.split("-")[1]) if re.fullmatch(r"AC-\d+", value) else 10 ** 9,
+            value,
+        ),
+    )
+    if uncovered:
+        failures.append("有未验证的验收条款：" + "、".join(str(x) for x in uncovered))
+    failed_cases = [
+        item.get("id") or item.get("case_id")
+        for item in (report.get("cases") or [])
+        if item.get("status") == "failed"
+    ]
+    if failed_cases:
+        failures.append("失败用例：" + "、".join(str(x) for x in failed_cases[:8]))
+    if not (report.get("cases") or []) and not int(summary.get("passed") or 0):
+        failures.append("结构化报告没有任何测试用例")
+    passed = not failures
+    output = {
+        "artifact": "verify-v1",
+        "merged": passed,
+        "regression": "pass" if passed else "fail",
+        "summary": "结构化测试报告通过，可以进入交付评审" if passed else "；".join(failures),
+        "test_report_path": path,
+        "report_summary": summary,
+        "coverage": report.get("coverage") or [],
+        "uncovered_acceptance": uncovered,
+        "blocking": failures,
+    }
+    return {
+        "ok": passed,
+        "output": output,
+        "error": None if passed else {
+            "code": "E-REVIEW", "reason": "；".join(failures), "retryable": False,
+        },
+    }
+
+
+_TEST_GEN_TOOLS = [
+    {
+        "name": "list_files",
+        "description": "列出工作区文件。先读业务代码和现有测试，再生成测试。",
+        "parameters": {"type": "object", "properties": {
+            "path": {"type": "string", "description": "相对目录，默认根目录"},
+        }, "required": []},
+    },
+    {
+        "name": "read_file",
+        "description": "读取工作区里的业务代码或已有测试。",
+        "parameters": {"type": "object", "properties": {
+            "path": {"type": "string"},
+        }, "required": ["path"]},
+    },
+    {
+        "name": "write_file",
+        "description": "只写测试文件到 staging；完整可运行，不写业务代码。",
+        "parameters": {"type": "object", "properties": {
+            "path": {"type": "string"}, "content": {"type": "string"},
+        }, "required": ["path", "content"]},
+    },
+    {
+        "name": "finish",
+        "description": "测试生成完成。files 只列真正写过的测试文件。",
+        "parameters": {"type": "object", "properties": {
+            "summary": {"type": "string"},
+            "files": {"type": "array", "items": {"type": "string"}},
+            "notes": {"type": "string"},
+        }, "required": ["summary"]},
+    },
+]
+
+
+class TestGenAgent:
+    """只生成测试到 staging，不跑 pytest、不改业务代码。"""
+
+    name = "test-gen"
+
+    def __init__(self, client, settings, workspace, log=None, ai_id=None):
+        self.client = client
+        self.settings = dict(settings or {})
+        self.workspace = os.path.abspath(workspace)
+        self.log = log or (lambda *_: None)
+        self.ai_id = ai_id or None
+
+    def _prompt(self, node, task, rework=""):
+        criteria = acceptance_spec(task or node)
+        lines = [
+            "你是 TestGenAgent，只负责读业务代码并生成 pytest 测试，不执行命令。",
+            "硬性规则：",
+            "1. 每个验收条款至少一个测试函数；函数名必须包含验收 ID，"
+            "例如 def test_ac3_register_success()。",
+            "2. 如不能使用函数名，在用例上方写单独一行 # acceptance: AC-3。",
+            "3. 只写 tests/ 下的测试文件；不要修改 src/、package.json 或业务代码。",
+            "4. 一个测试只断言一个验收行为，包含正常、边界或异常路径。",
+            "5. 不得调用 run_command。写完测试文件后调用 finish。",
+            "6. 只使用标准库、已安装依赖和工作区已有模块。",
+            "",
+            "验收条款：",
+        ]
+        lines.extend("- %s：%s（出处：%s）" % (item["id"], item["text"], item["source"])
+                     for item in criteria)
+        if rework:
+            lines.extend(["", "## 上一轮真实失败现场（最后 50 行，必须针对性修正）", rework])
+        lines.append("")
+        lines.append("任务类型：verification；节点：%s；任务：%s"
+                     % (node.get("name") or node.get("id"),
+                        task.get("title") or node.get("name")))
+        return "\n".join(lines)
+
+    def generate(self, node, ctx):
+        attempt = int(ctx.get("attempt") or 1)
+        stage = stage_dir(self.workspace, node.get("id"), attempt)
+        if os.path.isdir(stage):
+            shutil.rmtree(stage)
+        _copy_workspace(self.workspace, stage)
+        staged_ws = _WorkspaceAdapter(stage)
+        task = ctx.get("task") or {}
+        rework = ctx.get("rework_context") or ""
+        tool = _ToolGenAdapter(
+            self.client, self.settings, staged_ws, log=self.log, ai_id=self.ai_id,
+            tools=_TEST_GEN_TOOLS, system_prompt=self._prompt(node, task, rework),
+            allow_commands=False, run_tests=False,
+        )
+        before = staged_ws.snapshot()
+        raw = tool.run(node, ctx)
+        after = staged_ws.snapshot()
+        changed = [
+            path for path, meta in after.items()
+            if before.get(path, {}).get("sha256") != meta.get("sha256")
+        ]
+        files = []
+        allowed = {str(item).replace("\\", "/") for item in (task.get("files") or [])}
+        reported = {
+            str(path).replace("\\", "/")
+            for path in ((raw.get("output") or {}).get("files") or [])
+        }
+        # 模型可能原样重写工作区里已有的测试文件。staging 是隔离副本，只要 finish
+        # 明确列出了该测试文件且副本存在，就应当可审查，不能因内容未变而当作空产出。
+        candidates = set(changed) | reported | allowed
+        for candidate in sorted(candidates):
+            try:
+                full, rel = _relative_file(stage, candidate)
+            except ValueError:
+                continue
+            if not rel.endswith(".py"):
+                continue
+            if not os.path.isfile(full):
+                continue
+            if not (rel.startswith("tests/") or rel in allowed
+                    or "test" in os.path.basename(rel).lower()):
+                continue
+            files.append(rel)
+        if not files:
+            return {
+                "ok": False,
+                "output": {"artifact": "test-v1", "passed": 0, "total": 0,
+                           "files": [], "test_files": []},
+                "error": {
+                    "code": "FAILED_TEST",
+                    "reason": raw.get("error", {}).get("reason")
+                    or "TestGenAgent 没有写入任何测试文件",
+                    "retryable": False,
+                },
+            }
+        manifest = _write_manifest(stage, files, task, node)
+        sources = {}
+        for rel in files:
+            full, normalized = _relative_file(stage, rel)
+            sources[normalized] = _read_text(full)
+        mapping = scan_acceptance_map(sources)
+        cases = []
+        for rel, entries in mapping.items():
+            for entry in entries:
+                for acceptance_id in entry["acceptance_ids"]:
+                    cases.append({
+                        "acceptance_id": acceptance_id,
+                        "case_id": entry["case_id"],
+                        "file": rel,
+                    })
+        missing = uncovered_acceptance(task or node, cases)
+        staged_code = [
+            {"path": rel, "code": sources[rel][:120000]}
+            for rel in files[:12]
+        ]
+        output = {
+            "artifact": "test-v1",
+            "summary": "已生成 %d 个测试文件，等待人工审查" % len(files),
+            "passed": 0,
+            "total": len(cases),
+            "files": [],
+            "test_files": files,
+            "test_stage": stage,
+            "staged_code": staged_code,
+            "acceptance_map": mapping,
+            "acceptance": manifest.get("acceptance") or [],
+            "uncovered_acceptance": missing,
+            "generation_notes": (raw.get("output") or {}).get("summary") or "",
+        }
+        return {"ok": True, "output": output, "error": None}
+
+    def run(self, node, ctx):
+        return self.generate(node, ctx)
+
+
+class TestRunnerAgent:
+    """人工放行后，把 staging 落盘并调用独立 pytest 子进程。"""
+
+    name = "test-runner"
+
+    def __init__(self, workspace, log=None):
+        self.workspace = os.path.abspath(workspace)
+        self.log = log or (lambda *_: None)
+
+    def run(self, node, ctx):
+        stage = ctx.get("test_stage") or (node.get("output") or {}).get("test_stage")
+        if not stage or not os.path.isdir(stage):
+            return {
+                "ok": False,
+                "output": {"artifact": "test-v1", "passed": 0, "total": 0, "files": []},
+                "error": {"code": "FAILED_TEST", "reason": "找不到已审查的测试 staging",
+                          "retryable": False},
+            }
+        self.log("执行经人工放行的测试 staging：%s" % stage)
+        return execute_test_unit(
+            self.workspace, stage, node, ctx.get("task") or {},
+            timeout=ctx.get("test_timeout"),
+        )
+
+
+class TestReviewAgent:
+    """评审节点的结构化报告门。"""
+
+    name = "test-review"
+
+    def __init__(self, workspace):
+        self.workspace = os.path.abspath(workspace)
+
+    def run(self, node, ctx):
+        path = ctx.get("test_report_path") or ""
+        return review_report(self.workspace, ctx.get("task") or node, path)
+
+
+class _WorkspaceAdapter:
+    """staging 工作区适配层，复用 ToolAgent 的文件工具但限制在 staging 根内。"""
+
+    def __init__(self, root):
+        from tool_agent import Workspace
+        self._workspace = Workspace(root)
+        self.root = self._workspace.root
+
+    def ensure(self):
+        self._workspace.ensure()
+        return self
+
+    def safe_path(self, rel):
+        return self._workspace.safe_path(rel)
+
+    def write(self, rel, content):
+        return self._workspace.write(rel, content)
+
+    def read(self, rel, limit=400 * 1024):
+        return self._workspace.read(rel, limit)
+
+    def list(self, base="", depth=2):
+        return self._workspace.list(base, depth)
+
+    def snapshot(self):
+        return self._workspace.snapshot()
+
+    def run(self, command, timeout=60):
+        raise ValueError("TestGenAgent 阶段禁止执行命令")
+
+
+class _ToolGenAdapter:
+    """按需导入 ToolAgent，避免 test_unit 与 server 之间形成循环依赖。"""
+
+    def __new__(cls, *args, **kwargs):
+        from tool_agent import ToolAgent
+        return ToolAgent(*args, **kwargs)

@@ -333,9 +333,37 @@ async function main() {
     // 审批节点必须人工批准，测试里自动批准，直到运行结束
     const deadline = Date.now() + 150000;
     let status = '';
+    let reviewUiChecked = false;
     while (Date.now() < deadline) {
       status = await evaluate("app.run.status");
       if (status === 'SUCCESS' || status === 'FAILED' || status === 'CANCELLED') break;
+      if (status === 'WAITING_REVIEW') {
+        const reviewing = await evaluate(`(app.nodes || [])
+          .filter(n => n.status === 'WAITING_REVIEW')
+          .map(n => n.id)`);
+        if (!reviewUiChecked && reviewing.length) {
+          const reviewUi = await evaluate(`(() => {
+            selectNode('${reviewing[0]}');
+            const pane = document.querySelector('#paneDetail');
+            return {
+              code: (pane.querySelector('.test-code pre') || {}).textContent || '',
+              approve: !!Array.from(pane.querySelectorAll('button'))
+                .find(x => x.textContent.includes('通过并执行')),
+              retry: !!Array.from(pane.querySelectorAll('button'))
+                .find(x => x.textContent.includes('带反馈重试'))
+            };
+          })()`);
+          check(reviewUi.code.includes('test_ac'), '测试审查页展示 staging 测试代码');
+          check(reviewUi.approve && reviewUi.retry,
+                '测试审查页提供「通过并执行」与「带反馈重试」');
+          reviewUiChecked = true;
+        }
+        for (const nid of reviewing) {
+          await evaluate(`fetch('/api/nodes/${nid}/test-review', {method:'POST',
+            headers:{'Content-Type':'application/json'},
+            body: JSON.stringify({decision:'approve', comment:'验收自动批准'})})`);
+        }
+      }
       if (status === 'WAITING_HUMAN') {
         const waiting = await evaluate(`(app.nodes || [])
           .filter(n => n.status === 'WAITING_HUMAN' && n.type === 'approval')

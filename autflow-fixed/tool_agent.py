@@ -359,13 +359,19 @@ class ToolAgent:
 
     name = "tool"
 
-    def __init__(self, client, settings, workspace, log=None, ai_id=None):
+    def __init__(self, client, settings, workspace, log=None, ai_id=None,
+                 tools=None, system_prompt=None, allow_commands=True,
+                 run_tests=True):
         self.client = client
         self.settings = settings
         self.ws = workspace
         self.log = log or (lambda *_: None)
         # 这个节点指定的 AI（为空表示用默认端点）；调用时透传给 LLMClient
         self.ai_id = ai_id or None
+        self.tools = TOOLS if tools is None else tools
+        self.system_prompt = system_prompt
+        self.allow_commands = allow_commands
+        self.run_tests = run_tests
 
     # ---------------- 工具分发 ----------------
     def _exec_tool(self, name, args):
@@ -379,6 +385,8 @@ class ToolAgent:
                 self.log("写入 %s（%d 字节）" % (info["path"], info["bytes"]))
                 return {"ok": True, **info}
             if name == "run_command":
+                if not self.allow_commands:
+                    return {"ok": False, "error": "当前测试生成阶段禁止执行命令"}
                 res = self.ws.run(args.get("command") or "",
                                   timeout=int(self.settings.get("timeout") or 180))
                 self.log("执行 %s → exit %s" % (args.get("command"), res["code"]))
@@ -391,6 +399,8 @@ class ToolAgent:
 
     # ---------------- 提示词 ----------------
     def _system_prompt(self, node):
+        if self.system_prompt:
+            return self.system_prompt
         return "\n".join([
             "你是一名资深工程师，在隔离工作区里完成一个具体开发任务。",
             "规则：",
@@ -436,6 +446,15 @@ class ToolAgent:
             lines.append("## 上游交付物摘要")
             for item in upstream[:4]:
                 lines.append("- %s：%s" % (item.get("name"), (item.get("summary") or "")[:200]))
+        rework = str(ctx.get("rework_context") or "").strip()
+        if rework:
+            lines.extend([
+                "",
+                "## 上一轮真实失败现场（最后 50 行，必须修复）",
+                rework,
+                "",
+                "禁止无视上述报错做盲目重试；修复后要说明对应失败如何消失。",
+            ])
         lines.append("")
         lines.append("## 工作区现状")
         files = self.ws.list("", depth=3)
@@ -464,7 +483,7 @@ class ToolAgent:
         while steps < max_steps:
             steps += 1
             try:
-                res = self.client.chat(messages, tools=TOOLS, timeout=timeout_s,
+                res = self.client.chat(messages, tools=self.tools, timeout=timeout_s,
                                ai_id=getattr(self, "ai_id", None))
             except Exception as exc:                      # LLMError 由上层归类
                 code = getattr(exc, "code", "E-AGENT")
@@ -546,7 +565,8 @@ class ToolAgent:
                     payload.setdefault(k, v)
 
         # 测试/评审类任务：真的跑一次测试，用退出码与输出说话
-        if node.get("kind") in ("verification", "integration", "review"):
+        if (self.run_tests
+                and node.get("kind") in ("verification", "integration", "review")):
             cmd = detect_test_command(self.ws)
             if not cmd:
                 return {"ok": False, "output": dict(payload, passed=0, total=0),

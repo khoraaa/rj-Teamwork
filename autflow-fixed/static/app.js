@@ -15,6 +15,7 @@ const STATUS = {
   FAILED:        { label: '失败',   color: '#dc2626' },
   BLOCKED:       { label: '阻断',   color: '#7c3aed' },
   WAITING_HUMAN: { label: '待人工', color: '#d97706' },
+  WAITING_REVIEW:{ label: '待审测试', color: '#0891b2' },
   SKIPPED:       { label: '跳过',   color: '#94a3b8' },
   CANCELLED:     { label: '已取消', color: '#64748b' },
   UNCERTAIN:     { label: '待核对', color: '#e11d48' }
@@ -22,7 +23,8 @@ const STATUS = {
 
 const RUN_STATUS = {
   IDLE: '未启动', RUNNING: '运行中', PAUSED: '已暂停',
-  WAITING_HUMAN: '等待人工', SUCCESS: '运行成功', FAILED: '运行失败', CANCELLED: '已取消',
+  WAITING_HUMAN: '等待人工', WAITING_REVIEW: '待审测试',
+  SUCCESS: '运行成功', FAILED: '运行失败', CANCELLED: '已取消',
   RECONCILING: '待核对'
 };
 
@@ -520,7 +522,7 @@ function renderTopbar() {
   $('#runClock').textContent = fmtClock(app.run.elapsed);
   $('#wfVer').textContent = (app.def && app.def.version) || '—';
 
-  const active = ['RUNNING', 'PAUSED', 'WAITING_HUMAN', 'RECONCILING'].includes(s);
+  const active = ['RUNNING', 'PAUSED', 'WAITING_HUMAN', 'WAITING_REVIEW', 'RECONCILING'].includes(s);
   $('#btnStart').disabled = active || app.frozen || isPreviewing();
   $('#btnStart').textContent = ['IDLE'].includes(s) ? '启动运行' : '重新运行';
   $('#btnPause').disabled =
@@ -542,7 +544,7 @@ function renderWfBar() {
           : (e ? e.name : '—'));
   const chip = $('#wfState');
   const runStatus = app.run.status || 'IDLE';
-  const active = ['RUNNING', 'PAUSED', 'WAITING_HUMAN', 'RECONCILING'].includes(runStatus);
+  const active = ['RUNNING', 'PAUSED', 'WAITING_HUMAN', 'WAITING_REVIEW', 'RECONCILING'].includes(runStatus);
   const hasRun = runStatus !== 'IDLE';
   if (pv) {
     // 预览不是草稿、也不是已发布版本：必须显式标出来，否则用户会以为图已经保存了
@@ -644,7 +646,7 @@ function renderNodes() {
 
     let left = '';
     if (n.status === 'RUNNING' || n.status === 'SUCCESS' || n.status === 'FAILED') left = fmtDur(n.duration);
-    else if (n.status === 'WAITING_HUMAN') left = '待处理';
+    else if (n.status === 'WAITING_HUMAN' || n.status === 'WAITING_REVIEW') left = '待处理';
     else if (n.status === 'UNCERTAIN') left = '待核对';
     g.__dur.textContent = left;
 
@@ -779,6 +781,7 @@ function renderHud() {
 function renderBanner() {
   const b = $('#banner');
   const waiting = app.nodes.find(n => n.status === 'WAITING_HUMAN');
+  const reviewing = app.nodes.find(n => n.status === 'WAITING_REVIEW');
   if (app.run.status === 'RECONCILING') {
     const uncertain = app.nodes.filter(n => n.status === 'UNCERTAIN');
     b.hidden = false;
@@ -807,6 +810,16 @@ function renderBanner() {
         `<button class="btn warn" onclick="doRetry('${waiting.id}')">修正后重试</button>
          <button class="btn ghost" onclick="doSkip('${waiting.id}')">跳过该节点</button>`;
     }
+  } else if (app.run.status === 'WAITING_REVIEW' && reviewing) {
+    b.hidden = false;
+    const uncovered = (reviewing.uncovered_acceptance || []).length;
+    $('#bannerTitle').textContent = `${reviewing.name || '测试单元'} · 等待审查测试代码`;
+    $('#bannerDesc').textContent =
+      `${reviewing.id} 已生成 ${ (reviewing.test_files || []).length } 个测试文件，尚未执行。` +
+      (uncovered ? ` 有 ${uncovered} 条验收条款未映射。` : ' 验收映射完整。') +
+      ' 请在右侧查看代码后通过或带反馈重试。';
+    $('#bannerActions').innerHTML =
+      `<button class="btn primary" onclick="selectNode('${reviewing.id}')">查看并审查</button>`;
   } else {
     b.hidden = true;
   }
@@ -916,6 +929,13 @@ function renderDetail(force) {
     actions = `<button class="btn primary" onclick="doConfirm('${n.id}')">确认成功（不重复执行）</button>
                <button class="btn warn" onclick="doRetry('${n.id}')">重新执行</button>
                <button class="btn ghost" onclick="doSkip('${n.id}')">跳过</button>`;
+  } else if (n.status === 'WAITING_REVIEW') {
+    actions = `<textarea id="testReviewComment" class="ap-input" rows="3"
+                       placeholder="带反馈重试时必填：说明哪个验收没有覆盖、断言哪里不对">${esc(app.testReviewComment || '')}</textarea>
+               <div class="ap-btns">
+                 <button class="btn primary" onclick="doTestReview('${n.id}','approve')">通过并执行</button>
+                 <button class="btn warn" onclick="doTestReview('${n.id}','reject')">带反馈重试</button>
+               </div>`;
   } else if (n.status === 'WAITING_HUMAN' && n.type === 'approval') {
     actions = `<input id="apComment" class="ap-input" value="${esc(app.apComment || '')}"
                       oninput="app.apComment = this.value"
@@ -1006,6 +1026,7 @@ function renderDetail(force) {
       ? `<div class="task-prose">${esc(n.message)}</div>`
       : `<div class="pending-box">${esc(pendingWhy(n))}</div>`}
     ${taskBlock(n)}
+    ${testUnitBlock(n)}
     ${ap}
     ${apHistory}
     ${n.expression ? `<div class="section-title">判定表达式</div>
@@ -1168,6 +1189,11 @@ function pendingWhy(n, forLogs) {
       : '该节点没有执行：' + (n.message || '条件分支未命中');
   }
   if (st === 'BLOCKED') return '上游没有成功，这个节点被阻断，还没轮到它执行。';
+  if (st === 'WAITING_REVIEW') {
+    return forLogs
+      ? '测试代码已生成到 staging，正在等待人工审查；尚未执行 pytest。'
+      : '测试代码已生成到 staging，等待人工通过或带反馈重试。';
+  }
   if (st === 'READY' || st === 'RUNNING') {
     return forLogs ? '正在执行，日志会陆续出现在这里。' : '正在执行…';
   }
@@ -1431,6 +1457,60 @@ function taskBlock(n) {
       </table>
     </div>
     <div class="insp-hint">点一行跳到图上对应的节点。</div>`;
+}
+
+function testUnitBlock(n) {
+  if (n.kind !== 'verification' && !n.test_files && !n.test_report) return '';
+  const out = n.output || {};
+  const code = out.staged_code || [];
+  const uncovered = n.uncovered_acceptance || out.uncovered_acceptance || [];
+  const report = n.test_report || out.test_report || {};
+  const summary = report.summary || {};
+  const coverage = report.coverage || [];
+  const mapping = out.acceptance_map || {};
+  const mapped = [];
+  Object.keys(mapping).forEach(file => {
+    (mapping[file] || []).forEach(item => {
+      (item.acceptance_ids || []).forEach(id => mapped.push({ id, caseId: item.case_id, file }));
+    });
+  });
+  return `
+    <div class="section-title">测试单元 · 人工审查门</div>
+    <div class="kv">
+      <div><span>阶段</span><b>${esc(n.test_phase || '未开始')}</b></div>
+      <div><span>审查决定</span><b>${esc((n.test_review && n.test_review.status) || '待审查')}</b></div>
+      <div><span>回退 / 上限</span><b>${n.rollback_count || 0} / ${n.max_rollbacks || 3}</b></div>
+      <div><span>执行超时</span><b>${n.test_timeout || 60}s</b></div>
+    </div>
+    ${uncovered.length ? `<div class="errbox"><b>有未验证的验收条款</b>
+      <div class="errmsg">${esc(uncovered.join('、'))}</div></div>` : ''}
+    ${(n.test_files || out.test_files || []).length ? `<div class="chips">${
+      (n.test_files || out.test_files || []).map(f => `<span class="chip file">${esc(f)}</span>`).join('')
+    }</div>` : ''}
+    ${mapped.length ? `<div class="task-mini-wrap"><table class="task-mini">
+      <thead><tr><th>验收 ID</th><th>测试用例</th><th>文件</th></tr></thead>
+      <tbody>${mapped.map(x => `<tr><td class="mono">${esc(x.id)}</td>
+        <td class="mono">${esc(x.caseId)}</td><td class="mono">${esc(x.file)}</td></tr>`).join('')}</tbody>
+    </table></div>` : ''}
+    ${code.length ? `<div class="section-title">待审查测试代码</div>${
+      code.map(item => `<details class="test-code" open>
+        <summary class="mono">${esc(item.path)}</summary>
+        <pre class="output">${esc(item.code || '')}</pre></details>`).join('')
+    }` : ''}
+    ${summary && Object.keys(summary).length ? `<div class="section-title">结构化测试报告</div>
+      <div class="kv">
+        <div><span>通过</span><b>${summary.passed || 0}</b></div>
+        <div><span>失败</span><b>${summary.failed || 0}</b></div>
+        <div><span>跳过</span><b>${summary.skipped || 0}</b></div>
+        <div><span>收集错误</span><b>${summary.collect_errors || 0}</b></div>
+      </div>
+      ${coverage.length ? `<div class="task-mini-wrap"><table class="task-mini">
+        <thead><tr><th>验收 ID</th><th>覆盖状态</th><th>用例</th></tr></thead>
+        <tbody>${coverage.map(x => `<tr><td class="mono">${esc(x.acceptance_id)}</td>
+          <td>${esc(x.status)}</td><td class="mono">${esc(x.case_id || '—')}</td></tr>`).join('')}</tbody>
+      </table></div>` : ''}` : ''}
+    ${n.rework_context ? `<div class="section-title">上一轮失败现场（最后 50 行）</div>
+      <pre class="output">${esc(n.rework_context)}</pre>` : ''}`;
 }
 
 function gotoTask(tid) {
@@ -2128,6 +2208,21 @@ async function doApprove(id, decision) {
   else { toast(r && r.message && r.message !== 'ok'
     ? r.message
     : (decision === 'approve' ? '审核通过，流程继续' : '已退回修改')); refresh(); }
+}
+async function doTestReview(id, decision) {
+  const box = document.getElementById('testReviewComment');
+  const comment = String((box ? box.value : '') || '').trim();
+  if (decision === 'reject' && !comment) {
+    toast('带反馈重试必须填写反馈', true);
+    return;
+  }
+  const r = await api(`/api/nodes/${id}/test-review`, { decision, comment });
+  if (r && r.ok === false) {
+    toast(r.message || '测试审查未执行', true);
+    return;
+  }
+  toast(decision === 'approve' ? '测试代码已放行，开始执行' : '已退回重写测试代码');
+  refresh();
 }
 function doRetry(id) { api(`/api/nodes/${id}/retry`); }
 function doSkip(id) { api(`/api/nodes/${id}/skip`); }
@@ -3251,7 +3346,7 @@ function renderModeChip() {
   if (!chip) return;
   const s = app.settings || {};
   const live = app.run && app.run.mode === 'llm'
-    && ['RUNNING', 'PAUSED', 'WAITING_HUMAN', 'RECONCILING'].indexOf(app.run.status) >= 0;
+    && ['RUNNING', 'PAUSED', 'WAITING_HUMAN', 'WAITING_REVIEW', 'RECONCILING'].indexOf(app.run.status) >= 0;
   // 标签里始终保留「模型」二字：它既是状态，也是模型配置入口
   if (live) { chip.textContent = '⚙ 模型 · 运行中'; chip.className = 'mode-chip btn sm on'; }
   else if (s.active) { chip.textContent = '⚙ 模型 · 已配置'; chip.className = 'mode-chip btn sm on'; }
@@ -3416,7 +3511,7 @@ async function startDiscuss() {
     openModel();
     return;
   }
-  if (app.run.status && ['RUNNING', 'PAUSED', 'WAITING_HUMAN', 'RECONCILING'].indexOf(app.run.status) >= 0) {
+  if (app.run.status && ['RUNNING', 'PAUSED', 'WAITING_HUMAN', 'WAITING_REVIEW', 'RECONCILING'].indexOf(app.run.status) >= 0) {
     toast('运行进行中，稍后再开讨论会', true); return;
   }
   // 讨论的必须是"屏幕上这份规格"：先把表单存了，避免讨论的是旧版本
