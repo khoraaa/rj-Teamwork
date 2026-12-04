@@ -533,6 +533,14 @@ function renderTopbar() {
   $('#tglDemo').checked = !!app.run.demo;
   $('#tglFail').checked = app.run.fail_mode === 'persistent';
   $('#selSpeed').value = String(app.run.speed || 1);
+  const aiTgl = $('#tglAIReview');
+  // 只在运行期间用服务端策略回写：未启动时勾选框归用户控制，否则手动关掉会被下一次渲染改回来
+  if (aiTgl && app.run.ai_review_policy && app.run.status && app.run.status !== 'IDLE') {
+    aiTgl.checked = app.run.ai_review_policy !== 'off';
+    aiTgl.title = app.run.ai_review_policy === 'auto'
+      ? 'AI 评审：跟随模型配置（auto）——评审节点读上游真实代码出结论，再交人工审核'
+      : 'AI 评审：本次运行已' + (app.run.ai_review_policy === 'on' ? '开启' : '关闭');
+  }
 }
 
 function renderWfBar() {
@@ -997,6 +1005,98 @@ function outputVisual(n) {
   return '';
 }
 
+/* ---------------------------------------------- AI 评审报告（可行性与质量） */
+const REVIEW_VERDICT = {
+  pass: { label: '通过', cls: 'ok' },
+  warn: { label: '有保留', cls: 'warn' },
+  fail: { label: '不通过', cls: 'no' },
+};
+const SEV_LABEL = { critical: '阻断', high: '严重', medium: '中等', low: '轻微', info: '提示' };
+const DIM_LABEL = { correctness: '正确性', robustness: '健壮性', security: '安全性',
+                    testability: '可测试性', maintainability: '可维护性' };
+
+/* 评审节点：kind=review，或带着 AI 评审报告（老图只有 kind，运行后才有报告） */
+function isReviewNode(n) {
+  if (!n) return false;
+  if (reviewReportOf(n)) return true;
+  return String(n.kind || '') === 'review';
+}
+
+function reviewReportOf(n) {
+  if (!n) return null;
+  if (n.ai_report && typeof n.ai_report === 'object') return n.ai_report;
+  const o = n.output;
+  if (o && typeof o === 'object' && o.kind === 'ai-code-review') return o;
+  return null;
+}
+
+function reviewReportHTML(n) {
+  const r = reviewReportOf(n);
+  if (!r) return '';
+  const v = REVIEW_VERDICT[r.verdict] || { label: r.verdict || '未知', cls: 'warn' };
+  const sev = (s) => `<span class="sev sev-${esc(String(s || 'info'))}">${esc(SEV_LABEL[s] || s)}</span>`;
+  const findings = r.findings || [];
+  const blocking = r.blocking || [];
+  const reviewed = ((r.reviewed || {}).files) || [];
+  const reviewedNodes = ((r.reviewed || {}).nodes) || [];
+  const dims = r.dimensions || {};
+  const dimTxt = Object.keys(DIM_LABEL).filter(k => dims[k] != null)
+    .map(k => DIM_LABEL[k] + ' ' + dims[k]).join(' · ');
+  const feas = (r.feasibility || {}).score;
+  const qual = (r.quality || {}).score;
+  const ai = r.ai || {};
+  const aiNote = ai.available
+    ? 'AI ' + esc(ai.model || '模型') + ' 参与'
+      + (ai.elapsed && ai.elapsed >= 0.1 ? ' · ' + fmtDur(ai.elapsed) : '')
+    : '仅静态检查：' + esc(ai.note || '未接入模型');
+  const fileRows = reviewed.map(f =>
+    `<span class="mono rvr-file">${esc(f.path)}${f.node_name ? ' · ' + esc(f.node_name) : ''}</span>`).join('');
+  const findingRows = findings.map(f => `
+    <li class="rvr-finding">
+      ${sev(f.severity)}<b>${esc(f.title)}</b>
+      ${f.file ? `<span class="mono rvr-loc">${esc(f.file)}${f.line ? ':' + f.line : ''}</span>`
+               : '<span class="muted">全局</span>'}
+      ${f.unverified_file ? '<span class="sev sev-medium">路径未核对</span>' : ''}
+      ${f.detail ? `<div class="rvr-detail">${esc(f.detail)}</div>` : ''}
+      ${f.suggestion ? `<div class="rvr-sug">建议：${esc(f.suggestion)}</div>` : ''}
+    </li>`).join('');
+  const accRows = (r.acceptance_results || []).map(a => {
+    const mark = a.status === 'pass' ? '✓' : (a.status === 'fail' ? '✗' : '·');
+    const tone = a.status === 'pass' ? 'acc-pass' : (a.status === 'fail' ? 'acc-fail' : '');
+    return `<li class="${tone}">${mark} ${esc(a.criterion || '')}${
+      a.evidence && a.status !== 'pass' ? `<div class="muted">${esc(a.evidence)}</div>` : ''}</li>`;
+  }).join('');
+  return `
+    <div class="section-title">AI 评审报告</div>
+    <div class="rvr ${v.cls}">
+      <div class="rvr-head">
+        <span class="rvr-verdict">${esc(v.label)}</span>
+        <span class="rvr-score">${r.score != null ? esc(String(r.score)) + ' 分' : '未评分'}</span>
+        <span class="rvr-ai">${aiNote}</span>
+      </div>
+      ${r.summary ? `<div class="rvr-summary">${esc(r.summary)}</div>` : ''}
+      ${(feas != null || qual != null || dimTxt) ? `<div class="rvr-dims">${[
+        feas != null ? '可行性 ' + feas : '', qual != null ? '质量 ' + qual : '', dimTxt
+      ].filter(Boolean).join(' · ')}</div>` : ''}
+      ${reviewed.length ? `<div class="rvr-block">
+        <div class="rvr-k">被评审文件（${reviewed.length}）${
+          reviewedNodes.length ? ' · 上游节点 ' + reviewedNodes.join('、') : ''}</div>${fileRows}</div>` : ''}
+      ${blocking.length ? `<div class="rvr-block"><div class="rvr-k">阻断项（${blocking.length}）</div>
+        <ul class="rvr-list">${blocking.map(b => `<li>${esc(b)}</li>`).join('')}</ul></div>` : ''}
+      ${findings.length
+        ? `<details class="rvr-block" open><summary class="rvr-k">问题清单（${findings.length}）</summary>
+           <ul class="rvr-list">${findingRows}</ul></details>`
+        : '<div class="rvr-block muted">没有发现问题</div>'}
+      ${(r.suggestions || []).length ? `<div class="rvr-block"><div class="rvr-k">改进建议</div>
+        <ul class="rvr-list">${r.suggestions.map(s => `<li>${esc(s)}</li>`).join('')}</ul></div>` : ''}
+      ${accRows ? `<div class="rvr-block"><div class="rvr-k">验收对照</div>
+        <ul class="rvr-list">${accRows}</ul></div>` : ''}
+      <div class="rvr-foot mono">rubric ${esc(r.rubric_version || '—')} · 静态检查 ${
+        (r.static && r.static.checked_files) || 0} 个文件${
+        (r.static && r.static.syntax_errors) ? ' · 语法错误 ' + r.static.syntax_errors : ''}</div>
+    </div>`;
+}
+
 function renderDetail(force) {
   const pane = $('#paneDetail');
   if (app.selEdge) return renderEdgeDetail(pane);
@@ -1045,12 +1145,21 @@ function renderDetail(force) {
                  <button class="btn danger" onclick="doApprove('${n.id}','reject')">退回修改</button>
                </div>`;
   } else if (n.status === 'WAITING_REVIEW') {
+    const rv = isReviewNode(n);
+    const rep = reviewReportOf(n) || {};
+    const targets = ((rep.reviewed || {}).nodes || []).join('、');
+    const hint = rv
+      ? '通过后下游继续；退回会回到被评审的实现节点'
+        + (targets ? '（' + targets + '）' : '') + '重写，意见留空则自动带上 AI 结论'
+      : '退回后本节点与全部下游重新排队';
     actions = `<div class="review-box" id="reviewEvidence">正在加载审核证据…</div>
                <input id="rvComment" class="ap-input" value="${esc(app.rvComment || '')}"
                       oninput="app.rvComment = this.value"
-                      placeholder="审核意见（退回时必填，会记入运行历史）">
+                      placeholder="${rv ? '审核意见（可留空，留空时自动带上 AI 结论）'
+                                      : '审核意见（退回时必填，会记入运行历史）'}">
+               <div class="ap-note">${esc(hint)}</div>
                <div class="ap-btns">
-                 <button class="btn primary" onclick="doReviewApprove('${n.id}')">通过</button>
+                 <button class="btn primary" onclick="doReviewApprove('${n.id}')">${rv ? '通过评审' : '通过'}</button>
                  <button class="btn danger" onclick="doReviewReturn('${n.id}')">退回修改</button>
                </div>`;
   } else if (n.status === 'WAITING_HUMAN' || n.status === 'FAILED') {
@@ -1130,6 +1239,7 @@ function renderDetail(force) {
     ${reworkBox}
     <div class="section-title">质量门</div>
     <div class="chips">${gateChips(n)}</div>
+    ${reviewReportHTML(n)}
     ${n.type === 'approval' ? `<div class="section-title">审核规则</div>
       <div class="kv">
         <div><span>退回目标</span><b>${n.return_to
@@ -1557,6 +1667,33 @@ function outputBlock(o) {
   if (o.duration_ms != null) push('测试耗时', esc(String(o.duration_ms)) + ' ms');
   if (o.command) push('测试命令', `<span class="mono">${esc(String(o.command))}</span>`);
   if (o.merged != null) push('已合并', o.merged ? '是' : '否');
+  if (o.verdict != null) {
+    const v = REVIEW_VERDICT[o.verdict] || { label: String(o.verdict) };
+    push('评审结论', `<b>${esc(v.label)}</b>` + (o.score != null ? ' · ' + esc(String(o.score)) + ' 分' : ''));
+  }
+  if (o.feasibility && o.feasibility.score != null) {
+    push('可行性', esc(String(o.feasibility.score)) + ' 分'
+      + (o.feasibility.note ? `<div class="muted">${esc(o.feasibility.note)}</div>` : ''));
+  }
+  if (o.quality && o.quality.score != null) {
+    push('质量', esc(String(o.quality.score)) + ' 分'
+      + (o.quality.note ? `<div class="muted">${esc(o.quality.note)}</div>` : ''));
+  }
+  if (Array.isArray(o.blocking) && o.blocking.length) {
+    push('阻断项', o.blocking.map(b => `<div>${esc(String(b))}</div>`).join(''));
+  }
+  if (Array.isArray(o.suggestions) && o.suggestions.length) {
+    push('改进建议', o.suggestions.map(s => `<div>${esc(String(s))}</div>`).join(''));
+  }
+  if (o.reviewed && Array.isArray(o.reviewed.files) && o.reviewed.files.length) {
+    push('被评审文件', o.reviewed.files.map(f =>
+      `<div class="mono">${esc(f.path || '')}${f.node_name ? ' · ' + esc(f.node_name) : ''}</div>`).join(''));
+  }
+  if (o.ai && typeof o.ai === 'object') {
+    push('AI 参与', o.ai.available
+      ? '是' + (o.ai.model ? ' · ' + esc(o.ai.model) : '')
+      : '否（仅静态检查' + (o.ai.note ? '：' + esc(String(o.ai.note)) : '') + '）');
+  }
   if (o.security_score != null) push('安全评分', esc(String(o.security_score)));
   if (Array.isArray(o.files) && o.files.length) {
     push('产物文件', o.files.map(f => `<div class="mono">${esc(typeof f === 'string' ? f : (f.path || JSON.stringify(f)))}</div>`).join(''));
@@ -2534,7 +2671,9 @@ async function doStart() {
     demo: demo,
     qa_mode: demo ? 'auto' : 'pass',
     review_policy: ($('#tglStepReview') && $('#tglStepReview').checked) ? 'step'
-      : (($('#tglReview') && $('#tglReview').checked) ? 'per_feature' : 'off')
+      : (($('#tglReview') && $('#tglReview').checked) ? 'per_feature' : 'off'),
+    // 评审关口：开着就由 AI 先评审，出结论再交人工
+    ai_review: ($('#tglAIReview') && $('#tglAIReview').checked) ? 'on' : 'off'
   };
   let r;
   if (app.viewVersion !== 'draft' && app.editor) {
@@ -2622,11 +2761,19 @@ async function doReviewApprove(id) {
 async function doReviewReturn(id) {
   const box = $('#rvComment');
   const reason = String((box ? box.value : app.rvComment) || '').trim();
-  if (!reason) { toast('退回请写清原因，方便返工时对照', true); return; }
+  const n = app.nodeById[id] || {};
+  const rv = isReviewNode(n);
+  // 评审节点可以留空：服务端会把 AI 结论摘要写进退回意见
+  if (!reason && !rv) { toast('退回请写清原因，方便返工时对照', true); return; }
   app.rvComment = '';
-  const r = await api(`/api/nodes/${id}/review_return`, { target: id, reason });
+  // 评审节点不传目标：退回被评审的实现节点（拿同一份评审再跑一遍没有意义）
+  const r = await api(`/api/nodes/${id}/review_return`, { target: rv ? '' : id, reason });
   if (r && r.ok === false) toast(r.message || '退回未执行', true);
-  else { toast('已退回，本节点与全部下游重新排队'); refresh(); }
+  else {
+    toast(rv ? '已退回：回到被评审的实现节点重写，评审结论已带进意见'
+              : '已退回，本节点与全部下游重新排队');
+    refresh();
+  }
 }
 
 async function loadReviewEvidence(id) {
@@ -2651,13 +2798,24 @@ async function loadReviewEvidence(id) {
       + (f.stale && f.note ? `<div class="muted">${esc(f.note)}</div>` : '')
       + '</details>';
   }).join('') || '<div class="muted">该任务没有登记文件</div>';
+  // 评审节点：AI 审的是上游的代码，这里直接把被评审的文件全文给出来
+  const reviewedFiles = (ev.reviewed_files || []).map(f => {
+    const meta = `· ${f.lines || 0} 行 / ${f.bytes || 0} B` + (f.node_name ? ' · ' + esc(f.node_name) : '');
+    return `<details class="rv-file"><summary class="mono">${esc(f.path)} <span class="muted">${meta} · 被评审代码</span></summary>`
+      + (f.preview ? `<pre class="rv-code">${esc(f.preview)}</pre>`
+                   : '<div class="muted">读不到内容（可能已被后续运行覆盖）</div>')
+      + '</details>';
+  }).join('');
   const pf = ev.prefetch || null;
   const pfLine = pf && pf.total
     ? `<span class="muted">· 后台预生成 ${pf.done || 0}/${pf.total}${pf.state === 'done' ? '（已完成）' : ''}</span>` : '';
-  const acc = (ev.acceptance || []).map(a => `<li>${a.status === 'pass' ? '✓' : a.status === 'fail' ? '✗' : '·'} ${esc(a.text)}</li>`).join('')
+  const acc = (ev.acceptance || []).map(a => `<li>${a.status === 'pass' ? '✓' : a.status === 'fail' ? '✗' : '·'} ${esc(a.text)}${
+    a.evidence ? `<div class="muted">${esc(a.evidence)}</div>` : ''}</li>`).join('')
     || '<li class="muted">没有验收条款</li>';
   holder.innerHTML = `
-    <div class="rv-title">变更文件（${(ev.files || []).length}）· 点开看代码与 diff
+    ${reviewedFiles ? `<div class="rv-title">被评审的代码（${(ev.reviewed_files || []).length}）· 点开看全文</div>
+      <div class="rv-files">${reviewedFiles}</div>` : ''}
+    <div class="rv-title">${reviewedFiles ? '本节点变更文件' : '变更文件'}（${(ev.files || []).length}）· 点开看代码与 diff
       <button class="btn ghost small" onclick="loadReviewEvidence('${esc(id)}')">刷新证据</button> ${pfLine}</div>
     <div class="rv-files">${files}</div>
     <div class="rv-title">验收对照</div>

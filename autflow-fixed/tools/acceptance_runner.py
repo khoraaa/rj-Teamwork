@@ -255,6 +255,20 @@ def suite_definitions():
             "with_artifacts": True,
         },
         {
+            "name": "ai_review_test",
+            "title": "I · AI 评审关口：读真实代码 → 出结论 → 人工通过/退回",
+            "command": [py, "tools/ai_review_test.py"],
+            "server": False,
+        },
+        {
+            "name": "review_ui_e2e",
+            "title": "I · 真实浏览器：AI 评审报告面板与人工关口",
+            "command": ["node", "tools/review_ui_e2e.js"],
+            "server": False,
+            "with_artifacts": True,
+            "browser": True,
+        },
+        {
             "name": "browser_e2e",
             "title": "C · 真实浏览器完整验收",
             "command": ["node", "tools/browser_e2e.js"],

@@ -5110,7 +5110,7 @@
             "spec_revision": 1,
             "spec_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5",
             "kind": "review",
-            "out_schema": "verify-v1",
+            "out_schema": "review-v1",
             "part": "review",
             "source": {
               "spec_id": "SP12",
@@ -5290,7 +5290,7 @@
             "spec_revision": 1,
             "spec_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5",
             "kind": "review",
-            "out_schema": "verify-v1",
+            "out_schema": "review-v1",
             "part": "review",
             "source": {
               "spec_id": "SP12",
@@ -5470,7 +5470,7 @@
             "spec_revision": 1,
             "spec_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5",
             "kind": "review",
-            "out_schema": "verify-v1",
+            "out_schema": "review-v1",
             "part": "review",
             "source": {
               "spec_id": "SP12",
@@ -5748,7 +5748,7 @@
               "N18"
             ],
             "max_retries": 3,
-            "out_schema": "verify-v1",
+            "out_schema": "review-v1",
             "task_id": "T4",
             "module": "用户信息管理模块类图",
             "spec_ref": "SP12/M1",
@@ -5838,7 +5838,7 @@
               "N18"
             ],
             "max_retries": 3,
-            "out_schema": "verify-v1",
+            "out_schema": "review-v1",
             "task_id": "T7",
             "module": "信息传输模块类图",
             "spec_ref": "SP12/M2",
@@ -5928,7 +5928,7 @@
               "N18"
             ],
             "max_retries": 3,
-            "out_schema": "verify-v1",
+            "out_schema": "review-v1",
             "task_id": "T10",
             "module": "申请模块类图",
             "spec_ref": "SP12/M3",
@@ -6329,7 +6329,7 @@
       },
       "base_version": "v5",
       "dirty": false,
-      "updated_at": "2026-12-01T10:22:13"
+      "updated_at": "2026-12-01T11:28:01"
     }
   }
 }

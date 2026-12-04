@@ -255,7 +255,8 @@ async function main() {
         if (String(input).includes('/api/tasks/preview-code')) {
           return new Response(JSON.stringify({
             ok: true, path: 'src/preview.py', code: 'print("preview")',
-            source: 'generated', saved: false, executed: false
+            source: 'workspace', granularity: 'file', saved: false, executed: false,
+            task_files: ['src/preview.py']
           }), { status: 200, headers: { 'Content-Type': 'application/json' } });
         }
         return window.__previewOriginalFetch(input, init);
@@ -268,9 +269,9 @@ async function main() {
       + " && document.querySelector('#stepCodeBody').textContent === 'print(\"preview\")'",
     10000, '代码预览弹窗显示返回内容');
     check((await text('#stepCodePath')) === 'src/preview.py', '弹窗显示目标文件路径');
-    check((await text('#stepCodeStatus')).indexOf('没有落盘') >= 0
-      && (await text('#stepCodeStatus')).indexOf('未执行') >= 0,
-    '弹窗明确标注未保存、未执行');
+    check((await text('#stepCodeStatus')).indexOf('工作区') >= 0
+      && (await text('#stepCodeStatus')).indexOf('只读') >= 0,
+    '弹窗标注代码来源（工作区）且只读');
     await evaluate(`(() => {
       document.querySelector('#stepCodeDialog').close();
       window.fetch = window.__previewOriginalFetch;
@@ -329,6 +330,12 @@ async function main() {
       + " body: JSON.stringify({speed: 6, demo: false})})");
     await evaluate("fetch('/api/run/reset', {method:'POST', headers:{'Content-Type':'application/json'}, body: '{}'})");
     await sleep(600);
+    // 这个用例只验证"节点内容可读、可改"，不验证各类人工关口：
+    // 关掉 AI 评审 / 逐功能审核 / 逐步审核，免得节点按设计停下来等人工，这一轮跑不完
+    await evaluate("(() => {"
+      + "['tglAIReview', 'tglReview', 'tglStepReview'].forEach((id) => {"
+      + "  const el = document.querySelector('#' + id); if (el) el.checked = false;"
+      + "}); return true; })()");
     await evaluate("document.querySelector('#btnStart').click()");
     // 审批节点必须人工批准，测试里自动批准，直到运行结束
     const deadline = Date.now() + 150000;
@@ -388,6 +395,13 @@ async function main() {
       await sleep(500);
     }
     check(status === 'SUCCESS', '运行以 SUCCESS 结束（实际 ' + status + '）');
+    if (status !== 'SUCCESS') {
+      const stuck = await evaluate(`(app.nodes || []).filter(n =>
+        ['WAITING_HUMAN', 'WAITING_REVIEW', 'BLOCKED', 'FAILED'].includes(n.status))
+        .map(n => n.id + '/' + (n.kind || n.type) + '/' + n.status
+          + '/' + String(n.message || '').slice(0, 40))`);
+      console.log('  · 卡住的节点：' + stuck.join(' | '));
+    }
     check(checkedApprovalMaterials, '等待人工审批时成功显示审核材料');
     const done = await evaluate(`(() => {
       const n = (app.nodes || []).find(x => x.output && (x.output.files || x.output.summary));

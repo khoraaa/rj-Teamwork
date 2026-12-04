@@ -55,6 +55,7 @@ import spec_import                                   # noqa: E402  设计规格�
 import symbols as symbol_index                       # noqa: E402  通用符号切分
 import tool_agent                                    # noqa: E402  带工具的真实执行器
 import multi_agent                                   # noqa: E402  多智能体规划讨论
+import review_agent                                  # noqa: E402  AI 代码评审（可行性与质量）
 
 SETTINGS = llm_client.SettingsStore(SETTINGS_PATH)
 LLM = llm_client.LLMClient(SETTINGS)
@@ -137,7 +138,9 @@ NODE_FIELDS = ("id", "type", "name", "role", "deps", "status", "retry_count", "a
                # 这个节点落盘的文件清单（路径/行数/哈希/是否存在），审核与查看都看它
                "files",
                # 逐子步骤生成的状态：每步的文件、行区间、当前片段与人工反馈历史
-               "steps_state")
+               "steps_state",
+               # AI 评审报告：评审节点跑完留下的结论，人工据此通过或退回
+               "ai_report")
 
 
 # 任务分组：比"阶段"更细的一层，画布上同组节点用同色底框圈起来
@@ -688,6 +691,17 @@ def plan_from_tasks(spec, tasks, template="default"):
     reviewed_design_tasks = set()
     reviewed_verification_tasks = set()
 
+    def _task_ancestors(task_by_id, ids):
+        """在**任务图**上收集祖先（不含 ids 本身）：用来判断去掉哪条边才不会成环。"""
+        seen, stack = set(), [i for i in ids if i in task_by_id]
+        while stack:
+            cur = stack.pop()
+            for dep in (task_by_id.get(cur, {}).get("depends_on") or []):
+                if dep not in seen:
+                    seen.add(dep)
+                    stack.append(dep)
+        return seen
+
     def segment(step, heads, add, link, index):
         for t in tasks:
             role = TASK_ROLE_TO_AGENT.get(t.get("role") or "", "coder")
@@ -729,14 +743,27 @@ def plan_from_tasks(spec, tasks, template="default"):
             index[review_id]["part"] = "review"
             index[review_id]["part_label"] = part_label("review")
 
+        # 技术方案评审是"所有编码任务的前置"。但模块划分表里的依赖列可能把某个实现
+        # 任务排在设计任务之前——这时它已经是评审的上游，再让它反向等待评审就成环了。
+        # 在**任务图**上先算出设计任务的全部上游，这些任务不再连 review 边，并记账。
+        task_by = {t["id"]: t for t in tasks}
+        review_blocked = _task_ancestors(task_by, [t["id"] for t in design_tasks])
+        already_before = []
         for t in other_tasks:
             deps = [node_of[d] for d in (t.get("depends_on") or []) if d in node_of]
             for src in (deps or heads):
                 link(src, node_of[t["id"]])
-            if review_id:
-                link(review_id, node_of[t["id"]])
+            if not review_id:
+                continue
+            if t["id"] in review_blocked:
+                already_before.append(t["id"])
+                continue
+            link(review_id, node_of[t["id"]])
+        if already_before:
+            trace.append("%d 条任务本身是技术评审的前置（模块依赖），不再反向等待评审：%s"
+                         % (len(already_before), "、".join(already_before[:6])))
 
-        task_by_id = {t["id"]: t for t in tasks}
+        task_by_id = task_by
         verification_tasks = [t for t in tasks if t.get("kind") == "verification"]
         review_tasks = [t for t in tasks if t.get("kind") == "review"]
         test_review_id = None
@@ -2497,7 +2524,7 @@ def decompose_spec(spec):
 
         review = add("「%s」代码评审" % m["name"], m, "评审", priority, 1, [test["id"]],
                      acc or ["实现与验收条款一致"],
-                     kind="review", part="review", out_schema="verify-v1",
+                     kind="review", part="review", out_schema="review-v1",
                      what="对照验收条款评审「%s」的实现，给出问题清单与结论" % m["name"],
                      how="读实现与测试，检查重复逻辑/异常处理/硬编码/越界；阻塞问题必须列出",
                      files=[], acceptance_sources=acc_sources or ["%s/body" % module_ref])
@@ -2636,6 +2663,12 @@ AGENT_ERR = {
 # Agent 节点未显式声明 timeout 时的兜底时限（秒）。执行在独立线程里进行，
 # 超时由调度循环判定，线程本身无法被杀掉，其迟到结果按 token 丢弃。
 EXEC_TIMEOUT_DEFAULT = 60.0
+# 评审节点要读多个文件再跑一遍模型，单独给一个更宽的兜底时限
+REVIEW_TIMEOUT_DEFAULT = 180
+# 评审要输出结构化 JSON（结论 + 问题清单 + 验收对照），比一般节点更费输出预算：
+# 用户配置小于下限时按下限给（思考类模型常把 token 花在 reasoning 上，正文本就吃紧）
+REVIEW_MIN_TOKENS = 4000
+REVIEW_MAX_TOKENS = 16000
 
 
 def make_error(code, reason, gate=None):
@@ -2668,6 +2701,8 @@ OUTPUT_SCHEMAS = {
     "scan-v1": (("score", int),),
     "test-v1": (("passed", int), ("total", int)),
     "verify-v1": (("merged", bool),),
+    # AI 评审报告：结论、分数、问题清单三样缺一不可
+    "review-v1": (("verdict", str), ("score", int), ("findings", list)),
 }
 
 
@@ -2765,6 +2800,13 @@ def _mock_output(n, context=None):
                 "duration_ms": 1840, "acceptance_results": results}
     if schema == "verify-v1":
         return {"artifact": "verify-v1", "merged": True, "regression": "pass", "coverage": 0.84}
+    if schema == "review-v1":
+        # 没接 AI 评审时的占位结论：**明确标注是模拟**，不冒充真实评审
+        return {"artifact": "review-v1", "kind": "mock-review", "verdict": "pass",
+                "score": 88, "findings": [], "blocking": [], "suggestions": [],
+                "summary": "模拟评审：本次没有接入 AI 评审（未配置模型或已关闭），"
+                           "只占位走流程，不代表代码质量结论",
+                "ai": {"available": False, "note": "模拟执行器"}}
     # 自定义 schema：至少把声明的名字回给格式门，具体结构由使用者自己约定
     return {"artifact": schema, "note": "模拟执行器产物", "node": n.get("id")}
 
@@ -3027,6 +3069,8 @@ class Engine:
         run["stats"].setdefault("approval_returns", 0)
         run["stats"].setdefault("rollbacks", 0)
         run.setdefault("approval_history", [])
+        run.setdefault("review_policy", "off")
+        run.setdefault("ai_review_policy", "auto")
         run.setdefault("demo_node", None)
         run.setdefault("agent", self.cfg.get("agent", "mock"))
         run.setdefault("mode", "llm" if SETTINGS.public()["active"] else "mock")
@@ -3144,6 +3188,8 @@ class Engine:
             "approval_history": [],
             # 逐功能审核：off 不审 / risk 只审高风险 / per_feature 每个实现节点都审
             "review_policy": "off",
+            # 评审节点是否接 AI 评审：auto 跟随模型配置 / on 强制（没模型则仅静态检查）/ off
+            "ai_review_policy": "auto",
             "review_history": [],
             "agent": self.cfg.get("agent", "mock") if LOCAL_CODE_EXECUTION_ENABLED else "mock",
             "mode": ("llm" if SETTINGS.public()["active"] else "mock")
@@ -3197,7 +3243,7 @@ class Engine:
             self.cond.notify_all()
             return True, "ok"
 
-    def start(self, definition=None, review_policy=None):
+    def start(self, definition=None, review_policy=None, ai_review_policy=None):
         with self.lock:
             if self.run["status"] in ("RUNNING", "PAUSED", "WAITING_HUMAN", "RECONCILING"):
                 return False, "运行已在进行中（如需放弃当前运行请先重置）"
@@ -3210,6 +3256,8 @@ class Engine:
             self._new_run()
             if review_policy is not None:
                 self.run["review_policy"] = str(review_policy or "off")
+            if ai_review_policy is not None:
+                self.run["ai_review_policy"] = str(ai_review_policy or "auto")
             self.run["status"] = "RUNNING"
             self.run["mode"] = ("llm" if SETTINGS.public()["active"] else "mock")
             if not LOCAL_CODE_EXECUTION_ENABLED:
@@ -3536,6 +3584,7 @@ class Engine:
             node["retry_count"] = 0
             node["gate"] = {}
             node["output"] = None
+            node.pop("ai_report", None)      # 重跑后旧评审结论作废，不能拿旧报告放行
             node["duration"] = 0.0
             node["remaining"] = 0.0
             node["started_at"] = None
@@ -3789,6 +3838,9 @@ class Engine:
         """
         task = self._task_of(n)
         kind = str(task.get("kind") or n.get("kind") or "")
+        # 评审节点：先把上游真实代码读出来做「可行性 + 质量」评审，再交人工审核
+        if self._is_code_review_node(n) and self._ai_review_enabled(n):
+            return "review"
         configured = bool(SETTINGS.public().get("active"))
         code_node = (kind in self.CODE_KINDS or n.get("role") == "coder") and bool(task.get("files"))
         if not LOCAL_CODE_EXECUTION_ENABLED:
@@ -3840,6 +3892,9 @@ class Engine:
         n["executing"] = True
         n["exec_token"] = token
         n["exec_started"] = self.run["elapsed"]
+        if self._is_code_review_node(n) and not n.get("timeout"):
+            # 一次评审要把上游代码读完再过一遍模型，不能按默认 60s 判超时
+            n["timeout"] = REVIEW_TIMEOUT_DEFAULT
         spec = (self.run.get("definition") or {}).get("spec_snapshot") or {}
         ctx = {
             "node": _clone(n),
@@ -4134,6 +4189,8 @@ class Engine:
         try:
             if ctx.get("fault"):
                 result = AgentResult.failure(ctx["fault"])
+            elif ctx.get("agent") == "review":
+                result = self._run_ai_review(ctx)
             elif ctx.get("agent") == "tool":
                 result = self._run_tool_agent(ctx)
             elif ctx.get("agent") == "codegen":
@@ -4245,11 +4302,32 @@ class Engine:
                          "review": "pass" if role in ("qa", "tester", "reviewer") else "skip",
                          "human": "skip"}
             n["output"] = result.output
+            # 只有真正走了 AI 评审（review_agent 产出的报告）才算"AI 评审结论"；
+            # 模拟执行器的占位产物不冒充评审报告，也不会触发人工关口
+            ai_review_output = (self._is_code_review_node(n)
+                                and str((result.output or {}).get("kind") or "")
+                                == "ai-code-review")
+            if ai_review_output:
+                # 评审结论单独存一份：前端报告面板、证据接口、退回意见都读它
+                n["ai_report"] = _clone(result.output)
+                verdict = str((result.output or {}).get("verdict") or "").lower()
+                n["gate"] = {"format": "pass", "compile": "skip",
+                             "review": "pass" if verdict == "pass" else "fail",
+                             "human": "skip"}
+                n["logs"].append("AI 评审结论：%s（%s 分）"
+                                 % (verdict or "unknown",
+                                    (result.output or {}).get("score")))
             n["attempts"][-1]["result"] = "success"
             n["logs"].append("✓ 输出通过 schema 校验（%s）" % n.get("out_schema", "default"))
             self._record_artifacts(n, result.output)
-            self._emit("gate.result", n["id"], "格式门 / 编译门 / 评审门 全部通过")
-            return self._succeed(n, "完成并通过质量门")
+            if ai_review_output:
+                report = n.get("ai_report") or {}
+                self._emit("gate.result", n["id"], "AI 评审：%s"
+                           % review_agent.digest(report, 2))
+            else:
+                self._emit("gate.result", n["id"], "格式门 / 编译门 / 评审门 全部通过")
+            return self._succeed(n, "评审报告已产出，等待人工审核" if ai_review_output
+                                 else "完成并通过质量门")
 
         error = result.error or make_error("E-AGENT", "执行器返回未知错误")
         n["attempts"][-1]["result"] = "failed"
@@ -4331,21 +4409,232 @@ class Engine:
         if self._review_required(n):
             self._open_review(n)
 
+    # ---------------- AI 评审：评审上游真实代码的可行性与质量 ----------------
+    # 只把这几类节点的产出当作"被评审的代码"；评审节点自己不再评审另一个评审节点
+    REVIEW_SOURCE_ORDER = {"implementation": 0, "api": 1, "data": 2, "foundation": 3,
+                           "verification": 4, "integration": 5, "delivery": 6}
+
+    def _is_code_review_node(self, n):
+        """这个节点是不是"评审别人代码"的节点。
+
+        任务 kind 为 review 时自动生效；节点上写 ai_review=True/False 可以显式
+        打开或关掉（例如只想让某一个评审节点走 AI 评审）。
+        """
+        if n.get("ai_review") is True:
+            return True
+        if n.get("ai_review") is False:
+            return False
+        task = self._task_of(n) or {}
+        kind = str(task.get("kind") or n.get("kind") or "").strip()
+        return kind == "review"
+
+    def _ai_review_policy(self):
+        return (self.run.get("ai_review_policy") or "auto").strip().lower()
+
+    def _ai_review_enabled(self, n):
+        """评审节点要不要接 AI 评审。
+
+        auto（默认）跟随模型配置：配了模型就接，没配就保持原来的模拟产物，
+        这样离线演示与既有回归不受影响；on 强制（没模型时退化为仅静态检查）；
+        off 完全不接。
+        """
+        policy = self._ai_review_policy()
+        if policy == "off":
+            return False
+        if policy == "on":
+            return True
+        return bool(SETTINGS.public().get("any_active")) or bool(self._ai_for(n))
+
+    def _collect_review_scope(self, n):
+        """沿依赖往上收集要被评审的代码：文件真的从工作区读，读不到就记 missing。
+
+        只收有落点文件的节点（实现 / 接口 / 数据 / 骨架 / 测试），并按"实现优先"
+        排序，保证关键的实现代码一定进得了评审材料。
+        """
+        ws = self.run.get("workspace") or ""
+        sources, seen = [], set()
+        stack = list(n.get("deps") or [])
+        while stack:
+            nid = stack.pop(0)
+            if nid in seen or nid not in self.run["nodes"]:
+                continue
+            seen.add(nid)
+            src = self.run["nodes"][nid]
+            stack.extend(src.get("deps") or [])
+            task = self._task_of(src) or {}
+            kind = str(task.get("kind") or src.get("kind") or "").strip()
+            if kind == "review":
+                continue                     # 不把另一个评审节点的产物当代码评审
+            paths = [str(f.get("path") or "") for f in (src.get("files") or [])
+                     if isinstance(f, dict) and f.get("path")]
+            if not paths:
+                paths = [str(p) for p in (task.get("files") or []) if str(p).strip()]
+            if not paths:
+                continue
+            sources.append((self.REVIEW_SOURCE_ORDER.get(kind, 9), nid, src, task, paths))
+        sources.sort(key=lambda item: item[0])
+
+        files, missing, nodes, acceptance = [], [], [], []
+        total = 0
+        for _prio, nid, src, task, paths in sources:
+            nodes.append(nid)
+            for text in (task.get("acceptance") or []):
+                text = str(text or "").strip()
+                if not text or any(a["text"] == text for a in acceptance):
+                    continue
+                acceptance.append({"text": text, "node_id": nid,
+                                   "task_id": task.get("id")})
+            for rel in paths:
+                if len(files) >= review_agent.MAX_FILES or total >= review_agent.MAX_CODE_CHARS:
+                    break
+                target = _workspace_path(ws, rel) if ws else ""
+                code = _read_text(target) if target else None
+                if code is None:
+                    missing.append({"path": rel, "node_id": nid,
+                                    "node_name": src.get("name"),
+                                    "reason": "工作区里没有这个文件"})
+                    continue
+                body = code[:min(review_agent.MAX_FILE_CHARS,
+                                 review_agent.MAX_CODE_CHARS - total)]
+                total += len(body)
+                files.append({"path": rel, "code": body,
+                              "lines": code.count("\n") + 1,
+                              "bytes": len(code.encode("utf-8")),
+                              "node_id": nid, "node_name": src.get("name"),
+                              "task_id": task.get("id")})
+        spec = (self.run.get("definition") or {}).get("spec_snapshot") or {}
+        task = self._task_of(n) or {}
+        if not acceptance:
+            acceptance = [{"text": str(t), "node_id": n["id"], "task_id": task.get("id")}
+                          for t in (task.get("acceptance") or []) if str(t).strip()]
+        return {
+            "files": files, "missing": missing, "acceptance": acceptance,
+            "review_nodes": nodes, "spec": spec,
+            "constraints": list(spec.get("constraints") or []),
+            "module": task.get("module") or n.get("module") or "",
+            "task": {"id": task.get("id"), "title": task.get("title"),
+                     "what": task.get("what"), "how": task.get("how")},
+            "upstream": self._upstream_summaries(n),
+        }
+
+    def _run_ai_review(self, ctx):
+        """线程池执行体：静态检查 + AI 评审，只产出报告，不推进流程。"""
+        node = ctx["node"]
+        if not (self.run.get("workspace") or ""):
+            return AgentResult.failure(make_error(
+                "E-AGENT", "没有可用的运行工作区，无法评审代码"))
+        scope = self._collect_review_scope(node)
+        if not scope["files"]:
+            if scope["missing"]:
+                where = "、".join(sorted({str(m.get("node_id")) for m in scope["missing"]})[:4])
+                why = "上游节点还没有把代码写进工作区（%s）" % where
+            else:
+                why = "上游没有任何实现节点产出文件"
+            return AgentResult.failure(make_error(
+                "E-AGENT", "没有可评审的代码——" + why,
+                gate={"format": "skip", "compile": "skip", "review": "skip"}))
+
+        ai_id = ctx.get("ai_id") or None
+        configured = bool(SETTINGS.public().get("active")) or bool(ai_id)
+        self._agent_log(node["id"], "→ 收集被评审代码：%d 个文件 / %d 个上游节点"
+                        % (len(scope["files"]), len(scope["review_nodes"])))
+        if configured:
+            try:
+                report = review_agent.review(scope, LLM, ai_id=ai_id,
+                                             max_tokens=self._review_max_tokens(ai_id))
+            except llm_client.LLMNotConfigured:
+                report = review_agent.static_only_report(
+                    scope, "模型配置不可用，本次只有静态检查结论")
+            except llm_client.LLMError as exc:
+                return AgentResult.failure(self._review_error(exc))
+            except ValueError as exc:          # 兜底：任何解析问题都按格式门重试
+                return AgentResult.failure(make_error(
+                    "E-FORMAT", "AI 评审结果无法解析：%s" % str(exc)[:300]))
+        else:
+            report = review_agent.static_only_report(
+                scope, "没有配置模型，本次只有静态检查结论")
+
+        artifact = str(node.get("out_schema") or "review-v1")
+        report["artifact"] = artifact
+        if artifact == "verify-v1":
+            # 老规格里评审任务声明的是 verify-v1，契约要求 merged 是布尔
+            report["merged"] = report.get("verdict") != "fail"
+        conf = SETTINGS.spec(ai_id) if ai_id else SETTINGS.data
+        if report.get("ai"):
+            report["ai"]["model"] = str(report["ai"].get("model")
+                                        or conf.get("model") or "")
+            report["ai"]["provider"] = str(conf.get("provider") or "")
+            report["ai"]["ai_id"] = ai_id or ""
+        self._agent_log(node["id"], "✓ %s" % review_agent.digest(report, 2))
+        return AgentResult.success(report)
+
+    def _review_max_tokens(self, ai_id=None):
+        """评审的输出预算：不低于下限、不高于上限，也不越过用户自己配的值。"""
+        conf = SETTINGS.spec(ai_id) if ai_id else SETTINGS.data
+        try:
+            budget = int(conf.get("max_tokens") or 0)
+        except (TypeError, ValueError):
+            budget = 0
+        budget = budget or REVIEW_MIN_TOKENS
+        return max(REVIEW_MIN_TOKENS, min(REVIEW_MAX_TOKENS, budget))
+
+    def _review_error(self, exc):
+        """把模型侧错误翻译成引擎能重试、人能读懂的错误码与原因。"""
+        code = getattr(exc, "code", None) or "E-AGENT"
+        message = getattr(exc, "message", "") or str(exc)
+        if code == "E-FORMAT":
+            # 空回复 / 截断 / 非法 JSON 都是"这一轮没拿到可用报告"，可重试
+            return make_error("E-FORMAT", "AI 评审没拿到可用的报告：%s" % message,
+                              gate={"format": "fail", "compile": "skip",
+                                    "review": "skip", "human": "skip"})
+        return make_error(code, "AI 评审失败：%s" % message)
+
+    def _default_return_target(self, n):
+        """退回时默认回到哪个节点。
+
+        实现节点退回自己；评审节点退回到**被评审的实现节点**里落盘文件最多的那个，
+        这样"评审不通过"会真的带着意见回到代码上重写，而不是把评审再跑一遍。
+        """
+        if not self._is_code_review_node(n):
+            return n["id"]
+        report = n.get("ai_report") or (n.get("output") or {})
+        reviewed = ((report.get("reviewed") or {}).get("nodes")
+                    or (n.get("output") or {}).get("reviewed", {}).get("nodes") or [])
+        best, best_count = "", -1
+        for nid in reviewed:
+            src = self.run["nodes"].get(nid)
+            if not src:
+                continue
+            count = len([f for f in (src.get("files") or []) if isinstance(f, dict)])
+            if not count:
+                count = len((self._task_of(src) or {}).get("files") or [])
+            if count > best_count:
+                best, best_count = nid, count
+        if best:
+            return best
+        for dep in (n.get("deps") or []):
+            if dep in self.run["nodes"]:
+                return dep
+        return n["id"]
+
     # ---------------- 逐功能人工审核 ----------------
     REVIEW_STATUSES = ("pending", "approved", "returned", "superseded")
 
     def _review_required(self, n):
         """这个节点跑完要不要停下来等人审。
 
-        默认只看运行级策略：review_policy=per_feature 时每个实现节点都要审；
-        risk 策略只审高风险；off 全不审。节点自己也可以显式打开/关闭。
+        评审节点（AI 评审）单独一条：只要产出了报告、且没有明确关掉，就必须交人工
+        拍板——评审的价值就在于"AI 给结论，人做决定"，不能由 AI 自己放行。
+        其它节点仍看运行级策略：per_feature 每个实现节点都要审、risk 只审高风险、off 不审。
         """
-        policy = (self.run.get("review_policy") or "off").strip().lower()
-        if policy == "off":
-            return False
         if n.get("review_required") is True:
             return True
         if n.get("review_required") is False:
+            return False
+        if self._is_code_review_node(n):
+            return bool(n.get("ai_report")) and self._ai_review_policy() != "off"
+        policy = (self.run.get("review_policy") or "off").strip().lower()
+        if policy == "off":
             return False
         if n.get("type") != "agent":
             return False
@@ -4451,11 +4740,19 @@ class Engine:
             n["review_history"].append({
                 "decision": "SUPERSEDED", "reason": "节点重跑，旧审批作废",
                 "at": round(self.run["elapsed"], 2), "artifact_hash": n["artifact_hash"]})
-        self._set_status(n, "WAITING_REVIEW", "实现完成，等待人工审核")
+        if self._is_code_review_node(n):
+            report = n.get("ai_report") or {}
+            headline = "AI 评审%s（%s 分），等待人工审核" % (
+                {"pass": "通过", "warn": "有保留", "fail": "不通过"}
+                .get(str(report.get("verdict") or ""), "已出结论"),
+                report.get("score"))
+        else:
+            headline = "实现完成，等待人工审核"
+        self._set_status(n, "WAITING_REVIEW", headline)
         self.run["status"] = "WAITING_HUMAN"
         self.run["stats"]["human_waits"] = int(self.run["stats"].get("human_waits") or 0) + 1
         self._emit("review.requested", n["id"],
-                   "%s：实现完成，等待人工审核" % (n.get("name") or n["id"]))
+                   "%s：%s" % (n.get("name") or n["id"], headline))
 
     def _resume_after_review(self):
         pending = [x for x in self.run["nodes"].values()
@@ -4751,15 +5048,24 @@ class Engine:
             return True, "ok"
 
     def return_review(self, node_id, target="", reason="", by="审核人"):
-        """逐功能审核退回：默认退回本节点，级联失效全部下游。"""
+        """逐功能审核退回：默认退回本节点；评审节点默认退回被评审的实现节点。
+
+        退回意见会写进目标节点的 rework，下一次重跑时进上下文与提示词。评审节点
+        没写意见时用 AI 结论摘要兜底——退回去必须让人知道"为什么退"。
+        """
         with self.lock:
             n = self.run["nodes"].get(node_id)
             if not n or n.get("status") != "WAITING_REVIEW":
                 return False, "该节点不在待审状态"
-            target = str(target or "").strip() or node_id
+            target = str(target or "").strip() or self._default_return_target(n)
             target_node = self.run["nodes"].get(target)
             if not target_node:
                 return False, "退回目标节点不存在：%s" % target
+            reason = str(reason or "").strip()
+            if not reason:
+                report = n.get("ai_report") or {}
+                if report:
+                    reason = review_agent.digest(report, 3)
             entry = {"node_id": node_id, "node_name": n.get("name"),
                      "decision": "RETURNED", "reason": reason, "approver": by,
                      "return_to": target, "return_to_name": target_node.get("name"),
@@ -4810,7 +5116,8 @@ class Engine:
             if action == "approve":
                 ok, msg = self.approve_review(nid, reason, by)
             else:
-                ok, msg = self.return_review(nid, nid, reason, by)
+                # 不指定退回目标：实现节点退回自己，评审节点退回被评审的实现节点
+                ok, msg = self.return_review(nid, "", reason, by)
             (done if ok else failed).append(nid if ok else {"node_id": nid, "message": msg})
         return {"ok": bool(done) or not node_ids, "done": done, "failed": failed}
 
@@ -4858,14 +5165,21 @@ class Engine:
             for text in (task.get("acceptance") or []):
                 status = "unknown"
                 for r in results:
-                    if str(r.get("text") or "").strip() == str(text).strip():
+                    if str(r.get("text") or r.get("criterion") or "").strip() == str(text).strip():
                         status = r.get("status") or "unknown"
                 acceptance.append({"text": text, "status": status})
+            if self._is_code_review_node(n):
+                # 评审节点：验收条款来自被评审的任务，AI 结论也在报告里
+                report = n.get("ai_report") or (n.get("output") or {})
+                for r in (report.get("acceptance_results") or []):
+                    acceptance.append({"text": r.get("criterion") or "",
+                                       "status": r.get("status") or "unknown",
+                                       "evidence": r.get("evidence") or ""})
             logs = n.get("logs") or []
             tests = [line for line in logs
                      if ("pytest" in line or "用例" in line or "退出码" in line
                          or "测试" in line)][-12:]
-            return {
+            evidence = {
                 "node_id": node_id,
                 "node_name": n.get("name"),
                 "status": n.get("status"),
@@ -4883,6 +5197,26 @@ class Engine:
                 "diff_note": "diff 相对上一轮落盘内容；首轮没有上一版时只给文件全文",
                 "review_history": n.get("review_history") or [],
             }
+            if self._is_code_review_node(n):
+                report = _clone(n.get("ai_report") or (n.get("output") or {}))
+                evidence["ai_review"] = report or None
+                reviewed = []
+                for item in ((report.get("reviewed") or {}).get("files") or []):
+                    rel = str(item.get("path") or "")
+                    full = _workspace_path(ws, rel) if ws else ""
+                    text = _read_text(full) if full else None
+                    reviewed.append({
+                        "path": rel,
+                        "node_id": item.get("node_id"),
+                        "node_name": item.get("node_name"),
+                        "exists": text is not None,
+                        "lines": (text.count("\n") + 1) if text is not None else 0,
+                        "bytes": len(text.encode("utf-8")) if text is not None else 0,
+                        "preview": (text or "")[:8000],
+                        "pending": text is None,
+                    })
+                evidence["reviewed_files"] = reviewed
+            return evidence
 
     def _rollback_scope(self, target_id):
         """返回回退目标及其全部下游；不修改图，也不沿入边影响无关上游。"""
@@ -5016,7 +5350,10 @@ class Engine:
             n["logs"].append("↻ 进入重试队列（%d/%d），退避 2s" % (n["retry_count"], n.get("max_retries", 2)))
             self._set_status(n, "READY", "等待重试（%d/%d）" % (n["retry_count"], n.get("max_retries", 2)))
         else:
-            self._set_status(n, "WAITING_HUMAN", "重试次数耗尽，转人工处理")
+            # 转人工时把最后一次失败原因带上：不然界面上只剩"次数耗尽"，看不出为什么
+            self._set_status(n, "WAITING_HUMAN",
+                             "重试次数耗尽（最后一次 %s：%s），转人工处理"
+                             % (code, reason[:160]))
             self.run["status"] = "WAITING_HUMAN"
             self._emit("human.escalated", n["id"], "重试次数耗尽，流程暂停等待人工处理")
 
@@ -5102,7 +5439,8 @@ class Engine:
                          "requirement", "elapsed", "started_at", "finished_at", "speed",
                          "demo", "qa_mode", "fail_mode", "concurrency", "stats", "seq",
                          "agent", "recovered", "tasks", "spec_id", "spec_revision", "spec_hash",
-                         "mode", "workspace", "artifacts", "approval_history", "failure_reason")},
+                         "mode", "workspace", "artifacts", "approval_history", "failure_reason",
+                         "review_policy", "ai_review_policy")},
                 "nodes": self._slim_nodes(),
                 "edges": [dict(e) for e in self.run["edges"]],
                 "events": self.run["events"][-200:],
@@ -5118,6 +5456,23 @@ class Engine:
 
 
 ENGINE = Engine()
+
+
+def _ai_review_policy_of(body):
+    """把请求里的 ai_review 归一成 auto / on / off。
+
+    兼容前端复选框（true/false）与脚本（"on"/"off"/"auto"）；不认识的值按 auto，
+    免得手写错参数把评审静默关掉。
+    """
+    raw = (body or {}).get("ai_review")
+    if isinstance(raw, bool):
+        return "on" if raw else "off"
+    text = str(raw or "").strip().lower()
+    if text in ("on", "1", "true", "yes", "open", "force"):
+        return "on"
+    if text in ("off", "0", "false", "no", "close", "none"):
+        return "off"
+    return "auto"
 
 
 # --------------------------------------------------------------------------
@@ -5818,7 +6173,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not valid:
                     return self._json({"ok": False, "message": "定义校验未通过，拒绝启动",
                                        "errors": errors}, 400)
-            ok, msg = ENGINE.start(definition, review_policy=body.get("review_policy"))
+            ok, msg = ENGINE.start(definition, review_policy=body.get("review_policy"),
+                                   ai_review_policy=_ai_review_policy_of(body))
             return self._json({"ok": ok, "message": msg,
                                "run_id": ENGINE.run["run_id"],
                                "version": ENGINE.run["workflow_version"]}, 200 if ok else 409)
@@ -5883,7 +6239,8 @@ class Handler(BaseHTTPRequestHandler):
                     ENGINE.configure(demo=body["demo"])
                 if body.get("qa_mode"):
                     ENGINE.configure(qa_mode=body["qa_mode"])
-                ok, msg = ENGINE.start(definition, review_policy=body.get("review_policy"))
+                ok, msg = ENGINE.start(definition, review_policy=body.get("review_policy"),
+                                       ai_review_policy=_ai_review_policy_of(body))
                 return self._json({"ok": ok, "message": msg,
                                    "run_id": ENGINE.run["run_id"],
                                    "version": definition.get("version")}, 200 if ok else 409)

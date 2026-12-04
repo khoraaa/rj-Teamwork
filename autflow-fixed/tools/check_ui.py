@@ -22,8 +22,8 @@ print("设为 flex/grid 的组件类:", sorted(set(flex_rules)))
 
 ids = set(re.findall(r'id="([^"]+)"', html))
 refs = set(re.findall(r"\$\('#([A-Za-z0-9_-]+)'\)", js))
-# 这些 id 由 JS 动态插入（审批意见框等），HTML 里本来就没有
-DYNAMIC = {"apComment"}
+# 这些 id 由 JS 动态插入（审批意见框、审核证据区等），HTML 里本来就没有
+DYNAMIC = {"apComment", "rvComment", "reviewEvidence"}
 print("HTML id 数 =", len(ids), " JS #id 引用数 =", len(refs))
 missing = sorted(refs - ids - DYNAMIC)
 print("JS 引用但 HTML 中缺失:", missing if missing else "无")

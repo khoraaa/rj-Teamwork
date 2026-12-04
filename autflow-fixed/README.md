@@ -312,9 +312,10 @@ node tools/browser_e2e.js
 ```
 
 浏览器套件会实际注入网络中断，确认红色故障条出现、恢复后可继续操作；不会再依赖 Node DOM 桩
-推断页面行为。全量验收现为 24 个套件；新增套件覆盖规格稳定引用、PM 完整任务契约、
-任务级 schema、任务清单与 DAG 的一致性，以及**真实模型链路**（`llm_tool_test`：假 OpenAI 端点
-下发 `write_file`/`run_command`/`finish`，验证工作区里真的落盘、测试阶段真的执行并回报通过数）。
+推断页面行为。全量验收现为 26 个套件；新增套件覆盖规格稳定引用、PM 完整任务契约、
+任务级 schema、任务清单与 DAG 的一致性、**AI 评审关口**（真实代码入 prompt、报告结构、人工通过/退回），
+以及**真实模型链路**（`llm_tool_test`：假 OpenAI 端点下发 `write_file`/`run_command`/`finish`，
+验证工作区里真的落盘、测试阶段真的执行并回报通过数）。
 
 \---
 
@@ -527,6 +528,121 @@ Qwen 做评审），每个有自己的 Base URL / 模型 / 密钥，互不覆盖
 
 ---
 
+## 2.10 AI 评审关口：先由 AI 评「可行性与质量」，再交人工
+
+规格编排出来的每个模块都有一条「代码评审」任务。它不再是一个跑过就算的占位节点：
+**评审节点先把上游真实落盘的代码读出来，交给模型评可行性与质量，产出结构化报告，
+然后停下来等人工通过或退回**——AI 给结论，人做决定。
+
+### 评审的是什么
+
+- 沿依赖往上收集**有落点文件**的上游节点（实现 / 接口 / 数据 / 骨架 / 测试），按「实现优先」排序，
+  最多 12 个文件 / 24000 字，保证关键实现一定进得了评审材料；
+- **读的是 `data/workspaces/<run_id>/` 里的真实文件**，没有落盘就记 `missing` 并在报告里写
+  「证据缺失」，不猜内容；一个文件都读不到时节点直接失败并说明原因（哪个上游节点还没产出），
+  不会产出一份"看起来像评审"的报告；
+- 评审材料还带这次任务的验收条款、全局约束、上游交付物摘要。
+
+### 两层评审
+
+| 层 | 做什么 | 依赖模型 |
+|---|---|---|
+| 静态检查 | `ast.parse` 语法、`eval/exec/os.system/shell=True`、硬编码凭据、空 except、TODO、有没有测试文件 | 否，始终先跑 |
+| AI 评审 | 按 rubric 评可行性（能否达成验收、依赖与接口是否自洽）与质量（正确性 / 健壮性 / 安全性 / 可测试性 / 可维护性），逐条落到文件 + 行号并给修改建议 | 是 |
+
+两边结论合并后才是最终裁定：任一方发现 critical 都不可能判 `pass`；语法错误把分数压在 30 分以内；
+模型编造的文件路径会被校正，纠正不了的标 `unverified_file`（报告里显示「路径未核对」）。
+
+### 报告长什么样
+
+节点产物（`out_schema=review-v1`）与快照里的 `ai_report` 是同一份：
+
+```json
+{
+  "artifact": "review-v1", "kind": "ai-code-review", "rubric_version": "review-v1",
+  "verdict": "warn", "score": 81,
+  "summary": "结构可行、能落盘；但登录缺少失败分支，验收条款「密码错误返回 401」没有被覆盖。",
+  "feasibility": {"score": 84, "note": "接口与依赖自洽"},
+  "quality": {"score": 66, "note": "异常分支与测试证据不足"},
+  "dimensions": {"correctness": 72, "robustness": 55, "security": 86,
+                 "testability": 48, "maintainability": 76},
+  "findings": [{"id": "F1", "severity": "high", "category": "robustness",
+                "file": "src/m1/service.py", "line": 3, "title": "登录没有失败分支",
+                "detail": "…", "suggestion": "补 401 分支并写一条用例"}],
+  "blocking": ["[严重] src/m1/service.py 第 3 行：登录没有失败分支"],
+  "suggestions": ["把口令哈希抽成独立函数"],
+  "acceptance_results": [{"criterion": "密码错误返回 401", "status": "unknown", "evidence": "…"}],
+  "reviewed": {"nodes": ["N7"], "files": [{"path": "src/m1/service.py", "lines": 12}], "missing": []},
+  "static": {"checked_files": 4, "syntax_errors": 0, "score": 97, "findings": []},
+  "ai": {"available": true, "model": "deepseek-chat", "elapsed": 6.2},
+  "merged": false
+}
+```
+
+右栏直接摊开这份报告：结论与分数、可行性 / 质量 / 分维度评分、被评审文件、阻断项、问题清单
+（严重度、文件:行、说明、建议）、改进建议、验收对照、rubric 与静态检查统计；「产出内容」也认得
+这些字段，历史回看同样能看。`merged` 是为兼容老规格里的 `verify-v1` 保留的。
+
+### 出结论之后：交人工，不由 AI 放行
+
+- 评审跑完节点转 `WAITING_REVIEW`、**整个运行转 `WAITING_HUMAN`**，右栏给「通过评审 / 退回修改」；
+- 通过 → `SUCCESS`，下游继续；
+- 退回 → 默认退回**被评审的实现节点**（拿同一份代码再评一遍没有意义），AI 结论摘要写进该节点的
+  `rework`，下次重跑进 prompt 与产物；评审节点自己的 `ai_report` 清空，旧结论不能用来放行；
+- 退回时意见留空会自动带上 AI 结论摘要；连续退回上限与原来一致（`MAX_APPROVAL_RETURNS = 3`）；
+- `POST /api/reviews/evidence` 对评审节点额外返回 `ai_review` 与 `reviewed_files`
+  （被评审文件全文），人工可以核对 AI 说得对不对，而不是只看一段总结。
+
+### 开关与降级
+
+运行参数 `ai_review` 三档，顶栏「AI 评审」勾选框直接控制，不传时按 `auto`：
+
+| 取值 | 行为 |
+|---|---|
+| `auto`（默认） | **配了模型才接**。没模型时评审节点保持原来的模拟产物、不额外拦人工，离线演示与既有回归不受影响 |
+| `on` | 强制接。没模型时只做静态评审，报告里 `ai.available=false` 并写明「仅静态检查」——不冒充 AI 结论，照样交人工 |
+| `off` | 完全不接，行为回到改动前 |
+
+模型调用失败按错误码重试（`E-NETWORK` / `E-TIMEOUT` / `E-FORMAT`），重试耗尽转人工。
+评审节点默认超时 180s（要读多个文件再跑一次模型，不能按 60s 判超时）；输出预算取
+`max(4000, 配置的 max_tokens)`、上限 16000——评审要输出结论 + 问题清单 + 验收对照的完整 JSON，
+预算给不够时模型容易只吐思考内容或把 JSON 截断。
+
+### 常见失败怎么读
+
+| 节点日志 / 报告 | 含义 | 处理 |
+|---|---|---|
+| `AI 评审没拿到可用的报告：模型返回了空内容（finish_reason=length，且只返回了思考内容…）` | 这次模型没有正文：`max_tokens` 被思考内容吃光或被截断（**可重试**，`E-FORMAT`） | 把「模型」里的 `max_tokens` 调到 8000 以上，或换非思考模型，再点节点上的「重试」 |
+| `AI 评审没拿到可用的报告：模型输出不是 JSON 对象（finish_reason=length…）：{"verdict": …` | 输出被截断成半截 JSON，错误里带开头片段 | 同上；也可减少评审范围（报告上限 12 文件 / 24000 字） |
+| `没有可评审的代码——上游节点还没有把代码写进工作区（N7）` | 上游实现节点没落盘（没配模型 / 生成失败） | 先让实现节点跑成功，再重试评审 |
+| 报告里 `ai.available=false`，note 写「仅静态检查」 | 没配模型（或 `ai_review=on` 但无可用接入点） | 正常降级：只有静态检查结论，人工照常通过或退回 |
+
+注意：这类失败**不会**被当成"评审通过"——节点要么带着报告停在待审核，要么按错误码重试后转人工。
+
+### 与「逐功能审核」的分工
+
+| | 逐功能审核（`review_policy`） | AI 评审关口（`ai_review`） |
+|---|---|---|
+| 审谁 | 每个实现节点跑完，审它自己的产物 | 一条「代码评审」任务，审它上游的实现代码 |
+| 材料 | 本节点落盘文件 + 本轮 diff | 上游多个文件 + 验收条款 + 静态结论 + AI 结论 |
+| 通过后 | 该节点 `SUCCESS`，下游继续 | 该评审节点 `SUCCESS`，下游继续 |
+
+两者可以同时开，也可以只开一个。
+
+### 顺带修掉的一个编排问题
+
+模块划分表里的依赖列可能把某个实现任务排在设计任务之前，而「技术方案评审」又依赖全部设计任务，
+于是「实现等评审、评审等设计、设计等实现」成环——8 个模块的真实 SDD 规格甚至会「编排出的图未通过校验」。
+现在 `plan_from_tasks` 先在任务图上算出设计任务的全部上游，这些任务不再反向等待评审，并在 trace 里记账：
+
+```
+5 条任务本身是技术评审的前置（模块依赖），不再反向等待评审：T2、T7、T18、T23、T30
+```
+
+`sdd_flow_test` 的 8 模块规格因此重新可以编排、可以跑完（58 条断言）。
+
+---
+
 ## 3\. 演示脚本（约 110 秒）
 
 **① 输入设计规格 → 任务分解 → 编排**
@@ -603,7 +719,9 @@ python tools/demo_matrix.py
 ## 4\. 状态机与质量门
 
 节点状态：`PENDING → READY → RUNNING → SUCCESS / FAILED / WAITING\_HUMAN`，
-逐功能审核时实现节点终态前多一个 `WAITING\_REVIEW`（待审核，下游按 `BLOCKING` 阻断），
+逐功能审核时实现节点终态前多一个 `WAITING\_REVIEW`（待审核，下游按 `BLOCKING` 阻断）；
+**AI 评审节点出结论后也停在这里**——AI 只提供报告，通过还是退回由人决定，
+所以不存在"AI 自己放行"的路径。
 分支未命中为 `SKIPPED`，上游未成功为 `BLOCKED`，人工取消为 `CANCELLED`，
 崩溃恢复后执行状态不确定的节点为 `UNCERTAIN`（待核对）。
 运行状态：`IDLE / RUNNING / PAUSED / WAITING\_HUMAN / SUCCESS / FAILED / CANCELLED`，
@@ -670,10 +788,10 @@ python tools/demo_matrix.py
 |POST|`/api/nodes/{id}/review_approve`|逐功能审核通过：`WAITING_REVIEW` → `SUCCESS`，下游继续（可带 `comment` / `by`）|
 |POST|`/api/nodes/{id}/review_return`|逐功能审核退回：`{"target":"N12","reason":"..."}`，目标及全部下游重置为 `PENDING`，旧通过结论标 `superseded`|
 |POST|`/api/reviews/batch`|批量审核：`{"node_ids":[...],"action":"approve"｜"return","reason":"...","by":"..."}`|
-|POST|`/api/reviews/evidence`|审核证据：`{"node_id":"N12"}` → 变更文件（是否落盘/行数/字节）、验收对照、测试痕迹、产物哈希、审核历史|
+|POST|`/api/reviews/evidence`|审核证据：`{"node_id":"N12"}` → 变更文件（是否落盘/行数/字节）、验收对照、测试痕迹、产物哈希、审核历史；AI 评审节点额外返回 `ai_review`（完整报告）与 `reviewed_files`（被评审文件全文）|
 |GET|`/api/workflow`|当前运行所绑定的定义与校验结果（兼容路径）|
 |POST|`/api/validate`|对任意图做 DAG 校验，返回错误列表|
-|POST|`/api/run/start` \| `pause` \| `resume` \| `cancel` \| `reset`|运行控制（`start` 用当前草稿并先校验；`resume` 在恢复核对后继续）|
+|POST|`/api/run/start` \| `pause` \| `resume` \| `cancel` \| `reset`|运行控制（`start` 用当前草稿并先校验，可带 `review_policy` 与 `ai_review=auto\|on\|off`；`resume` 在恢复核对后继续）|
 |POST|`/api/config`|速度 / 演示模式 / 评分走向 / 故障注入（`fail_mode`）/ 执行器（`agent`）|
 |POST|`/api/nodes/{id}/retry` \| `skip` \| `confirm`|人工重试 / 跳过 / 核定（`confirm` 把恢复期 `UNCERTAIN` 节点核定为成功，不重复执行）|
 
@@ -684,8 +802,9 @@ python tools/demo_matrix.py
 
 | 脚本 | 覆盖 | 断言数 |
 |-|-|-|
-| `python tools/acceptance_runner.py` | 隔离式全量验收编排、环境记录、日志与报告 | 24 套件 |
+| `python tools/acceptance_runner.py` | 隔离式全量验收编排、环境记录、日志与报告 | 26 套件 |
 | `python tools/spec_task_test.py` | 规格稳定 ID/版本、PM 任务契约、任务级 schema、清单与 DAG 一致性、设计任务在技术审批前完成、编码依赖技术审批、模块评审依赖测试结果审核、测试到编码节点的回退映射 | 28 |
+| `python tools/ai_review_test.py` | AI 评审关口：评审 prompt 里是真实落盘代码、报告字段与路径核对、停 `WAITING_REVIEW` 交人工、通过后跑完、退回默认打到实现节点且旧报告作废、关掉即回原行为 | 48 |
 | `python tools/e2e_acceptance.py` | 需求生成、编辑、校验、发布、运行、SSE 续接、退回指定节点、四次审批、历史 | 61 |
 | `python tools/approval_gate_test.py` | 三套模板需求/技术方案/测试结果/交付审核清单、编码等待技术审批、审核期间下游不执行、测试结果可核对、退回重跑测试节点、审核历史 | 74 |
 | `python tools/review_flow_test.py` | 逐功能审核：实现节点进入 `WAITING_REVIEW`、运行停在 `WAITING_HUMAN`、证据含哈希/文件/验收、缺代码时标 `pending` 并给原因、通过放行、退回重排、退回重跑后证据带 diff、批量通过、不开审核时不改变原行为 | 21 |
@@ -707,6 +826,7 @@ python tools/demo_matrix.py
 | `python tools/sdd_flow_test.py` | 真实 SDD 全流程：模块划分表（M1~M8 + 依赖列）、F 功能点挂验收、非功能表与「不做」进约束、文档里的接口/数据表变成独立任务（另一份极简需求则没有，证明不是固定模板）、分解字段齐全、实现类子步骤带 落点文件/产出符号/验收断言 且文件都在任务里、模块依赖变任务先后且无环、编排后每个节点带任务内容、跑完后每个节点都有说明/产出/日志、模拟模式不伪造占位代码 | 58 |
 | `python tools/multi_ai_test.py` | 多 AI 接入与彻底清除密钥：主密钥只回掩码、磁盘可删且重启不复活（含环境变量注入场景）、空/掩码 key 不覆盖真密钥、接入点增删改与单独探活、角色/分组指派合并、两个 AI 真实参与讨论并互相反驳、节点级 AI 优先于分组、模板节点也带分组、8 类 part 齐全、删除后映射回落 | 65 |
 | `node tools/node_edit_e2e.js` | 真实浏览器：全局约束输入框高度与自增高、点节点看内容与子步骤代码弹窗、审批核对项细节弹窗、视图态改单个节点并保存、运行产出可读、原始 JSON 折叠 | 42 |
+| `node tools/review_ui_e2e.js` | 真实浏览器：顶栏 AI 评审开关、评审报告面板（结论/分数/被评审文件/问题清单/验收对照）、人工「通过评审」后跑完、全程无控制台错误 | 20 |
 | `node tools/llm_ui_e2e.js` | 真实浏览器：单入口模型配置与连通探测、多个 AI 接入面板（新增/掩码/角色分工）、画布分组同色底框与节点色条、规格文档粘贴导入、分层任务清单、运行产物页签、群体讨论（主持人理由可见、插话引导后后续发言回应、共识面板与 5 个表态 → 生成工作流）、零控制台错误 | 44 |
 | `node tools/fe_test.js` | 前端交互逻辑（编辑、连线、选中删除、需求生成、历史回看、分解预览与撤销、新建规格取消、断线提示、SSE 补丁） | 97 |
 | `python tools/check_ui.py` | DOM 引用一致性与画布布局比例 | 检查项 |
@@ -765,7 +885,7 @@ python tools/demo_matrix.py
 }
 ```
 
-节点类型为 `start`、`agent`、`condition`、`approval`、`end`；按需可带 `expression`、`branch`、`join`、`timeout`、`pos` 等字段。审批节点可用 `review_items` 指定人工审核清单。测试节点还可带 `rollback_to` 和 `max_rollbacks`，前者必须指向该节点上游的对应编码节点，后者限制自动回退轮数。两者不生成反向边，也不改变拓扑依赖。每条边用 `source`、`target` 表示，条件分支边可用 `label: "true"` / `"false"`；`condition` 判定为 FALSE 时现在直接终止运行（硬门），false 边只作为图结构与说明保留，不会被执行。`deps` 必须与入边一致；服务端在保存、生成和启动前校验引用、重复边、分支、回退目标和环依赖。
+节点类型为 `start`、`agent`、`condition`、`approval`、`end`；按需可带 `expression`、`branch`、`join`、`timeout`、`pos` 等字段。审批节点可用 `review_items` 指定人工审核清单。测试节点还可带 `rollback_to` 和 `max_rollbacks`，前者必须指向该节点上游的对应编码节点，后者限制自动回退轮数。两者不生成反向边，也不改变拓扑依赖。评审节点（任务 `kind=review`）声明 `out_schema=review-v1`，产物必须含 `verdict` / `score` / `findings`；老规格里的 `verify-v1` 仍兼容（额外给 `merged`）。每条边用 `source`、`target` 表示，条件分支边可用 `label: "true"` / `"false"`；`condition` 判定为 FALSE 时现在直接终止运行（硬门），false 边只作为图结构与说明保留，不会被执行。`deps` 必须与入边一致；服务端在保存、生成和启动前校验引用、重复边、分支、回退目标和环依赖。
 
 节点状态统一使用 `PENDING`、`READY`、`RUNNING`、`SUCCESS`、`FAILED`、`BLOCKED`、`WAITING_HUMAN`、`SKIPPED`、`CANCELLED`、`UNCERTAIN`；运行状态使用 `IDLE`、`RUNNING`、`PAUSED`、`WAITING_HUMAN`、`SUCCESS`、`FAILED`、`CANCELLED`、`RECONCILING`。前端文案可以本地化，但不能改变状态含义。每次运行绑定启动时的工作流定义快照，之后编辑草稿不得改写该次运行。
 
@@ -807,6 +927,9 @@ python tools/demo_matrix.py
 * **未实现**：多工作流并存（目前一个仓库实例只有一条主工作流，生成会覆盖草稿）、
   多租户与鉴权、条件表达式的通用求值（目前只支持 `qa_score >= 80` 这类受限比较）、
   历史记录的删除与分页。真实模型接入为可选适配（`LLMAgent`），默认不启用。
+* **AI 评审只给材料，不自动放行**：评审节点产出 `review-v1` 报告（结论/分数/问题清单/验收对照）后
+  一律转 `WAITING_REVIEW`，由人点通过或退回；退回默认回到被评审的实现节点并把 AI 结论带进意见。
+  没配模型时只做静态检查并明确标注，不会用模拟产物冒充评审结论（`auto` 策略下干脆不接）。
 * **编辑布局的取舍**：节点坐标存在定义里（`pos`），进入编辑态时把自动分层结果冻结成坐标；
 否则每次加节点都会重排，拖拽就没有意义了。
 * **任务分解是规则而非模型**：`PMAgent` 当前使用确定性的 `decompose_spec` 按"模块 → 设计/实现/验收"拆任务，
@@ -821,6 +944,7 @@ python tools/demo_matrix.py
 ```
 autflow/
 ├─ server.py              编排引擎 + 规格仓库/分解/编排 + 需求生成器 + 定义/版本仓库 + 运行归档 + 校验 + HTTP/SSE
+├─ review_agent.py        AI 代码评审：静态检查 + 可行性/质量 rubric + 报告归一与合并
 ├─ start.bat              Windows 一键启动
 ├─ templates/
 │  ├─ default.json        标准 SE 流程（13 阶段，含技术方案评审）
@@ -846,6 +970,8 @@ autflow/
    ├─ executor_test.py    执行器接口/超时/错误分类/取消
    ├─ recovery_test.py    运行中重启恢复（RECONCILING/UNCERTAIN）
    ├─ e2e_acceptance.py   C 任务完整 API 链路
+   ├─ ai_review_test.py   AI 评审关口：真实代码入 prompt / 报告 / 人工通过与退回
+   ├─ review_ui_e2e.js    真实浏览器：AI 评审报告面板与人工关口
    ├─ browser_e2e.js      C 任务真实 Chromium 验收与截图
 ├─ spec_preview_e2e.js 真实浏览器：分解预览覆盖/还原、取消新建
    ├─ acceptance_runner.py 隔离数据/动态端口的全量验收编排
