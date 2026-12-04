@@ -4843,7 +4843,7 @@
         "description": "<!-- Converted from 软件设计文档.pdf; original PDF retained. -->",
         "requirement": "<!-- Converted from 软件设计文档.pdf; original PDF retained. -->",
         "spec_id": "SP12",
-        "spec_revision": 1,
+        "spec_revision": 2,
         "spec_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5",
         "spec_snapshot": {
           "id": "SP12",
@@ -4884,8 +4884,8 @@
           ],
           "constraints": [],
           "created_at": "2026-12-01T10:22:08",
-          "updated_at": "2026-12-01T10:22:08",
-          "revision": 1,
+          "updated_at": "2026-12-04T10:50:16",
+          "revision": 2,
           "content_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5"
         },
         "tasks": [
@@ -4927,14 +4927,14 @@
               "SP12/derived/engineering-skeleton"
             ],
             "spec_ref": "SP12",
-            "spec_revision": 1,
+            "spec_revision": 2,
             "spec_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5",
             "kind": "foundation",
             "out_schema": "code-result-v1",
             "part": "skeleton",
             "source": {
               "spec_id": "SP12",
-              "revision": 1,
+              "revision": 2,
               "module_id": "",
               "module_name": ""
             }
@@ -4998,14 +4998,14 @@
               "SP12/M1/acceptance/1"
             ],
             "spec_ref": "SP12/M1",
-            "spec_revision": 1,
+            "spec_revision": 2,
             "spec_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5",
             "kind": "implementation",
             "out_schema": "code-result-v1",
             "part": "feature",
             "source": {
               "spec_id": "SP12",
-              "revision": 1,
+              "revision": 2,
               "module_id": "M1",
               "module_name": "用户信息管理模块类图"
             }
@@ -5056,14 +5056,14 @@
               "SP12/M1/acceptance/1"
             ],
             "spec_ref": "SP12/M1",
-            "spec_revision": 1,
+            "spec_revision": 2,
             "spec_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5",
             "kind": "verification",
             "out_schema": "test-v1",
             "part": "test",
             "source": {
               "spec_id": "SP12",
-              "revision": 1,
+              "revision": 2,
               "module_id": "M1",
               "module_name": "用户信息管理模块类图"
             }
@@ -5107,14 +5107,14 @@
               "SP12/M1/acceptance/1"
             ],
             "spec_ref": "SP12/M1",
-            "spec_revision": 1,
+            "spec_revision": 2,
             "spec_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5",
             "kind": "review",
             "out_schema": "review-v1",
             "part": "review",
             "source": {
               "spec_id": "SP12",
-              "revision": 1,
+              "revision": 2,
               "module_id": "M1",
               "module_name": "用户信息管理模块类图"
             }
@@ -5178,14 +5178,14 @@
               "SP12/M2/acceptance/1"
             ],
             "spec_ref": "SP12/M2",
-            "spec_revision": 1,
+            "spec_revision": 2,
             "spec_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5",
             "kind": "implementation",
             "out_schema": "code-result-v1",
             "part": "feature",
             "source": {
               "spec_id": "SP12",
-              "revision": 1,
+              "revision": 2,
               "module_id": "M2",
               "module_name": "信息传输模块类图"
             }
@@ -5236,14 +5236,14 @@
               "SP12/M2/acceptance/1"
             ],
             "spec_ref": "SP12/M2",
-            "spec_revision": 1,
+            "spec_revision": 2,
             "spec_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5",
             "kind": "verification",
             "out_schema": "test-v1",
             "part": "test",
             "source": {
               "spec_id": "SP12",
-              "revision": 1,
+              "revision": 2,
               "module_id": "M2",
               "module_name": "信息传输模块类图"
             }
@@ -5287,14 +5287,14 @@
               "SP12/M2/acceptance/1"
             ],
             "spec_ref": "SP12/M2",
-            "spec_revision": 1,
+            "spec_revision": 2,
             "spec_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5",
             "kind": "review",
             "out_schema": "review-v1",
             "part": "review",
             "source": {
               "spec_id": "SP12",
-              "revision": 1,
+              "revision": 2,
               "module_id": "M2",
               "module_name": "信息传输模块类图"
             }
@@ -5358,14 +5358,14 @@
               "SP12/M3/acceptance/1"
             ],
             "spec_ref": "SP12/M3",
-            "spec_revision": 1,
+            "spec_revision": 2,
             "spec_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5",
             "kind": "implementation",
             "out_schema": "code-result-v1",
             "part": "feature",
             "source": {
               "spec_id": "SP12",
-              "revision": 1,
+              "revision": 2,
               "module_id": "M3",
               "module_name": "申请模块类图"
             }
@@ -5416,14 +5416,14 @@
               "SP12/M3/acceptance/1"
             ],
             "spec_ref": "SP12/M3",
-            "spec_revision": 1,
+            "spec_revision": 2,
             "spec_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5",
             "kind": "verification",
             "out_schema": "test-v1",
             "part": "test",
             "source": {
               "spec_id": "SP12",
-              "revision": 1,
+              "revision": 2,
               "module_id": "M3",
               "module_name": "申请模块类图"
             }
@@ -5467,14 +5467,14 @@
               "SP12/M3/acceptance/1"
             ],
             "spec_ref": "SP12/M3",
-            "spec_revision": 1,
+            "spec_revision": 2,
             "spec_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5",
             "kind": "review",
             "out_schema": "review-v1",
             "part": "review",
             "source": {
               "spec_id": "SP12",
-              "revision": 1,
+              "revision": 2,
               "module_id": "M3",
               "module_name": "申请模块类图"
             }
@@ -5523,14 +5523,14 @@
               "SP12/derived/integration-regression"
             ],
             "spec_ref": "SP12",
-            "spec_revision": 1,
+            "spec_revision": 2,
             "spec_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5",
             "kind": "integration",
             "out_schema": "test-v1",
             "part": "integrate",
             "source": {
               "spec_id": "SP12",
-              "revision": 1,
+              "revision": 2,
               "module_id": "",
               "module_name": ""
             }
@@ -5575,14 +5575,14 @@
               "SP12/derived/delivery"
             ],
             "spec_ref": "SP12",
-            "spec_revision": 1,
+            "spec_revision": 2,
             "spec_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5",
             "kind": "delivery",
             "out_schema": "verify-v1",
             "part": "delivery",
             "source": {
               "spec_id": "SP12",
-              "revision": 1,
+              "revision": 2,
               "module_id": "",
               "module_name": ""
             }
@@ -5674,7 +5674,7 @@
             "part": "skeleton",
             "part_label": "工程骨架",
             "ai": "",
-            "spec_revision": 1,
+            "spec_revision": 2,
             "spec_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5"
           },
           {
@@ -5703,7 +5703,7 @@
             "part": "feature",
             "part_label": "功能实现",
             "ai": "",
-            "spec_revision": 1,
+            "spec_revision": 2,
             "spec_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5"
           },
           {
@@ -5732,7 +5732,7 @@
             "part": "test",
             "part_label": "测试验证",
             "ai": "",
-            "spec_revision": 1,
+            "spec_revision": 2,
             "spec_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5",
             "rollback_to": "N6",
             "max_rollbacks": 2
@@ -5764,7 +5764,7 @@
             "part": "review",
             "part_label": "代码评审",
             "ai": "",
-            "spec_revision": 1,
+            "spec_revision": 2,
             "spec_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5"
           },
           {
@@ -5793,7 +5793,7 @@
             "part": "feature",
             "part_label": "功能实现",
             "ai": "",
-            "spec_revision": 1,
+            "spec_revision": 2,
             "spec_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5"
           },
           {
@@ -5822,7 +5822,7 @@
             "part": "test",
             "part_label": "测试验证",
             "ai": "",
-            "spec_revision": 1,
+            "spec_revision": 2,
             "spec_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5",
             "rollback_to": "N9",
             "max_rollbacks": 2
@@ -5854,7 +5854,7 @@
             "part": "review",
             "part_label": "代码评审",
             "ai": "",
-            "spec_revision": 1,
+            "spec_revision": 2,
             "spec_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5"
           },
           {
@@ -5883,7 +5883,7 @@
             "part": "feature",
             "part_label": "功能实现",
             "ai": "",
-            "spec_revision": 1,
+            "spec_revision": 2,
             "spec_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5"
           },
           {
@@ -5912,7 +5912,7 @@
             "part": "test",
             "part_label": "测试验证",
             "ai": "",
-            "spec_revision": 1,
+            "spec_revision": 2,
             "spec_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5",
             "rollback_to": "N12",
             "max_rollbacks": 2
@@ -5944,7 +5944,7 @@
             "part": "review",
             "part_label": "代码评审",
             "ai": "",
-            "spec_revision": 1,
+            "spec_revision": 2,
             "spec_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5"
           },
           {
@@ -5977,7 +5977,7 @@
             "part": "integrate",
             "part_label": "集成验收",
             "ai": "",
-            "spec_revision": 1,
+            "spec_revision": 2,
             "spec_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5"
           },
           {
@@ -6006,7 +6006,7 @@
             "part": "delivery",
             "part_label": "交付",
             "ai": "",
-            "spec_revision": 1,
+            "spec_revision": 2,
             "spec_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5"
           },
           {
@@ -6329,7 +6329,7 @@
       },
       "base_version": "v5",
       "dirty": false,
-      "updated_at": "2026-12-01T11:28:01"
+      "updated_at": "2026-12-04T10:50:17"
     }
   }
 }
