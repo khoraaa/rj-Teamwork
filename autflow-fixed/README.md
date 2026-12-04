@@ -312,10 +312,11 @@ node tools/browser_e2e.js
 ```
 
 浏览器套件会实际注入网络中断，确认红色故障条出现、恢复后可继续操作；不会再依赖 Node DOM 桩
-推断页面行为。全量验收现为 26 个套件；新增套件覆盖规格稳定引用、PM 完整任务契约、
-任务级 schema、任务清单与 DAG 的一致性、**AI 评审关口**（真实代码入 prompt、报告结构、人工通过/退回），
-以及**真实模型链路**（`llm_tool_test`：假 OpenAI 端点下发 `write_file`/`run_command`/`finish`，
-验证工作区里真的落盘、测试阶段真的执行并回报通过数）。
+推断页面行为。全量验收现为 27 个套件；新增套件覆盖规格稳定引用、PM 完整任务契约、
+任务级 schema、任务清单与 DAG 的一致性、**阶段 3 测试单元**（生成、人工审查、执行与结构化报告）、
+**AI 评审关口**（真实代码入 prompt、报告结构、人工通过/退回），以及**真实模型链路**
+（`llm_tool_test`：假 OpenAI 端点下发 `write_file`/`run_command`/`finish`，验证工作区里真的落盘、
+测试阶段真的执行并回报通过数）。
 
 \---
 
@@ -716,15 +717,54 @@ python tools/demo_matrix.py
 
 \---
 
+## 阶段 3 测试单元：生成、审查、执行、报告
+
+Verification 节点不再由 ToolAgent 一次完成“读代码、写测试、跑测试”。执行路径拆成：
+
+1. `TestGenAgent` 只读业务代码，把测试写入 `.autflow/test_staging/<node>/attempt-N/`；
+2. 节点进入 `WAITING_REVIEW`，右栏直接展示 staging 测试、用例 ↔ 验收 ID 映射和未覆盖条款；
+3. 人工点 **通过并执行** 后，`TestRunnerAgent` 才把测试落盘并启动独立 pytest 子进程；
+   点 **带反馈重试** 则只让 TestGenAgent 重写测试；
+4. 执行结果写入工作区根目录 `test_report.json`，同时按节点保存
+   `.autflow/reports/<node>.json`，避免并行模块互相覆盖；
+5. 评审节点只读结构化报告，不解析控制台文本。
+
+测试生成 Prompt 强制用例函数名带验收 ID（如 `test_ac3_register_success`），也接受
+`# acceptance: AC-3`。缺失映射会显示“有未验证的验收条款”，并在报告
+`uncovered_acceptance` 中列出。
+
+错误按稳定错误码分流：
+
+| 错误码 | 触发条件 | 处理 |
+|---|---|---|
+| `FAILED_ENV` | AST + `find_spec` 发现缺包，或运行期 `ModuleNotFoundError` | 阻断并转人工，不回退业务代码 |
+| `FAILED_TEST` | 测试语法、导入符号或收集错误 | 只退回 TestGenAgent |
+| `FAILED_ASSERTION` | pytest 退出码 1 | 回退最近实现节点，并携带真实报错 |
+| `FAILED_TIMEOUT` | 默认 60 秒超时 | 强制终止进程树并转人工，不自动回退 |
+| `FAILED_COVERAGE` | 有验收条款没有用例映射 | 只重写测试 |
+
+回退上下文固定取 pytest 输出最后 50 行并写入重写节点 Prompt。同一测试节点连续回退
+3 次后触发 `test.circuit_open`，流程进入 `WAITING_HUMAN`。节点可配置
+`test_timeout`、`max_rollbacks` 和 `test_command`。
+
+生产测试执行需要 pytest。应用本身仍只依赖 Python 标准库；建议用项目虚拟环境运行测试：
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install pytest
+.venv/bin/python tools/test_unit_acceptance_test.py
+```
+
+\---
+
 ## 4\. 状态机与质量门
 
-节点状态：`PENDING → READY → RUNNING → SUCCESS / FAILED / WAITING\_HUMAN`，
-逐功能审核时实现节点终态前多一个 `WAITING\_REVIEW`（待审核，下游按 `BLOCKING` 阻断）；
-**AI 评审节点出结论后也停在这里**——AI 只提供报告，通过还是退回由人决定，
-所以不存在"AI 自己放行"的路径。
+节点状态：`PENDING → READY → RUNNING → SUCCESS / FAILED / WAITING\_HUMAN`；
+逐功能审核与 AI 评审节点会进入 `WAITING\_REVIEW`，由人工决定通过或退回；测试节点还会经过
+`RUNNING（生成）→ WAITING\_REVIEW → RUNNING（执行）→ SUCCESS`，测试代码须经人工审查后才执行。
 分支未命中为 `SKIPPED`，上游未成功为 `BLOCKED`，人工取消为 `CANCELLED`，
 崩溃恢复后执行状态不确定的节点为 `UNCERTAIN`（待核对）。
-运行状态：`IDLE / RUNNING / PAUSED / WAITING\_HUMAN / SUCCESS / FAILED / CANCELLED`，
+运行状态：`IDLE / RUNNING / PAUSED / WAITING\_HUMAN / WAITING\_REVIEW / SUCCESS / FAILED / CANCELLED`，
 重启恢复后的核对期为 `RECONCILING`（待核对）。
 
 质量门：**格式门**（输出 schema）→ **编译门**（语法/依赖）→ **评审门**（评分阈值）→ **人工门**（签署）。
@@ -789,6 +829,8 @@ python tools/demo_matrix.py
 |POST|`/api/nodes/{id}/review_return`|逐功能审核退回：`{"target":"N12","reason":"..."}`，目标及全部下游重置为 `PENDING`，旧通过结论标 `superseded`|
 |POST|`/api/reviews/batch`|批量审核：`{"node_ids":[...],"action":"approve"｜"return","reason":"...","by":"..."}`|
 |POST|`/api/reviews/evidence`|审核证据：`{"node_id":"N12"}` → 变更文件（是否落盘/行数/字节）、验收对照、测试痕迹、产物哈希、审核历史；AI 评审节点额外返回 `ai_review`（完整报告）与 `reviewed_files`（被评审文件全文）|
+|GET|`/api/nodes/{id}/test-review`|读取测试 staging 代码、验收映射、执行报告和回退现场|
+|POST|`/api/nodes/{id}/test-review`|测试代码人工门：`{"decision":"approve"}` 放行执行；`{"decision":"reject","comment":"..."}` 带反馈重写|
 |GET|`/api/workflow`|当前运行所绑定的定义与校验结果（兼容路径）|
 |POST|`/api/validate`|对任意图做 DAG 校验，返回错误列表|
 |POST|`/api/run/start` \| `pause` \| `resume` \| `cancel` \| `reset`|运行控制（`start` 用当前草稿并先校验，可带 `review_policy` 与 `ai_review=auto\|on\|off`；`resume` 在恢复核对后继续）|
@@ -802,14 +844,15 @@ python tools/demo_matrix.py
 
 | 脚本 | 覆盖 | 断言数 |
 |-|-|-|
-| `python tools/acceptance_runner.py` | 隔离式全量验收编排、环境记录、日志与报告 | 26 套件 |
+| `python tools/acceptance_runner.py` | 隔离式全量验收编排、环境记录、日志与报告 | 27 套件 |
 | `python tools/spec_task_test.py` | 规格稳定 ID/版本、PM 任务契约、任务级 schema、清单与 DAG 一致性、设计任务在技术审批前完成、编码依赖技术审批、模块评审依赖测试结果审核、测试到编码节点的回退映射 | 28 |
-| `python tools/ai_review_test.py` | AI 评审关口：评审 prompt 里是真实落盘代码、报告字段与路径核对、停 `WAITING_REVIEW` 交人工、通过后跑完、退回默认打到实现节点且旧报告作废、关掉即回原行为 | 48 |
+| `python tools/ai_review_test.py` | AI 评审关口：评审 prompt 里是真实落盘代码、报告字段与路径核对、停 `WAITING_REVIEW` 交人工、通过后跑完、退回默认打到实现节点且旧报告作废、关掉即回原行为 | 61 |
 | `python tools/e2e_acceptance.py` | 需求生成、编辑、校验、发布、运行、SSE 续接、退回指定节点、四次审批、历史 | 61 |
 | `python tools/approval_gate_test.py` | 三套模板需求/技术方案/测试结果/交付审核清单、编码等待技术审批、审核期间下游不执行、测试结果可核对、退回重跑测试节点、审核历史 | 74 |
 | `python tools/review_flow_test.py` | 逐功能审核：实现节点进入 `WAITING_REVIEW`、运行停在 `WAITING_HUMAN`、证据含哈希/文件/验收、缺代码时标 `pending` 并给原因、通过放行、退回重排、退回重跑后证据带 diff、批量通过、不开审核时不改变原行为 | 21 |
 | `python tools/codegen_flow_test.py` | 代码在执行时生成落盘：假模型端点下实现节点把文件写进 `data/workspaces/<run_id>/`、`/api/state` 节点带 `files[]`、查看代码只读落盘文件（`source=workspace`）、审核证据带真实代码全文、不出现占位骨架 | 11 |
-| `node tools/browser_e2e.js` | Chromium 真实点击、错误提示、画布编辑、四次审批和历史截图 | 真实浏览器 |
+| `python tools/test_unit_acceptance_test.py` | 阶段 3 测试单元：测试 staging、人工放行、错误分级、超时/熔断、验收覆盖与结构化报告 | 14 |
+| `node tools/browser_e2e.js` | Chromium 真实点击、错误提示、画布编辑、四次审批和历史截图 | 23 |
 | `node tools/spec_preview_e2e.js` | 真实浏览器：分解预览覆盖画布 / 换模板重画 / 取消还原 / 新建规格取消 | 30 |
 | `python tools/smoke_test.py` | 端到端主链路 | 全部通过 |
 | `python tools/scenario_test.py` | 分支 / 审批打回 / 暂停 / 校验 / 重试耗尽 / 测试失败受控回退与耗尽转人工 | 41 |

@@ -255,6 +255,9 @@ async function approveAllPending() {
     if (n.type === 'approval' && n.status === 'WAITING_HUMAN') {
       await api('/api/nodes/' + n.id + '/approval',
         { action: 'approve', comment: '自动通过' });
+    } else if (n.kind === 'verification' && n.status === 'WAITING_REVIEW') {
+      await api('/api/nodes/' + n.id + '/test-review',
+        { decision: 'approve', comment: '测试代码自动审查通过' });
     }
   }
   return state;

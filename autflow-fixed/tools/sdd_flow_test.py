@@ -256,6 +256,11 @@ def main():
 
         def status():
             st = call("/api/state")
+            if st.get("run", {}).get("status") == "WAITING_REVIEW":
+                for n in st.get("nodes") or []:
+                    if n.get("status") == "WAITING_REVIEW" and n.get("kind") == "verification":
+                        call("/api/nodes/%s/test-review" % n["id"],
+                             {"decision": "approve", "comment": "自动验收：审查通过"})
             if st.get("run", {}).get("status") == "WAITING_HUMAN":
                 for n in st.get("nodes") or []:
                     if n.get("status") == "WAITING_HUMAN" and n.get("type") == "approval":

@@ -184,6 +184,14 @@ def wait_for(pred, timeout=120.0, interval=0.3, approve=True):
                              {"action": "approve", "comment": "自动通过"}, timeout=15)
                     except Exception:
                         pass
+                elif (n.get("kind") == "verification"
+                      and n.get("status") == "WAITING_REVIEW"):
+                    try:
+                        call("/api/nodes/%s/test-review" % n["id"],
+                             {"decision": "approve", "comment": "测试代码自动审查通过"},
+                             timeout=15)
+                    except Exception:
+                        pass
         time.sleep(interval)
     return state
 

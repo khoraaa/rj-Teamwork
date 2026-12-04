@@ -110,7 +110,8 @@ def suite_definitions():
             "command": [py, "-m", "py_compile", "server.py", "tools/acceptance_runner.py",
                         "tools/e2e_acceptance.py", "tools/approval_gate_test.py",
                         "tools/recovery_test.py",
-                        "tools/executor_test.py", "tools/agent_async_test.py"],
+                        "tools/executor_test.py", "tools/agent_async_test.py",
+                        "test_unit.py", "tools/test_unit_acceptance_test.py"],
             "server": False,
         },
         {
@@ -186,6 +187,12 @@ def suite_definitions():
             "command": [py, "tools/executor_test.py"],
             "server": True,
             "env": {"AUTFLOW_ENABLE_LOCAL_CODE_EXECUTION": "1"},
+        },
+        {
+            "name": "test_unit_acceptance",
+            "title": "阶段 3 · 测试生成审查、错误分级、熔断与结构化报告",
+            "command": [py, "tools/test_unit_acceptance_test.py"],
+            "server": False,
         },
         {
             "name": "agent_async_test",

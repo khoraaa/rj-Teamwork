@@ -54,6 +54,7 @@ import llm_client                                    # noqa: E402  模型接入�
 import spec_import                                   # noqa: E402  设计规格文档解析
 import symbols as symbol_index                       # noqa: E402  通用符号切分
 import tool_agent                                    # noqa: E402  带工具的真实执行器
+import test_unit                                     # noqa: E402  测试生成/执行/报告
 import multi_agent                                   # noqa: E402  多智能体规划讨论
 import review_agent                                  # noqa: E402  AI 代码评审（可行性与质量）
 
@@ -119,7 +120,7 @@ ROLE_META = {
 
 TERMINAL = {"SUCCESS", "FAILED", "SKIPPED", "CANCELLED"}
 # 会让下游无法继续推进的上游状态（含重启恢复期的“待核对”）
-BLOCKING = {"FAILED", "WAITING_HUMAN", "CANCELLED", "UNCERTAIN", "WAITING_REVIEW"}
+BLOCKING = {"FAILED", "WAITING_HUMAN", "WAITING_REVIEW", "CANCELLED", "UNCERTAIN"}
 
 NODE_FIELDS = ("id", "type", "name", "role", "deps", "status", "retry_count", "attempts",
                "gate", "output", "logs", "duration", "message", "expression", "branch",
@@ -140,7 +141,12 @@ NODE_FIELDS = ("id", "type", "name", "role", "deps", "status", "retry_count", "a
                # 逐子步骤生成的状态：每步的文件、行区间、当前片段与人工反馈历史
                "steps_state",
                # AI 评审报告：评审节点跑完留下的结论，人工据此通过或退回
-               "ai_report")
+               "ai_report",
+               # 阶段 3 测试单元：生成/审查/执行、回退熔断与结构化报告
+               "test_phase", "test_review", "test_stage", "test_files", "test_report",
+               "test_report_path", "test_timeout",
+               "test_review_required", "test_command", "test_feedback",
+               "uncovered_acceptance", "rework_context", "rework_history")
 
 
 # 任务分组：比"阶段"更细的一层，画布上同组节点用同色底框圈起来
@@ -721,6 +727,10 @@ def plan_from_tasks(spec, tasks, template="default"):
             node["spec_revision"] = t.get("spec_revision")
             node["spec_hash"] = t.get("spec_hash")
             node["out_schema"] = t.get("out_schema") or step.get("out_schema")
+            for key in ("test_review_required", "test_timeout", "max_rollbacks",
+                        "test_command"):
+                if key in t:
+                    node[key] = t[key]
             node_of[t["id"]] = nid
 
         design_tasks = [t for t in tasks if t.get("phase") == "设计"]
@@ -1612,9 +1622,12 @@ def _test_steps(module, acceptance):
     test = "tests/test_%s.py" % slug
     steps = []
     for i, a in enumerate((acceptance or [])[:6]):
-        steps.append({"title": "用例：%s" % _brief(a, 40),
-                      "how": "写 %s::test_case_%d，只断言这一条" % (test, i + 1),
-                      "file": test, "symbols": ["test_case_%d()" % (i + 1)],
+        case_id = "test_ac%d_case" % (i + 1)
+        steps.append({"title": "用例 AC-%d：%s" % (i + 1, _brief(a, 40)),
+                      "how": "写 %s::%s，上方标注 # acceptance: AC-%d，只断言这一条"
+                             % (test, case_id, i + 1),
+                      "file": test, "symbols": [case_id + "()"],
+                      "acceptance_id": "AC-%d" % (i + 1),
                       "assertion": str(a)[:80], "est_lines": 12})
     if not steps:
         steps = [{"title": "用例：正常路径", "how": "写 %s::test_ok" % test,
@@ -2359,6 +2372,10 @@ def decompose_spec(spec):
             "spec_hash": spec_fingerprint,
             "kind": kind,
             "out_schema": out_schema,
+            # 测试任务先进入人工审查；默认 60 秒超时，失败回退最多 3 次。
+            **({"test_review_required": True, "test_timeout": 60,
+                "max_rollbacks": test_unit.DEFAULT_MAX_ROLLBACKS}
+               if kind == "verification" else {}),
             # 任务分组：分解时显式给，没给就按标题/kind 归一
             "part": part or part_of_task({"title": title, "kind": kind, "what": what}),
             "source": {
@@ -2656,6 +2673,12 @@ AGENT_ERR = {
     "E-TEST-FAIL": {"category": "test", "label": "测试未通过", "retryable": True},
     "E-NETWORK": {"category": "network", "label": "网络/服务", "retryable": True},
     "E-AGENT":   {"category": "agent",   "label": "执行器",   "retryable": False},
+    # 阶段 3 测试单元的稳定分级；这些错误都由测试单元逻辑决定回退目标。
+    "FAILED_ENV":       {"category": "environment", "label": "环境阻断", "retryable": False},
+    "FAILED_TEST":      {"category": "test_code",  "label": "测试代码错误", "retryable": False},
+    "FAILED_ASSERTION": {"category": "assertion",  "label": "断言失败", "retryable": False},
+    "FAILED_TIMEOUT":   {"category": "timeout",    "label": "测试超时", "retryable": False},
+    "FAILED_COVERAGE":  {"category": "coverage",   "label": "验收未覆盖", "retryable": False},
     # 进程崩溃/重启导致在途节点结果未知，只用于 _recover 标记，不走重试
     "E-INTERRUPT": {"category": "interrupt", "label": "运行中断", "retryable": False},
 }
@@ -3123,8 +3146,8 @@ class Engine:
         # 不应该把一次正常的审批等待变成需要额外 resume 的"待核对"。
         if uncertain:
             self.run["status"] = "RECONCILING"
-        elif status == "WAITING_HUMAN":
-            self.run["status"] = "WAITING_HUMAN"
+        elif status in ("WAITING_HUMAN", "WAITING_REVIEW"):
+            self.run["status"] = status
         else:
             self.run["status"] = "RECONCILING"
         if uncertain:
@@ -3132,8 +3155,8 @@ class Engine:
                 self._emit("node.uncertain", nid, "进程中断，节点执行结果待核对")
             self._emit("run.recovered", None,
                        "检测到未完成运行，已恢复到核对状态（%d 个节点待核对）" % len(uncertain))
-        elif status == "WAITING_HUMAN":
-            self._emit("run.recovered", None, "检测到等待人工审批的运行，已保持等待态")
+        elif status in ("WAITING_HUMAN", "WAITING_REVIEW"):
+            self._emit("run.recovered", None, "检测到等待人工处理的运行，已保持等待态")
         else:
             self._emit("run.recovered", None, "检测到未完成运行，已恢复到核对状态")
         self.persist()
@@ -3159,6 +3182,19 @@ class Engine:
                 rollback_history=[])
         for n in nodes.values():
             n.setdefault("max_retries", 2)
+            if n.get("kind") == "verification":
+                n["test_phase"] = "generate"
+                n["test_review"] = {"status": "pending", "comment": "", "at": None}
+                n["test_timeout"] = int(n.get("test_timeout") or 60)
+                n["max_rollbacks"] = int(n.get("max_rollbacks") or 3)
+                n["rollback_count"] = 0
+                n["test_stage"] = ""
+                n["test_files"] = []
+                n["test_report"] = None
+                n["test_report_path"] = ""
+                n["uncovered_acceptance"] = []
+                n["rework_context"] = ""
+                n["rework_history"] = []
         self.run = {
             "run_id": "RUN-" + time.strftime("%Y%m%d") + "-" + uuid.uuid4().hex[:4].upper(),
             "workflow_id": wf.get("workflow_id"),
@@ -3232,7 +3268,8 @@ class Engine:
         而 /api/state 仍然返回上一次发布的定义，点节点详情会看到别的节点。
         """
         with self.lock:
-            if self.run["status"] in ("RUNNING", "PAUSED", "WAITING_HUMAN", "RECONCILING"):
+            if self.run["status"] in ("RUNNING", "PAUSED", "WAITING_HUMAN",
+                                      "WAITING_REVIEW", "RECONCILING"):
                 return False, "运行进行中，暂不能切换定义"
             self.wf = _clone(definition)
             annotate_parts(self.wf.get("nodes") or [])
@@ -3245,7 +3282,8 @@ class Engine:
 
     def start(self, definition=None, review_policy=None, ai_review_policy=None):
         with self.lock:
-            if self.run["status"] in ("RUNNING", "PAUSED", "WAITING_HUMAN", "RECONCILING"):
+            if self.run["status"] in ("RUNNING", "PAUSED", "WAITING_HUMAN",
+                                      "WAITING_REVIEW", "RECONCILING"):
                 return False, "运行已在进行中（如需放弃当前运行请先重置）"
             if definition is not None:
                 self.wf = _clone(definition)     # 运行时冻结版本
@@ -3352,7 +3390,8 @@ class Engine:
                 n["executing"] = False
                 n.pop("exec_token", None)
                 n.pop("exec_started", None)
-                if n["status"] not in TERMINAL and n["status"] != "WAITING_HUMAN":
+                if n["status"] not in TERMINAL and n["status"] not in (
+                        "WAITING_HUMAN", "WAITING_REVIEW"):
                     self._set_status(n, "CANCELLED", "运行被取消")
             self.run["status"] = "CANCELLED"
             self.run["finished_at"] = time.time()
@@ -3553,6 +3592,48 @@ class Engine:
                    "运行失败结束：审核连续退回 %d 次" % rounds)
         self._archive()
 
+    def review_test(self, node_id, decision, comment=""):
+        """测试代码人工门：通过后执行，带反馈则只重写测试。"""
+        with self.lock:
+            n = self.run["nodes"].get(node_id)
+            if not n or n.get("kind") != "verification":
+                return False, "该节点不是测试单元"
+            if n.get("status") != "WAITING_REVIEW":
+                return False, "测试代码不在待审查状态"
+            if decision not in ("approve", "reject"):
+                return False, "未知测试审查操作：%s" % decision
+            feedback = str(comment or "").strip()
+            if decision == "reject" and not feedback:
+                return False, "带反馈重试必须填写反馈"
+            review = {
+                "status": "approved" if decision == "approve" else "rejected",
+                "comment": str(comment or ""),
+                "at": round(self.run["elapsed"], 2),
+            }
+            n["test_review"] = review
+            if decision == "approve":
+                n["test_phase"] = "approved"
+                n["test_feedback"] = ""
+                n["gate"] = {"format": "pass", "review": "pending", "human": "pass"}
+                n["logs"].append("✓ 测试代码审查通过，开始执行 pytest")
+                self._set_status(n, "READY", "测试代码已放行，等待执行")
+                self._emit("test.reviewed", node_id, "测试代码审查通过，准备执行")
+            else:
+                n["test_phase"] = "generate"
+                n["test_feedback"] = feedback
+                n["test_stage"] = ""
+                n["uncovered_acceptance"] = []
+                n["gate"] = {"format": "pass", "review": "pending", "human": "skip"}
+                n["logs"].append("↻ 测试代码退回重写：" + feedback)
+                self._set_status(n, "READY", "根据人工反馈重写测试代码")
+                self._emit("test.review_retry", node_id,
+                           "测试代码退回重写：" + feedback[:160])
+            self.run["status"] = "RUNNING"
+            self._ensure_loop()
+            self.persist()
+            self.cond.notify_all()
+            return True, "ok"
+
     def _descendants(self, start):
         """返回 start 及其全部下游节点 ID；用于审核退回后的受控重跑。"""
         seen = {start}
@@ -3604,7 +3685,8 @@ class Engine:
     def retry_node(self, node_id):
         with self.lock:
             n = self.run["nodes"].get(node_id)
-            if not n or n["status"] not in ("FAILED", "WAITING_HUMAN", "UNCERTAIN"):
+            if not n or n["status"] not in ("FAILED", "WAITING_HUMAN", "WAITING_REVIEW",
+                                             "UNCERTAIN"):
                 return False, "该节点当前不可重试"
             # 重跑会让下游基于旧产物的结果失效：整段下游一起重置，
             # 否则会出现“上游改了、下游还挂着旧结论”的假成功。
@@ -3615,6 +3697,9 @@ class Engine:
                 if node:
                     node["review_status"] = ""
                     node["logs"].append("↻ 上游重跑，本节点结果失效，等待重新执行")
+            if n.get("kind") == "verification":
+                n["test_phase"] = "generate"
+                n["test_stage"] = ""
             n["retry_count"] = 0
             n["gate"] = {}
             n["message"] = "人工触发重跑"
@@ -3622,7 +3707,7 @@ class Engine:
             self._invalidate_preview(str(n.get("task_id") or ""))
             self._set_status(n, "READY", "人工重跑")
             # 恢复期的核对流程保持 RECONCILING，直到显式恢复；普通挂起则直接继续
-            if self.run["status"] in ("PAUSED", "WAITING_HUMAN"):
+            if self.run["status"] in ("PAUSED", "WAITING_HUMAN", "WAITING_REVIEW"):
                 self.run["status"] = "RUNNING"
                 self._ensure_loop()
             self._emit("node.retry", node_id, "人工触发重跑")
@@ -3633,11 +3718,12 @@ class Engine:
     def skip_node(self, node_id):
         with self.lock:
             n = self.run["nodes"].get(node_id)
-            if not n or n["status"] not in ("FAILED", "WAITING_HUMAN", "UNCERTAIN"):
+            if not n or n["status"] not in ("FAILED", "WAITING_HUMAN", "WAITING_REVIEW",
+                                             "UNCERTAIN"):
                 return False, "该节点当前不可跳过"
             self._set_status(n, "SKIPPED", "人工跳过（操作者与理由已记录）")
             self._deactivate_outgoing(node_id)
-            if self.run["status"] == "WAITING_HUMAN":
+            if self.run["status"] in ("WAITING_HUMAN", "WAITING_REVIEW"):
                 self.run["status"] = "RUNNING"
                 self._ensure_loop()
             self.persist()
@@ -3681,7 +3767,8 @@ class Engine:
             with self.lock:
                 if ev.is_set():
                     return
-                if self.run["status"] not in ("RUNNING", "PAUSED", "WAITING_HUMAN"):
+                if self.run["status"] not in ("RUNNING", "PAUSED", "WAITING_HUMAN",
+                                              "WAITING_REVIEW"):
                     self._thread = None      # 明确标记循环已结束，便于 _ensure_loop 重新拉起
                     return
                 if self.run["status"] == "RUNNING":
@@ -3692,7 +3779,7 @@ class Engine:
                 # 在途任务始终继续收敛（暂停只停止派发，见设计文档 3.2）
                 self._advance(dt * self.run["speed"])
                 # 等待人工期间也刷新依赖状态，让下游阻断可见
-                if self.run["status"] in ("RUNNING", "WAITING_HUMAN"):
+                if self.run["status"] in ("RUNNING", "WAITING_HUMAN", "WAITING_REVIEW"):
                     self._compute_ready()
                 if self.run["status"] == "RUNNING":
                     self._dispatch()
@@ -3790,9 +3877,17 @@ class Engine:
             "architect": "正在生成接口与数据模型", "coder": "正在生成代码与测试",
             "qa": "正在执行校验与评审", "system": "系统处理中",
         }.get(n.get("role"), "执行中")
+        if n.get("kind") == "verification":
+            n["message"] = ("正在执行已审查的测试" if n.get("test_phase") == "approved"
+                            else "正在生成测试代码到 staging")
         self._set_status(n, "RUNNING", n["message"])
         n["logs"].append("→ 装配上下文：" + ("、".join(n.get("deps", [])) or "用户原始需求"))
-        n["logs"].append("→ 调用角色 Agent：" + ROLE_META.get(n.get("role", "system"), ROLE_META["system"])["label"])
+        if n.get("kind") == "verification":
+            n["logs"].append("→ 调用 Test%sAgent" %
+                             ("Runner" if n.get("test_phase") == "approved" else "Gen"))
+        else:
+            n["logs"].append("→ 调用角色 Agent：" + ROLE_META.get(
+                n.get("role", "system"), ROLE_META["system"])["label"])
 
     # ---------------- 完成与门禁 ----------------
     def _finish(self, n):
@@ -3912,6 +4007,16 @@ class Engine:
             "workspace": self.run.get("workspace") or "",
             "upstream": self._upstream_summaries(n),
             "rework": _clone(n.get("rework") or {}),
+            "test_phase": n.get("test_phase") or "",
+            "test_stage": n.get("test_stage") or "",
+            "test_files": list(n.get("test_files") or []),
+            "test_timeout": n.get("test_timeout"),
+            "test_feedback": n.get("test_feedback") or "",
+            "test_report_path": n.get("test_report_path") or "",
+            "rework_context": "\n\n".join(
+                item for item in (n.get("test_feedback") or "",
+                                  n.get("rework_context") or "") if item
+            ),
         }
         self._pool.submit(self._run_agent, n["id"], token, ctx)
 
@@ -3925,6 +4030,47 @@ class Engine:
         if not ws_dir:
             return AgentResult.failure(make_error("E-AGENT", "没有可用的运行工作区"))
         ws = tool_agent.Workspace(ws_dir).ensure()
+        if node.get("kind") == "verification":
+            try:
+                if node.get("test_phase") == "approved":
+                    runner = test_unit.TestRunnerAgent(
+                        ws.root, log=lambda m: self._agent_log(node["id"], m))
+                    raw = runner.run(node, ctx)
+                else:
+                    generator = test_unit.TestGenAgent(
+                        LLM, SETTINGS.data, ws.root,
+                        ai_id=ctx.get("ai_id"),
+                        log=lambda m: self._agent_log(node["id"], m))
+                    raw = generator.run(node, ctx)
+            except Exception as exc:
+                return AgentResult.failure(make_error(
+                    "FAILED_TEST", "测试单元异常：%s" % exc))
+            if raw.get("ok"):
+                return AgentResult.success(raw.get("output") or {})
+            err = raw.get("error") or {}
+            return AgentResult.failure(make_error(
+                err.get("code") or "FAILED_TEST",
+                err.get("reason") or "测试单元执行失败"))
+        if node.get("kind") == "review":
+            try:
+                review_ctx = dict(ctx)
+                for dep in node.get("deps") or []:
+                    source = self.run["nodes"].get(dep) or {}
+                    path = (source.get("output") or {}).get("test_report_path")
+                    if path:
+                        review_ctx["test_report_path"] = path
+                        break
+                reviewer = test_unit.TestReviewAgent(ws.root)
+                raw = reviewer.run(node, review_ctx)
+            except Exception as exc:
+                return AgentResult.failure(make_error(
+                    "E-REVIEW", "评审读取结构化报告失败：%s" % exc))
+            if raw.get("ok"):
+                return AgentResult.success(raw.get("output") or {})
+            err = raw.get("error") or {}
+            return AgentResult.failure(make_error(
+                err.get("code") or "E-REVIEW",
+                err.get("reason") or "结构化测试报告未通过"))
         agent = tool_agent.ToolAgent(LLM, SETTINGS.data, ws,
                                      ai_id=ctx.get("ai_id"),
                                      log=lambda m: self._agent_log(node["id"], m))
@@ -4191,6 +4337,8 @@ class Engine:
                 result = AgentResult.failure(ctx["fault"])
             elif ctx.get("agent") == "review":
                 result = self._run_ai_review(ctx)
+            elif ctx["node"].get("kind") == "verification" and ctx.get("agent") != "tool":
+                result = self._mock_test_unit(ctx)
             elif ctx.get("agent") == "tool":
                 result = self._run_tool_agent(ctx)
             elif ctx.get("agent") == "codegen":
@@ -4205,6 +4353,75 @@ class Engine:
             result = AgentResult.failure(
                 make_error("E-AGENT", "执行器异常：%s" % exc))
         self._results.put((node_id, token, result))
+
+    def _mock_test_unit(self, ctx):
+        """模拟模式也保留“生成/审查/执行”的可观察状态，不伪造工具执行。"""
+        node = ctx["node"]
+        task = ctx.get("task") or node
+        criteria = test_unit.acceptance_spec(task)
+        phase = node.get("test_phase") or "generate"
+        if phase != "approved":
+            files = [str(path) for path in (task.get("files") or []) if str(path).endswith(".py")]
+            if not files:
+                files = ["tests/test_%s.py" % re.sub(
+                    r"[^a-z0-9]+", "_", str(task.get("module") or "unit").lower()).strip("_")]
+            cases = []
+            for index, item in enumerate(criteria, 1):
+                cases.append({
+                    "acceptance_id": item["id"],
+                    "case_id": "test_ac%d_mock" % index,
+                    "file": files[0],
+                })
+            code = "\n".join(
+                ["# acceptance: %s" % item["id"]
+                 + "\ndef test_ac%d_mock():\n    assert True\n" % index
+                 for index, item in enumerate(criteria, 1)]
+            ) or "def test_mock_smoke():\n    assert True\n"
+            return AgentResult.success({
+                "artifact": "test-v1",
+                "summary": "模拟生成 %d 条测试用例，等待人工审查" % len(cases),
+                "passed": 0,
+                "total": len(cases),
+                "files": [],
+                "test_files": files,
+                "test_stage": "",
+                "staged_code": [{"path": files[0], "code": code}],
+                "acceptance_map": {files[0]: [
+                    {"case_id": item["case_id"],
+                     "acceptance_ids": [item["acceptance_id"]],
+                     "line": 2 + (index * 3)}
+                    for index, item in enumerate(cases)
+                ]},
+                "acceptance": criteria,
+                "uncovered_acceptance": [],
+                "generation_notes": "模拟模式：代码仅用于审查界面演示，审批后才生成测试报告",
+            })
+        cases = []
+        for index, item in enumerate(criteria, 1):
+            cases.append({
+                "id": "test_ac%d_mock" % index,
+                "case_id": "test_ac%d_mock" % index,
+                "acceptance_id": item["id"],
+                "status": "passed",
+                "file": str((task.get("files") or ["tests/test_unit.py"])[0]),
+                "detail": "",
+            })
+        report = test_unit.build_report(task, cases)
+        return AgentResult.success({
+            "artifact": "test-v1",
+            "summary": "模拟测试通过 %d/%d" % (len(cases), len(cases)),
+            "passed": len(cases),
+            "total": len(cases),
+            "failed": 0,
+            "skipped": 0,
+            "collect_errors": 0,
+            "files": [],
+            "test_files": ctx.get("test_files") or [],
+            "test_report": report,
+            "test_report_path": "",
+            "uncovered_acceptance": [],
+            "error_code": "",
+        })
 
     def _drain_results(self):
         """调度线程回收结果；过期结果（已取消/超时/重试）按 token 丢弃。"""
@@ -4242,21 +4459,28 @@ class Engine:
         for n in list(self.run["nodes"].values()):
             if not n.get("executing"):
                 continue
-            limit = float(n.get("timeout") or EXEC_TIMEOUT_DEFAULT)
+            if n.get("kind") == "verification":
+                limit = float(n.get("test_timeout") or 60) + 5
+            else:
+                limit = float(n.get("timeout") or EXEC_TIMEOUT_DEFAULT)
             if now - (n.get("exec_started") or 0.0) <= limit:
                 continue
             n["executing"] = False
             n.pop("exec_token", None)
             n.pop("exec_started", None)
             n["duration"] = max(n["duration"], round(now - (n.get("started_at") or 0.0), 2))
-            error = make_error("E-TIMEOUT", "节点执行超过 %s 秒时限" % int(limit),
+            code = "FAILED_TIMEOUT" if n.get("kind") == "verification" else "E-TIMEOUT"
+            error = make_error(code, "节点执行超过 %s 秒时限" % int(limit),
                                gate={"format": "skip", "compile": "skip", "review": "skip"})
             n["attempts"][-1]["result"] = "failed"
-            n["attempts"][-1]["error_code"] = "E-TIMEOUT"
+            n["attempts"][-1]["error_code"] = code
             n["gate"] = dict(error["gate"])
             self._emit("gate.result", n["id"], "%s 未通过（%s）" % (error["label"], error["code"]))
             n["logs"].append("✗ 执行超时：超过 %s 秒" % int(limit))
-            self._fail(n, error)
+            if n.get("kind") == "verification":
+                self._handle_test_failure(n, AgentResult.failure(error))
+            else:
+                self._fail(n, error)
 
     def _record_artifacts(self, n, output):
         """把节点真正落盘的文件登记到运行产物表，供界面查看与验收。"""
@@ -4290,6 +4514,44 @@ class Engine:
     def _apply_agent_result(self, n, result):
         """把执行器结果落成节点状态：schema 校验 → 门禁 → 成功/失败迁移。"""
         role = n.get("role")
+
+        if n.get("kind") == "verification" and n.get("test_phase") != "approved":
+            if not result.ok:
+                return self._handle_test_failure(n, result)
+            passed, why = check_output_schema(n.get("out_schema"), result.output)
+            if not passed:
+                return self._handle_test_failure(
+                    n, AgentResult.failure(make_error("FAILED_TEST", why)))
+            output = result.output or {}
+            n["output"] = output
+            n["test_phase"] = "review"
+            n["test_stage"] = output.get("test_stage") or ""
+            n["test_files"] = list(output.get("test_files") or [])
+            n["uncovered_acceptance"] = list(output.get("uncovered_acceptance") or [])
+            n["test_review"] = {"status": "pending", "comment": "", "at": None}
+            n["gate"] = {"format": "pass", "compile": "skip",
+                         "review": "pending", "human": "pending"}
+            n["attempts"][-1]["result"] = "waiting_review"
+            n["logs"].append("→ 测试代码已写入 staging，等待人工审查")
+            if n["uncovered_acceptance"]:
+                n["logs"].append("⚠ 有未验证的验收条款：" +
+                                 "、".join(n["uncovered_acceptance"]))
+            self._set_status(n, "WAITING_REVIEW", "测试代码待审查")
+            self.run["status"] = "WAITING_REVIEW"
+            self._emit("test.review_requested", n["id"],
+                       "%s：测试代码已生成，等待人工审查" % (n.get("name") or n["id"]))
+            return
+
+        if n.get("kind") == "verification" and n.get("test_phase") == "approved":
+            if not result.ok:
+                return self._handle_test_failure(n, result)
+            output = result.output or {}
+            passed, why = check_output_schema(n.get("out_schema"), output)
+            if not passed:
+                return self._handle_test_failure(
+                    n, AgentResult.failure(make_error("FAILED_TEST", why)))
+            self._store_test_result(n, output)
+
         if result.ok:
             passed, why = check_output_schema(n.get("out_schema"), result.output)
             if not passed:
@@ -4336,6 +4598,119 @@ class Engine:
         self._emit("gate.result", n["id"], "%s 未通过（%s）" % (error["label"], error["code"]))
         n["logs"].append("✗ %s 未通过：%s" % (error["label"], error["reason"]))
         return self._fail(n, error, result.output)
+
+    def _store_test_result(self, n, output):
+        n["test_phase"] = "complete"
+        n["test_files"] = list(output.get("test_files") or n.get("test_files") or [])
+        n["test_report"] = output.get("test_report") or {}
+        n["test_report_path"] = output.get("test_report_path") or ""
+        n["uncovered_acceptance"] = list(output.get("uncovered_acceptance") or [])
+        files = set(str(item) for item in (output.get("files") or []))
+        files.update(n["test_files"])
+        report_path = n.get("test_report_path") or ""
+        workspace = self.run.get("workspace") or ""
+        if report_path and workspace:
+            try:
+                rel = os.path.relpath(report_path, workspace)
+                if not rel.startswith(".."):
+                    files.add(rel.replace("\\", "/"))
+            except ValueError:
+                pass
+        output["files"] = sorted(files)
+        self._record_artifacts(n, output)
+
+    def _handle_test_failure(self, n, result):
+        error = result.error or make_error("FAILED_TEST", "测试单元执行失败")
+        output = result.output or {}
+        self._store_test_result(n, output)
+        code = error.get("code") or "FAILED_TEST"
+        reason = error.get("reason") or "测试单元执行失败"
+        tail = test_unit.last_lines(output.get("output_tail") or reason)
+        n["attempts"][-1]["result"] = "failed"
+        n["attempts"][-1]["error_code"] = code
+        n["gate"] = {"format": "pass", "compile": "skip",
+                     "review": "fail", "human": "skip"}
+        n["output"] = output
+        n["message"] = "%s：%s" % (AGENT_ERR.get(code, {}).get("label", code), reason)
+        n["logs"].append("✗ %s：%s" % (
+            AGENT_ERR.get(code, {}).get("label", code), reason))
+        if n.get("test_report_path"):
+            n["logs"].append("结构化报告：" + n["test_report_path"])
+        self._emit("test.failed", n["id"], "%s：%s" % (code, reason))
+
+        # 环境缺失、超时和报告不可用没有安全回退目标，直接转人工。
+        if code in ("FAILED_ENV", "FAILED_TIMEOUT"):
+            self._set_status(n, "WAITING_HUMAN", n["message"])
+            self.run["status"] = "WAITING_HUMAN"
+            self._emit("human.escalated", n["id"],
+                       "%s 不自动回退，已转人工处理" % code)
+            return
+
+        rollbacks = int(n.get("rollback_count") or 0) + 1
+        n["rollback_count"] = rollbacks
+        limit = int(n.get("max_rollbacks") or test_unit.DEFAULT_MAX_ROLLBACKS)
+        record = {
+            "count": rollbacks,
+            "error_code": code,
+            "reason": reason,
+            "context": tail,
+            "at": round(self.run["elapsed"], 2),
+        }
+        n.setdefault("rework_history", []).append(record)
+        n["rework_context"] = tail
+        if rollbacks >= limit:
+            self._set_status(n, "WAITING_HUMAN",
+                             "连续回退 %d 次，已触发熔断" % rollbacks)
+            self.run["status"] = "WAITING_HUMAN"
+            self._emit("test.circuit_open", n["id"],
+                       "同一测试单元连续回退 %d 次，熔断转人工" % rollbacks)
+            return
+
+        if code in ("FAILED_TEST", "FAILED_COVERAGE"):
+            n["test_phase"] = "generate"
+            n["test_stage"] = ""
+            n["test_review"] = {"status": "retry", "comment": reason, "at": round(
+                self.run["elapsed"], 2)}
+            n["logs"].append(
+                "↻ 只退回 TestGenAgent 重写测试（%d/%d），携带最后 50 行现场"
+                % (rollbacks, limit))
+            self._set_status(n, "PENDING", "等待按失败现场重写测试")
+            self._emit("test.rework", n["id"],
+                       "测试代码错误，只重写测试并携带真实失败现场")
+            return
+
+        target = None
+        for dep in n.get("deps") or []:
+            candidate = self.run["nodes"].get(dep)
+            if candidate and candidate.get("kind") == "implementation":
+                target = candidate
+                break
+        if target is None:
+            self._set_status(n, "WAITING_HUMAN", "断言失败但找不到可回退的实现节点")
+            self.run["status"] = "WAITING_HUMAN"
+            self._emit("human.escalated", n["id"],
+                       "断言失败但没有实现节点可回退，转人工处理")
+            return
+        target["rework_context"] = tail
+        target.setdefault("rework_history", []).append(dict(record, source_node=n["id"]))
+        target["executing"] = False
+        target.pop("exec_token", None)
+        target.pop("exec_started", None)
+        target["retry_count"] = 0
+        target["output"] = None
+        target["gate"] = {}
+        target["finished_at"] = None
+        target["started_at"] = None
+        target["branch_taken"] = None
+        target.setdefault("logs", []).append(
+            "↻ 测试断言失败，按最后 50 行报错定向重写（%d/%d）" % (rollbacks, limit))
+        self._set_status(target, "READY", "按测试失败现场定向重写")
+        n["test_phase"] = "generate"
+        n["test_stage"] = ""
+        n["output"] = None
+        self._set_status(n, "PENDING", "等待实现修复后重新生成测试")
+        self._emit("test.rework", n["id"],
+                   "断言失败，回退到实现节点 %s 并携带真实报错" % target["id"])
 
     def _injected_failure(self, n):
         """演示/测试用故障注入：返回分类错误或 None。真实 Agent 错误由 Agent 自行返回。"""
@@ -5364,6 +5739,10 @@ class Engine:
             if self.run["status"] == "RUNNING":
                 self.run["status"] = "WAITING_HUMAN"
             return
+        if any(n["status"] == "WAITING_REVIEW" for n in nodes):
+            if self.run["status"] == "RUNNING":
+                self.run["status"] = "WAITING_REVIEW"
+            return
         if any(n["status"] in ("RUNNING", "READY", "PENDING", "UNCERTAIN") for n in nodes):
             return
         if self.run["status"] in ("SUCCESS", "FAILED", "CANCELLED"):
@@ -5574,6 +5953,34 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"error": str(exc)}, 400)
         return self._json({"ok": True, **data})
 
+    def _test_review_payload(self, node_id):
+        with ENGINE.lock:
+            node = (ENGINE.run.get("nodes") or {}).get(node_id)
+            if not node:
+                return self._json({"ok": False, "message": "节点不存在"}, 404)
+            if node.get("kind") != "verification":
+                return self._json({"ok": False, "message": "该节点不是测试单元"}, 400)
+            output = node.get("output") or {}
+            task = ENGINE._task_of(node)
+            acceptance = test_unit.acceptance_spec(task or node)
+            return self._json({
+                "ok": True,
+                "node_id": node_id,
+                "status": node.get("status"),
+                "test_phase": node.get("test_phase"),
+                "review": node.get("test_review") or {},
+                "acceptance": acceptance,
+                "acceptance_map": output.get("acceptance_map") or {},
+                "uncovered_acceptance": node.get("uncovered_acceptance") or [],
+                "files": node.get("test_files") or [],
+                "code": output.get("staged_code") or [],
+                "report": node.get("test_report") or {},
+                "report_path": node.get("test_report_path") or "",
+                "rework_context": node.get("rework_context") or "",
+                "rollback_count": node.get("rollback_count") or 0,
+                "max_rollbacks": node.get("max_rollbacks") or 3,
+            })
+
     # ---------- 路由 ----------
     def do_GET(self):
         path = urlparse(self.path).path
@@ -5598,6 +6005,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._run_files(parts[2])
         if len(parts) == 4 and parts[0] == "api" and parts[1] == "runs" and parts[3] == "file":
             return self._run_file(parts[2])
+        if len(parts) == 4 and parts[0] == "api" and parts[1] == "nodes" and parts[3] == "test-review":
+            return self._test_review_payload(parts[2])
         if len(parts) == 3 and parts[0] == "api" and parts[1] == "runs":
             item = ARCHIVE.get(parts[2])
             if not item:
@@ -6292,6 +6701,10 @@ class Handler(BaseHTTPRequestHandler):
                 ok, msg = ENGINE.return_review(node_id, body.get("target", ""),
                                                body.get("reason", ""),
                                                body.get("by") or "审核人")
+            elif action == "test-review":
+                decision = body.get("decision") or body.get("action") or "approve"
+                ok, msg = ENGINE.review_test(node_id, decision,
+                                             body.get("comment", ""))
             elif action == "retry":
                 ok, msg = ENGINE.retry_node(node_id)
             elif action == "skip":
