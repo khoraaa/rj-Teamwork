@@ -648,7 +648,7 @@ python3 -m venv .venv
 | `python tools/graph_edit_test.py` | 结构改图后跑通（删节点 / 插节点 / 改连线）+ 单分支拦截 | 14 |
 | `python tools/generate_test.py` | 需求生成 + 编辑/发布/启动 + 双审核 + 历史归档 | 43 |
 | `python tools/executor_test.py` | 可替换执行器 / 超时重试 / 持续超时转人工 / 错误分类 / 取消 | 22 |
-| `python tools/test_unit_acceptance_test.py` | 阶段 3：测试 staging 不执行、人工放行、环境阻断、断言/测试错误分级、进程树超时、50 行现场、三次熔断、验收覆盖、JSON 报告评审 | 14 |
+| `python tools/test_unit_acceptance_test.py` | 阶段 3：测试 staging 不执行、人工放行、环境阻断、断言/测试错误分级、直接模型节点声明完整产物字段、本地实现导入错误回退实现、测试生成必须先满足 AC 映射（函数名/注释/文档/验收正文/TestCase 类限定名）、只运行验收映射测试、实现节点必须写入全部目标文件后强制结束、工具超时与模型设置一致、测试生成与执行耗时累计且不包含人工等待、模型长度截断自动扩额、设计节点走无工具 design-v1 JSON Agent、进程树超时、50 行现场、三次熔断、验收覆盖、JSON 报告评审 | 32 |
 | `python tools/agent_async_test.py` | 慢执行器不阻塞接口与调度（异步执行 / 超时 / 取消） | 14 |
 | `python tools/recovery_test.py` | 运行中杀进程 → 重启恢复（RECONCILING / UNCERTAIN）→ 核对后跑完归档 | 14 |
 | `python tools/code_preview_test.py` | 子步骤代码查看 API：读工作区真实文件、缺失时生成一次并缓存、空内容带 finish_reason、越界路径拒绝且不生成、历史运行按自己的目录读、响应带符号索引（缩进/花括号两种策略）、默认模拟执行、子步骤只返回自己的符号、whole=1 返回整份文件、整文件模式可切换任务内任意文件、拒绝任务外路径、默认不调用模型 | 16 |

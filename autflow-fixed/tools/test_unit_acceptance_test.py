@@ -14,6 +14,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 import test_unit
+from tool_agent import ToolAgent, Workspace
 
 
 def task_with(*criteria):
@@ -74,12 +75,70 @@ class TestUnitAcceptance(unittest.TestCase):
         self.assertEqual(found["test_duplicate_register"], ["AC-2"])
         self.assertEqual(found["test_ac1_register_success"], ["AC-1"])
 
+    def test_acceptance_mapping_reads_module_and_function_docstrings(self):
+        mapping = test_unit.scan_acceptance_map({
+            "tests/test_demo.py": (
+                '"""验收条款 #1：错误提示明确。"""\n'
+                "\n"
+                "def test_login_errors():\n"
+                '    """验收：错误提示明确。"""\n'
+                "    assert True\n"
+            )
+        })
+        entries = mapping["tests/test_demo.py"]
+        self.assertEqual(entries[0]["case_id"], "test_login_errors")
+        self.assertEqual(entries[0]["acceptance_ids"], ["AC-1"])
+
+    def test_acceptance_mapping_uses_text_and_chinese_section_comments(self):
+        single = test_unit.acceptance_spec(task_with("错误提示明确"))
+        mapping = test_unit.scan_acceptance_map({
+            "tests/test_demo.py": (
+                '"""对应验收条款：错误提示明确。"""\n'
+                "def test_login_errors():\n"
+                "    assert True\n"
+            )
+        }, single)
+        self.assertEqual(
+            mapping["tests/test_demo.py"][0]["acceptance_ids"], ["AC-1"])
+
+        multiple = test_unit.acceptance_spec(
+            task_with("状态变更写审计日志", "越权指派被拒绝"))
+        mapping = test_unit.scan_acceptance_map({
+            "tests/test_demo.py": (
+                "# 验收条款 1：状态变更写审计日志\n"
+                "def test_status_log():\n"
+                "    assert True\n"
+                "# 验收条款 2：越权指派被拒绝\n"
+                "def test_forbidden_assign():\n"
+                "    assert True\n"
+            )
+        }, multiple)
+        found = {
+            item["case_id"]: item["acceptance_ids"]
+            for item in mapping["tests/test_demo.py"]
+        }
+        self.assertEqual(found["test_status_log"], ["AC-1"])
+        self.assertEqual(found["test_forbidden_assign"], ["AC-2"])
+
+    def test_acceptance_mapping_includes_unittest_class_qualname(self):
+        mapping = test_unit.scan_acceptance_map({
+            "tests/test_demo.py": (
+                "class TestLogin:\n"
+                "    def test_ac1_login(self):\n"
+                "        assert True\n"
+            )
+        })
+        entry = mapping["tests/test_demo.py"][0]
+        self.assertEqual(entry["case_id"], "test_ac1_login")
+        self.assertEqual(entry["qualified_name"], "TestLogin::test_ac1_login")
+
     def test_test_gen_writes_only_staging_and_does_not_execute(self):
         class FakeClient:
             def __init__(self):
                 self.calls = 0
 
-            def chat(self, messages, tools=None, timeout=60, ai_id=None):
+            def chat(self, messages, tools=None, timeout=60, ai_id=None,
+                     tool_choice=None, max_tokens=None):
                 self.calls += 1
                 if self.calls == 1:
                     return {
@@ -124,6 +183,51 @@ class TestUnitAcceptance(unittest.TestCase):
         self.assertFalse(os.path.exists(
             os.path.join(self.workspace, ".autflow", "junit-T1.xml")))
 
+    def test_test_gen_requires_acceptance_mapping_before_review(self):
+        class FakeClient:
+            def __init__(self):
+                self.calls = 0
+
+            def chat(self, messages, tools=None, timeout=60, ai_id=None,
+                     tool_choice=None, max_tokens=None):
+                self.calls += 1
+                if self.calls == 1:
+                    return {
+                        "content": "",
+                        "tool_calls": [{
+                            "id": "w1",
+                            "name": "write_file",
+                            "arguments": {
+                                "path": "tests/test_demo.py",
+                                "content": "def test_login_errors():\n    assert True\n",
+                            },
+                        }],
+                        "usage": {"in": 1, "out": 1},
+                    }
+                return {
+                    "content": "",
+                    "tool_calls": [{
+                        "id": "f1",
+                        "name": "finish",
+                        "arguments": {
+                            "summary": "生成登录测试",
+                            "files": ["tests/test_demo.py"],
+                        },
+                    }],
+                    "usage": {"in": 1, "out": 1},
+                }
+
+        result = test_unit.TestGenAgent(
+            FakeClient(), {"max_steps": 4}, self.workspace,
+        ).run(
+            {"id": "T1", "task_id": "T1", "name": "测试", "kind": "verification"},
+            {"task": task_with("错误提示明确"), "attempt": 1},
+        )
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error"]["code"], "FAILED_COVERAGE")
+        self.assertEqual(result["output"]["uncovered_acceptance"], ["AC-1"])
+        self.assertTrue(result["output"]["staged_code"])
+
     def test_passing_test_writes_structured_report(self):
         stage, node, task = self.stage(
             "def test_ac1_add():\n"
@@ -148,6 +252,24 @@ class TestUnitAcceptance(unittest.TestCase):
             self.workspace, task, result["output"]["test_report_path"])
         self.assertTrue(reviewed["ok"], reviewed)
         self.assertTrue(reviewed["output"]["merged"])
+
+    def test_only_acceptance_mapped_tests_gate_the_node(self):
+        stage, node, task = self.stage(
+            "def test_ac1_add():\n"
+            "    assert 1 + 1 == 2\n"
+            "\n"
+            "def test_extra_unmapped_case():\n"
+            "    assert False, 'extra test should not gate acceptance'\n"
+        )
+        result = test_unit.execute_test_unit(
+            self.workspace, stage, node, task, timeout=10)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["report"]["summary"]["passed"], 1)
+        self.assertEqual(result["report"]["summary"]["failed"], 0)
+        self.assertEqual(
+            result["report"]["selected_tests"],
+            ["tests/test_demo.py::test_ac1_add"],
+        )
 
     def test_assertion_failure_is_graded_and_keeps_tail(self):
         stage, node, task = self.stage(
@@ -185,6 +307,36 @@ class TestUnitAcceptance(unittest.TestCase):
             self.workspace, stage, node, task, timeout=10)
         self.assertEqual(result["error"]["code"], "FAILED_TEST")
         self.assertEqual(result["report"]["summary"]["collect_errors"], 1)
+
+    def test_business_package_import_error_blames_implementation(self):
+        package = os.path.join(self.workspace, "src", "brokenpkg")
+        os.makedirs(package, exist_ok=True)
+        with open(os.path.join(package, "models.py"), "w", encoding="utf-8") as stream:
+            stream.write("class Existing:\n    pass\n")
+        with open(os.path.join(package, "__init__.py"), "w", encoding="utf-8") as stream:
+            stream.write("from .models import MissingThing\n")
+        stage, node, task = self.stage(
+            "def test_ac1_import():\n"
+            "    from src.brokenpkg import models\n"
+            "    assert models\n"
+        )
+        result = test_unit.execute_test_unit(
+            self.workspace, stage, node, task, timeout=10)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error"]["code"], "FAILED_IMPORT",
+                         result["report"].get("output_tail"))
+        self.assertIn("src/brokenpkg/__init__.py", result["error"]["reason"])
+
+    def test_test_only_missing_symbol_remains_test_error(self):
+        stage, node, task = self.stage(
+            "def test_ac1_import():\n"
+            "    from src.service import missing_symbol\n"
+            "    assert missing_symbol\n"
+        )
+        result = test_unit.execute_test_unit(
+            self.workspace, stage, node, task, timeout=10)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error"]["code"], "FAILED_TEST")
 
     def test_missing_acceptance_case_is_reported(self):
         stage, node, task = self.stage(
@@ -244,6 +396,177 @@ class TestUnitAcceptance(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertIn("没有任何测试用例", result["error"]["reason"])
 
+
+class ToolAgentOutputGuardTest(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="autflow-tool-output-")
+        self.workspace = Workspace(
+            os.path.join(self.root, "workspace")).ensure()
+        self.task = {
+            "id": "T2",
+            "files": ["src/service.py", "tests/test_service.py"],
+        }
+        self.node = {
+            "id": "I1",
+            "name": "实现服务",
+            "kind": "implementation",
+            "out_schema": "code-result-v1",
+        }
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def run_agent(self, replies):
+        class FakeClient:
+            def __init__(self):
+                self.replies = list(replies)
+
+            def chat(self, messages, tools=None, timeout=60, ai_id=None,
+                     tool_choice=None, max_tokens=None):
+                reply = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+                return dict(reply, usage={"in": 1, "out": 1})
+
+        return ToolAgent(
+            FakeClient(), {"max_steps": 4, "model": "fake"},
+            self.workspace, run_tests=False,
+        ).run(self.node, {"task": self.task, "attempt": 1})
+
+    @staticmethod
+    def write_reply(path, content):
+        return {
+            "content": "",
+            "tool_calls": [{
+                "id": "write",
+                "name": "write_file",
+                "arguments": {"path": path, "content": content},
+            }],
+        }
+
+    @staticmethod
+    def finish_reply():
+        return {
+            "content": "",
+            "tool_calls": [{
+                "id": "finish",
+                "name": "finish",
+                "arguments": {"summary": "完成了", "files": []},
+            }],
+        }
+
+    def test_text_only_summary_cannot_complete_implementation(self):
+        result = self.run_agent([{
+            "content": "已经完成登录功能。",
+            "tool_calls": [],
+        }])
+        self.assertFalse(result["ok"])
+        self.assertIn("src/service.py", result["error"]["reason"])
+        self.assertIn("没有写出任务目标文件", result["error"]["reason"])
+
+    def test_unrelated_file_cannot_replace_required_targets(self):
+        result = self.run_agent([
+            self.write_reply(".keep", "done\n"),
+            self.finish_reply(),
+        ])
+        self.assertFalse(result["ok"])
+        self.assertTrue(os.path.isfile(
+            os.path.join(self.workspace.root, ".keep")))
+        self.assertIn("src/service.py", result["output"]["missing_files"])
+        self.assertIn("无关文件", result["error"]["reason"])
+
+    def test_required_target_file_allows_normal_completion(self):
+        result = self.run_agent([
+            self.write_reply("src/service.py", "def login():\n    return True\n"),
+            self.write_reply("tests/test_service.py", "def test_login():\n    assert True\n"),
+            self.finish_reply(),
+        ])
+        self.assertTrue(result["ok"], result.get("error"))
+        self.assertIn("src/service.py", result["output"]["files"])
+        self.assertIn("tests/test_service.py", result["output"]["files"])
+        self.assertGreater(result["output"]["loc"], 0)
+
+    def test_length_truncation_raises_budget_and_retries_tool_call(self):
+        class FakeClient:
+            def __init__(self):
+                self.budgets = []
+                self.calls = 0
+
+            def chat(self, messages, tools=None, timeout=60, ai_id=None,
+                     tool_choice=None, max_tokens=None):
+                self.calls += 1
+                self.budgets.append(max_tokens)
+                if self.calls == 1:
+                    reply = {
+                        "content": "先做一段很长但被截断的分析",
+                        "tool_calls": [],
+                        "finish": "length",
+                    }
+                elif self.calls == 2:
+                    reply = ToolAgentOutputGuardTest.write_reply(
+                        "src/service.py", "def login():\n    return True\n")
+                elif self.calls == 3:
+                    reply = ToolAgentOutputGuardTest.write_reply(
+                        "tests/test_service.py",
+                        "def test_login():\n    assert True\n")
+                else:
+                    reply = ToolAgentOutputGuardTest.finish_reply()
+                return dict(reply, usage={"in": 1, "out": 1})
+
+        client = FakeClient()
+        result = ToolAgent(
+            client, {"max_steps": 5, "model": "fake", "max_tokens": 4096},
+            self.workspace, run_tests=False,
+        ).run(self.node, {"task": self.task, "attempt": 1})
+        self.assertTrue(result["ok"], result.get("error"))
+        self.assertEqual(client.budgets[:2], [4096, 8192])
+
+    def test_finish_is_forced_after_all_targets_are_written(self):
+        class FakeClient:
+            def __init__(self):
+                self.calls = 0
+                self.tool_choices = []
+
+            def chat(self, messages, tools=None, timeout=60, ai_id=None,
+                     tool_choice=None, max_tokens=None):
+                self.calls += 1
+                self.tool_choices.append(tool_choice)
+                if self.calls == 1:
+                    return {
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "source",
+                                "name": "write_file",
+                                "arguments": {
+                                    "path": "src/service.py",
+                                    "content": "def login():\n    return True\n",
+                                },
+                            },
+                            {
+                                "id": "test",
+                                "name": "write_file",
+                                "arguments": {
+                                    "path": "tests/test_service.py",
+                                    "content": "def test_login():\n    assert True\n",
+                                },
+                            },
+                        ],
+                        "usage": {"in": 1, "out": 1},
+                    }
+                return dict(
+                    ToolAgentOutputGuardTest.finish_reply(),
+                    usage={"in": 1, "out": 1},
+                )
+
+        client = FakeClient()
+        result = ToolAgent(
+            client, {"max_steps": 3, "model": "fake"},
+            self.workspace, run_tests=False,
+        ).run(self.node, {"task": self.task, "attempt": 1})
+        self.assertTrue(result["ok"], result.get("error"))
+        self.assertEqual(client.tool_choices[1], {
+            "type": "function",
+            "function": {"name": "finish"},
+        })
 
 class EngineTestUnitIntegration(unittest.TestCase):
     @classmethod
@@ -308,6 +631,17 @@ class EngineTestUnitIntegration(unittest.TestCase):
         self.assertIn("line-80", impl["rework_context"])
         self.assertEqual(len(impl["rework_context"].splitlines()), 50)
 
+    def test_implementation_import_error_targets_implementation(self):
+        impl, test = self.make_nodes()
+        with server.ENGINE.lock:
+            server.ENGINE._handle_test_failure(
+                test, self.failure(
+                    "FAILED_IMPORT",
+                    "实现代码导入失败：src/m1/__init__.py 第 8 行"))
+        self.assertEqual(impl["status"], "READY")
+        self.assertEqual(test["status"], "PENDING")
+        self.assertIn("src/m1/__init__.py", impl["rework_context"])
+
     def test_environment_failure_escalates_without_rollback(self):
         _impl, test = self.make_nodes()
         with server.ENGINE.lock:
@@ -338,6 +672,164 @@ class EngineTestUnitIntegration(unittest.TestCase):
         self.assertEqual(test["status"], "READY")
         self.assertEqual(test["test_phase"], "approved")
         self.assertEqual(server.ENGINE.run["status"], "RUNNING")
+
+    def test_design_agent_returns_json_without_tools(self):
+        class FakeClient:
+            def __init__(self):
+                self.calls = []
+
+            def chat(self, messages, tools=None, force_json=False, timeout=60,
+                     ai_id=None, max_tokens=None):
+                self.calls.append({
+                    "tools": tools,
+                    "force_json": force_json,
+                    "max_tokens": max_tokens,
+                })
+                return {
+                    "content": json.dumps({
+                        "artifact": "design-v1",
+                        "endpoints": [{"method": "POST", "path": "/api/login"}],
+                        "entities": [{"name": "User"}],
+                    }),
+                    "tool_calls": [],
+                    "finish": "stop",
+                    "usage": {"in": 1, "out": 1},
+                }
+
+        client = FakeClient()
+        node = {
+            "id": "N3",
+            "name": "架构与接口设计",
+            "kind": None,
+            "out_schema": "design-v1",
+        }
+        previous = server.ENGINE.cfg.get("agent")
+        previous_local = server.LOCAL_CODE_EXECUTION_ENABLED
+        server.ENGINE.cfg["agent"] = "llm"
+        server.LOCAL_CODE_EXECUTION_ENABLED = True
+        try:
+            self.assertEqual(server.ENGINE._agent_kind(node), "design")
+        finally:
+            server.ENGINE.cfg["agent"] = previous
+            server.LOCAL_CODE_EXECUTION_ENABLED = previous_local
+        result = server.DesignAgent(client).run(node, {"task": {}, "spec": {}})
+        self.assertTrue(result.ok, result.error)
+        self.assertEqual(result.output["endpoints"][0]["path"], "/api/login")
+        self.assertIsNone(client.calls[0]["tools"])
+        self.assertTrue(client.calls[0]["force_json"])
+        self.assertGreaterEqual(client.calls[0]["max_tokens"], 8192)
+
+    def test_design_agent_retries_after_length_truncation(self):
+        class FakeClient:
+            def __init__(self):
+                self.budgets = []
+
+            def chat(self, messages, tools=None, force_json=False, timeout=60,
+                     ai_id=None, max_tokens=None):
+                self.budgets.append(max_tokens)
+                if len(self.budgets) == 1:
+                    return {
+                        "content": "",
+                        "tool_calls": [],
+                        "finish": "length",
+                        "usage": {"in": 1, "out": 1},
+                    }
+                return {
+                    "content": json.dumps({
+                        "artifact": "design-v1",
+                        "endpoints": [],
+                        "entities": [],
+                    }),
+                    "tool_calls": [],
+                    "finish": "stop",
+                    "usage": {"in": 1, "out": 1},
+                }
+
+        client = FakeClient()
+        result = server.DesignAgent(client).run(
+            {"id": "N3", "name": "架构设计", "out_schema": "design-v1"},
+            {"task": {}, "spec": {}},
+        )
+        self.assertTrue(result.ok, result.error)
+        self.assertEqual(client.budgets[:2], [8192, 16384])
+
+    def test_test_unit_duration_accumulates_across_review_and_runner(self):
+        node = {
+            "id": "N6",
+            "type": "agent",
+            "kind": "verification",
+            "role": "tester",
+            "status": "READY",
+            "attempts": [],
+            "logs": [],
+            "output": {},
+            "gate": {},
+            "duration": 0.0,
+            "duration_base": 0.0,
+            "phase_started_at": None,
+            "test_phase": "generate",
+        }
+        with server.ENGINE.lock:
+            server.ENGINE.run["nodes"] = {"N6": node}
+            server.ENGINE.run["status"] = "RUNNING"
+            server.ENGINE.run["elapsed"] = 10.0
+            server.ENGINE._start_node(node)
+            server.ENGINE.run["elapsed"] = 18.0
+            server.ENGINE._sync_running_durations()
+            self.assertEqual(node["duration"], 8.0)
+
+            node["status"] = "WAITING_REVIEW"
+            node["test_phase"] = "review"
+            node["status"] = "READY"
+            node["test_phase"] = "approved"
+            server.ENGINE.run["elapsed"] = 25.0
+            server.ENGINE._start_node(node)
+            server.ENGINE.run["elapsed"] = 31.0
+            server.ENGINE._sync_running_durations()
+            self.assertEqual(node["duration"], 14.0)
+            self.assertIsNone(node["finished_at"])
+
+    def test_tool_timeout_uses_model_settings_instead_of_60_second_hard_limit(self):
+        node = {
+            "id": "N8",
+            "type": "agent",
+            "kind": "implementation",
+            "role": "coder",
+            "status": "RUNNING",
+            "executing": True,
+            "exec_started": 0.0,
+            "started_at": 0.0,
+            "attempts": [{"attempt": 1, "result": "running"}],
+            "logs": [],
+            "gate": {},
+            "timeout": None,
+        }
+        previous = server.SETTINGS.data.get("timeout")
+        try:
+            server.SETTINGS.data["timeout"] = 180
+            with server.ENGINE.lock:
+                server.ENGINE.run["nodes"] = {"N8": node}
+                server.ENGINE.run["status"] = "RUNNING"
+                server.ENGINE.run["elapsed"] = 100.0
+                server.ENGINE._check_exec_timeouts()
+            self.assertEqual(node["status"], "RUNNING")
+            self.assertTrue(node["executing"])
+        finally:
+            server.SETTINGS.data["timeout"] = previous
+
+    def test_llm_prompt_declares_test_v1_required_fields(self):
+        prompt = server._llm_prompt(
+            {
+                "role": "qa",
+                "name": "回归测试",
+                "out_schema": "test-v1",
+                "acceptance": ["回归既有功能无退化"],
+            },
+            {"requirement": "完整回归", "deps": ["N13"]},
+        )
+        self.assertIn("passed 整数", prompt)
+        self.assertIn("total 整数", prompt)
+        self.assertIn("acceptance_results 数组", prompt)
 
 
 if __name__ == "__main__":

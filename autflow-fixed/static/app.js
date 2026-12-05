@@ -75,6 +75,29 @@ function fmtClock(sec) {
   return m + ':' + s;
 }
 function fmtDur(v) { return (v || 0).toFixed(1) + 's'; }
+function clockNow() {
+  return Date.now() / 1000;
+}
+function markRunClock() {
+  app.runClock = {
+    elapsed: Number((app.run && app.run.elapsed) || 0),
+    at: clockNow(),
+    running: !!(app.run && app.run.status === 'RUNNING' && !app.frozen),
+  };
+}
+function liveRunElapsed() {
+  const clock = app.runClock;
+  if (!clock) return Number((app.run && app.run.elapsed) || 0);
+  return clock.elapsed + (clock.running ? Math.max(0, clockNow() - clock.at) : 0);
+}
+function liveNodeDuration(n) {
+  if (!n) return 0;
+  if (n.status === 'RUNNING' && n.phase_started_at != null) {
+    return Number(n.duration_base || 0)
+      + Math.max(0, liveRunElapsed() - Number(n.phase_started_at || 0));
+  }
+  return Number(n.duration || 0);
+}
 function truncate(s, n) { s = s || ''; return s.length > n ? s.slice(0, n - 1) + '…' : s; }
 function roleLabel(r) { return (app.roles[r] && app.roles[r].label) || r || '系统'; }
 function roleColor(r) { return (app.roles[r] && app.roles[r].color) || '#64748b'; }
@@ -519,7 +542,7 @@ function renderTopbar() {
   chip.textContent = RUN_STATUS[s] || s;
   chip.dataset.s = s;
   $('#runId').textContent = app.run.run_id || '—';
-  $('#runClock').textContent = fmtClock(app.run.elapsed);
+  $('#runClock').textContent = fmtClock(liveRunElapsed());
   $('#wfVer').textContent = (app.def && app.def.version) || '—';
 
   const active = ['RUNNING', 'PAUSED', 'WAITING_HUMAN', 'WAITING_REVIEW', 'RECONCILING'].includes(s);
@@ -645,7 +668,7 @@ function renderNodes() {
     g.querySelector('.state-strip').setAttribute('fill', meta.color);
 
     let left = '';
-    if (n.status === 'RUNNING' || n.status === 'SUCCESS' || n.status === 'FAILED') left = fmtDur(n.duration);
+    if (n.status === 'RUNNING' || n.status === 'SUCCESS' || n.status === 'FAILED') left = fmtDur(liveNodeDuration(n));
     else if (n.status === 'WAITING_HUMAN' || n.status === 'WAITING_REVIEW') left = '待处理';
     else if (n.status === 'UNCERTAIN') left = '待核对';
     g.__dur.textContent = left;
@@ -1007,7 +1030,7 @@ function renderDetail(force) {
     </div>
     <div class="kv">
       <div><span>当前状态</span><b style="color:${meta.color}">${meta.label}</b></div>
-      <div><span>耗时</span><b>${fmtDur(n.duration)}</b></div>
+      <div><span>耗时</span><b data-node-duration="${esc(n.id)}">${fmtDur(liveNodeDuration(n))}</b></div>
       <div><span>尝试次数</span><b>${attempts} 次</b></div>
       <div><span>重试上限</span><b>${maxR}</b></div>
     </div>
@@ -1672,6 +1695,7 @@ function applySnapshot(s) {
   if (app.frozen) return;          // 历史回看期间不被实时状态覆盖
   if (app.preview) {               // 预览期间画布是人造的，不接受实时快照改图
     app.run = Object.assign({}, app.run, (s && s.run) || {});
+    markRunClock();
     renderTopbar();
     return;
   }
@@ -1680,6 +1704,7 @@ function applySnapshot(s) {
   if (s.workflow) { app.wf = s.workflow; app.runWorkflow = s.workflow; }
 
   app.run = s.run || {};
+  markRunClock();
   app.runId = app.run.run_id || app.runId;
   renderModeChip();
   renderFileBadge();
@@ -1702,6 +1727,7 @@ function applyPatch(p) {
   if (app.frozen) return;
   if (app.preview) {               // 预览期间只同步顶栏时钟，不重绘画布
     if (p.run) app.run = Object.assign({}, app.run, p.run);
+    markRunClock();
     if (p.version != null) app.version = p.version;
     renderTopbar();
     return;
@@ -1721,6 +1747,7 @@ function applyPatch(p) {
   }
 
   app.run = Object.assign({}, app.run, p.run || {});
+  markRunClock();
   renderModeChip();
   renderFileBadge();
   if (p.nodes) {
@@ -2997,6 +3024,7 @@ async function viewHistory(runId) {
       concurrency: 3, speed: 1, demo: false, qa_mode: 'mix', fail_mode: 'off',
       seq: (it.events || []).length
     };
+    markRunClock();
     app.nodes = it.nodes || [];
     app.nodeById = {};
     app.nodes.forEach(n => app.nodeById[n.id] = n);
@@ -3788,6 +3816,23 @@ async function openRunFile(path) {
 
 function closeFileView() { $('#fileView').hidden = true; }
 
+function syncLiveClocks() {
+  if (!app.run || app.frozen) return;
+  $('#runClock').textContent = fmtClock(liveRunElapsed());
+  app.nodes.forEach(n => {
+    const g = app.nodeEls && app.nodeEls[n.id];
+    if (g && g.__dur && n.status === 'RUNNING') {
+      g.__dur.textContent = fmtDur(liveNodeDuration(n));
+    }
+  });
+  document.querySelectorAll('[data-node-duration]').forEach(el => {
+    const n = app.nodeById && app.nodeById[el.dataset.nodeDuration];
+    if (n && n.status === 'RUNNING') {
+      el.textContent = fmtDur(liveNodeDuration(n));
+    }
+  });
+}
+
 (async function boot() {
   bindUI();
   bindCanvas();
@@ -3798,7 +3843,5 @@ function closeFileView() { $('#fileView').hidden = true; }
   if (!app.settings) loadSettings();
   loadAIs();
   connect();
-  setInterval(() => {
-    if (app.run && !app.frozen) { $('#runClock').textContent = fmtClock(app.run.elapsed); }
-  }, 500);
+  setInterval(syncLiveClocks, 500);
 })();

@@ -119,6 +119,7 @@ BLOCKING = {"FAILED", "WAITING_HUMAN", "WAITING_REVIEW", "CANCELLED", "UNCERTAIN
 
 NODE_FIELDS = ("id", "type", "name", "role", "deps", "status", "retry_count", "attempts",
                "gate", "output", "logs", "duration", "message", "expression", "branch",
+               "duration_base", "phase_started_at",
                "join", "max_retries", "out_schema", "started_at", "finished_at", "branch_taken",
                "return_to", "return_count", "approval_history",
                # 任务清单字段（由规格分解而来）：进快照后前端右栏才能显示验收条款与规格出处
@@ -2161,6 +2162,7 @@ AGENT_ERR = {
     # 阶段 3 测试单元的稳定分级；这些错误都由测试单元逻辑决定回退目标。
     "FAILED_ENV":       {"category": "environment", "label": "环境阻断", "retryable": False},
     "FAILED_TEST":      {"category": "test_code",  "label": "测试代码错误", "retryable": False},
+    "FAILED_IMPORT":    {"category": "implementation", "label": "实现导入错误", "retryable": False},
     "FAILED_ASSERTION": {"category": "assertion",  "label": "断言失败", "retryable": False},
     "FAILED_TIMEOUT":   {"category": "timeout",    "label": "测试超时", "retryable": False},
     "FAILED_COVERAGE":  {"category": "coverage",   "label": "验收未覆盖", "retryable": False},
@@ -2301,15 +2303,38 @@ class MockAgent(Agent):
 
 
 def _llm_prompt(node, context):
+    schema = node.get("out_schema", "default")
+    required = {
+        "prd-v1": 'artifact="prd-v1"、summary 字符串、requirements 数组、tasks 数组',
+        "design-v1": 'artifact="design-v1"、endpoints 数组、entities 数组',
+        "code-result-v1": 'artifact="code-result-v1"、loc 整数、files 数组、summary 字符串',
+        "scan-v1": 'artifact="scan-v1"、score 整数',
+        "test-v1": (
+            'artifact="test-v1"、passed 整数、total 整数、failed 整数、'
+            'skipped 整数、collect_errors 整数、acceptance_results 数组'
+        ),
+        "verify-v1": (
+            'artifact="verify-v1"、merged 布尔值、regression 字符串、'
+            'summary 字符串、blocking 数组'
+        ),
+    }.get(schema)
     parts = [
         "你在 AutoFlow 工作流中扮演角色「%s」执行节点「%s」。" % (node.get("role"), node.get("name")),
         "原始需求：" + (context.get("requirement") or "（无）"),
-        "请输出与该节点交付物（%s）一致的 JSON 对象，不要输出多余解释。" % node.get("out_schema", "default"),
+        "请输出与该节点交付物（%s）一致的 JSON 对象，不要输出多余解释。" % schema,
     ]
+    if required:
+        parts.append("必须包含字段：%s。" % required)
+    if node.get("acceptance"):
+        parts.append("验收条款：" + "；".join(str(item) for item in node["acceptance"][:8]))
     deps = context.get("deps") or []
     if deps:
         parts.append("上游节点：" + "、".join(deps))
     return "\n".join(parts)
+
+
+def _is_design_node(node):
+    return node.get("kind") == "design" or node.get("out_schema") == "design-v1"
 
 
 def _parse_llm_output(content, schema):
@@ -2387,7 +2412,85 @@ class LLMAgent(Agent):
             return AgentResult.failure(make_error("E-AGENT", "模型调用异常：%s" % e))
 
 
-AGENTS = {"mock": MockAgent(), "llm": LLMAgent()}
+class DesignAgent(Agent):
+    """设计节点专用：无工具，只返回可校验的 design-v1 JSON。"""
+
+    name = "design"
+
+    def __init__(self, client=None):
+        self.client = client or LLM
+
+    def run(self, node, context):
+        task = context.get("task") or {}
+        spec = context.get("spec") or {}
+        upstream = context.get("upstream") or []
+        system = "\n".join([
+            "你是架构师，只负责产出 design-v1 设计 JSON。",
+            "不要调用工具，不要创建或修改文件，不要运行命令。",
+            "只输出一个 JSON 对象，必须包含 artifact=\"design-v1\"、"
+            "endpoints 数组和 entities 数组。",
+        ])
+        modules = spec.get("modules") or []
+        user = "\n".join([
+            "原始需求：" + (context.get("requirement") or "（无）"),
+            "规格名称：" + (spec.get("name") or ""),
+            "规格摘要：" + (spec.get("summary") or ""),
+            "模块：" + "；".join(
+                "%s（%s）：%s" % (
+                    item.get("name"),
+                    item.get("priority") or "P1",
+                    (item.get("goal") or "")[:120],
+                )
+                for item in modules[:8]
+            ),
+            "本次任务：" + (task.get("title") or node.get("name") or ""),
+            "做什么：" + (task.get("what") or ""),
+            "怎么做：" + (task.get("how") or node.get("description") or ""),
+            "上游摘要：" + "；".join(
+                "%s：%s" % (item.get("name"), (item.get("summary") or "")[:200])
+                for item in upstream[:4]
+            ),
+        ])
+        budget = max(8192, int(SETTINGS.data.get("max_tokens") or 4096))
+        timeout = int(node.get("timeout") or context.get("timeout")
+                      or SETTINGS.data.get("timeout") or 180)
+        messages = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ]
+        try:
+            result = self.client.chat(
+                messages, force_json=True, timeout=timeout,
+                max_tokens=budget, ai_id=context.get("ai_id") or None,
+            )
+            if result.get("finish") == "length" and budget < 16384:
+                budget = 16384
+                messages.append({
+                    "role": "user",
+                    "content": "上次输出被截断。请压缩描述，但保留全部 endpoints/entities，只输出 JSON。",
+                })
+                result = self.client.chat(
+                    messages, force_json=True, timeout=timeout,
+                    max_tokens=budget, ai_id=context.get("ai_id") or None,
+                )
+            if result.get("finish") == "length":
+                return AgentResult.failure(make_error(
+                    "E-FORMAT", "design-v1 输出超过 %d token 上限" % budget))
+            output = _parse_llm_output(result.get("content") or "", "design-v1")
+        except ValueError as exc:
+            return AgentResult.failure(make_error("E-FORMAT", str(exc)))
+        except Exception as exc:
+            return AgentResult.failure(make_error(
+                getattr(exc, "code", "E-AGENT"), str(exc)))
+        if not isinstance(output.get("endpoints"), list):
+            return AgentResult.failure(make_error("E-FORMAT", "缺少 endpoints 数组"))
+        if not isinstance(output.get("entities"), list):
+            return AgentResult.failure(make_error("E-FORMAT", "缺少 entities 数组"))
+        output["artifact"] = "design-v1"
+        return AgentResult.success(output)
+
+
+AGENTS = {"mock": MockAgent(), "llm": LLMAgent(), "design": DesignAgent()}
 
 
 # --------------------------------------------------------------------------
@@ -2502,6 +2605,10 @@ class Engine:
         run.setdefault("workspace", "")
         run.setdefault("artifacts", [])
         run.setdefault("recovered", False)
+        for node in run["nodes"].values():
+            node.setdefault("duration", 0.0)
+            node.setdefault("duration_base", float(node.get("duration") or 0.0))
+            node.setdefault("phase_started_at", None)
         run["_archived"] = False
         return run
 
@@ -2576,7 +2683,8 @@ class Engine:
         for n in wf["nodes"]:
             nodes[n["id"]] = dict(
                 n, status="PENDING", retry_count=0, attempts=[], gate={}, output=None,
-                logs=[], duration=0.0, remaining=0.0, started_at=None, finished_at=None,
+                logs=[], duration=0.0, duration_base=0.0, phase_started_at=None,
+                remaining=0.0, started_at=None, finished_at=None,
                 branch_taken=None, message="等待前置依赖", return_count=0,
                 approval_history=[])
         for n in nodes.values():
@@ -2949,6 +3057,8 @@ class Engine:
             node["gate"] = {}
             node["output"] = None
             node["duration"] = 0.0
+            node["duration_base"] = 0.0
+            node["phase_started_at"] = None
             node["remaining"] = 0.0
             node["started_at"] = None
             node["finished_at"] = None
@@ -3045,6 +3155,7 @@ class Engine:
                     return
                 if self.run["status"] == "RUNNING":
                     self.run["elapsed"] += dt
+                    self._sync_running_durations()
                 # 先收执行结果（工作线程已完成的任务），再推进计时与派发
                 self._drain_results()
                 self._check_exec_timeouts()
@@ -3064,12 +3175,22 @@ class Engine:
                     self._last_persist = now
                     self.persist()
 
+    def _sync_running_durations(self):
+        now = self.run["elapsed"]
+        for n in self.run["nodes"].values():
+            if n.get("status") != "RUNNING":
+                continue
+            started = n.get("phase_started_at")
+            if started is None:
+                continue
+            base = float(n.get("duration_base") or 0.0)
+            n["duration"] = round(base + max(0.0, now - float(started)), 2)
+
     def _advance(self, dt):
         for n in self.run["nodes"].values():
             if n["status"] != "RUNNING" or n.get("executing"):
                 continue
             n["remaining"] -= dt
-            n["duration"] += dt
             if n["remaining"] <= 0:
                 if n["type"] in ("start", "end", "condition"):
                     self._finish(n)          # 纯本地判定，仍在调度线程内
@@ -3127,6 +3248,9 @@ class Engine:
         n.pop("exec_started", None)
         n["attempts"].append({"attempt": len(n["attempts"]) + 1,
                               "started": round(self.run["elapsed"], 2), "result": "running"})
+        n["duration_base"] = round(float(n.get("duration") or 0.0), 2)
+        n["phase_started_at"] = round(self.run["elapsed"], 3)
+        n["finished_at"] = None
         self.run["stats"]["dispatched"] += 1
         if n["type"] == "approval":
             n["started_at"] = round(self.run["elapsed"], 2)
@@ -3209,9 +3333,13 @@ class Engine:
         if forced == "mock":
             # 例外：这个节点/分组指定了 AI，就按真实模型跑（用户显式指派，不能悄悄忽略）
             if self._ai_for(n):
+                if _is_design_node(n):
+                    return "design"
                 return "tool" if n.get("role") in ("coder", "architect", "tester",
                                                    "reviewer") else "llm"
             return "mock"
+        if _is_design_node(n):
+            return "design"
         if n.get("role") in ("coder", "architect", "tester", "reviewer"):
             return "tool"
         return "llm"
@@ -3304,9 +3432,13 @@ class Engine:
             if raw.get("ok"):
                 return AgentResult.success(raw.get("output") or {})
             err = raw.get("error") or {}
-            return AgentResult.failure(make_error(
-                err.get("code") or "FAILED_TEST",
-                err.get("reason") or "测试单元执行失败"))
+            return AgentResult(
+                False,
+                output=raw.get("output") or {},
+                error=make_error(
+                    err.get("code") or "FAILED_TEST",
+                    err.get("reason") or "测试单元执行失败"),
+            )
         if node.get("kind") == "review":
             try:
                 review_ctx = dict(ctx)
@@ -3324,9 +3456,13 @@ class Engine:
             if raw.get("ok"):
                 return AgentResult.success(raw.get("output") or {})
             err = raw.get("error") or {}
-            return AgentResult.failure(make_error(
-                err.get("code") or "E-REVIEW",
-                err.get("reason") or "结构化测试报告未通过"))
+            return AgentResult(
+                False,
+                output=raw.get("output") or {},
+                error=make_error(
+                    err.get("code") or "E-REVIEW",
+                    err.get("reason") or "结构化测试报告未通过"),
+            )
         agent = tool_agent.ToolAgent(LLM, SETTINGS.data, ws,
                                      ai_id=ctx.get("ai_id"),
                                      log=lambda m: self._agent_log(node["id"], m))
@@ -3337,8 +3473,13 @@ class Engine:
         if raw.get("ok"):
             return AgentResult.success(raw.get("output") or {})
         err = raw.get("error") or {}
-        return AgentResult.failure(make_error(err.get("code") or "E-AGENT",
-                                              err.get("reason") or "执行失败"))
+        return AgentResult(
+            False,
+            output=raw.get("output") or {},
+            error=make_error(
+                err.get("code") or "E-AGENT",
+                err.get("reason") or "执行失败"),
+        )
 
     def _run_agent(self, node_id, token, ctx):
         """线程池工作线程：只执行，不改引擎状态，结果丢进队列。"""
@@ -3453,8 +3594,7 @@ class Engine:
             n.pop("exec_started", None)
             if n["status"] != "RUNNING":
                 continue
-            n["duration"] = max(n["duration"], round(
-                self.run["elapsed"] - (n.get("started_at") or 0.0), 2))
+            self._sync_running_durations()
             n["finished_at"] = round(self.run["elapsed"], 2)
             n["attempts"][-1]["ended"] = round(self.run["elapsed"], 2)
             self._apply_agent_result(n, result)
@@ -3468,13 +3608,17 @@ class Engine:
             if n.get("kind") == "verification":
                 limit = float(n.get("test_timeout") or 60) + 5
             else:
-                limit = float(n.get("timeout") or EXEC_TIMEOUT_DEFAULT)
+                limit = float(
+                    n.get("timeout")
+                    or SETTINGS.data.get("timeout")
+                    or EXEC_TIMEOUT_DEFAULT
+                )
             if now - (n.get("exec_started") or 0.0) <= limit:
                 continue
             n["executing"] = False
             n.pop("exec_token", None)
             n.pop("exec_started", None)
-            n["duration"] = max(n["duration"], round(now - (n.get("started_at") or 0.0), 2))
+            self._sync_running_durations()
             code = "FAILED_TIMEOUT" if n.get("kind") == "verification" else "E-TIMEOUT"
             error = make_error(code, "节点执行超过 %s 秒时限" % int(limit),
                                gate={"format": "skip", "compile": "skip", "review": "skip"})
@@ -3577,6 +3721,7 @@ class Engine:
             return self._succeed(n, "完成并通过质量门")
 
         error = result.error or make_error("E-AGENT", "执行器返回未知错误")
+        n["output"] = result.output or None
         n["attempts"][-1]["result"] = "failed"
         n["attempts"][-1]["error_code"] = error["code"]
         n["gate"] = dict(error.get("gate") or {})

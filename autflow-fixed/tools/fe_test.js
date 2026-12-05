@@ -131,7 +131,7 @@ svgEl.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 800
 stage.getBoundingClientRect = svgEl.getBoundingClientRect;
 
 /* ------------------------------ 加载 app ------------------------------ */
-const src = js + '\nglobalThis.__app = app; globalThis.__fn = { setMode, addNode, connect: connectNodes, editNode, deleteSelection, doSave, doPublish, switchVersion, doStart, doReset, selectNode, selectEdge, render, onPointerMove, onPointerUp, repaintEdgesFor, canvasEdges, doGenerate, openReq, closeReq, openHist, closeHist, viewHistory, exitHistory, refresh, renderWfBar, showNetError, clearNetError, decomposeSpec, cancelPreview, startPreview, newSpec, backToSavedSpec, isEditable, syncSpecButtons, openSpec, loadSpecs };\n';
+const src = js + '\nglobalThis.__app = app; globalThis.__fn = { setMode, addNode, connect: connectNodes, editNode, deleteSelection, doSave, doPublish, switchVersion, doStart, doReset, selectNode, selectEdge, render, onPointerMove, onPointerUp, repaintEdgesFor, canvasEdges, doGenerate, openReq, closeReq, openHist, closeHist, viewHistory, exitHistory, refresh, renderWfBar, showNetError, clearNetError, decomposeSpec, cancelPreview, startPreview, newSpec, backToSavedSpec, isEditable, syncSpecButtons, openSpec, loadSpecs, markRunClock, liveRunElapsed, liveNodeDuration };\n';
 const context = vm.createContext(globalThis);
 vm.runInContext(src, context, { filename: 'app.js' });
 
@@ -446,6 +446,32 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   });
   check(app.version === 999, '命名事件 patch 已被应用（不是 onmessage）');
   check(app.run.status === 'RUNNING', '运行状态由增量补丁驱动');
+
+  console.log('\n[运行耗时实时同步]');
+  const savedRun = app.run;
+  const savedFrozen = app.frozen;
+  const realDateNow = Date.now;
+  let fakeNow = realDateNow();
+  Date.now = () => fakeNow;
+  app.frozen = false;
+  app.run = { status: 'RUNNING', elapsed: 10 };
+  fn.markRunClock();
+  const runBefore = fn.liveRunElapsed();
+  const liveNode = {
+    id: 'N6', status: 'RUNNING', duration_base: 3, phase_started_at: 9
+  };
+  const nodeBefore = fn.liveNodeDuration(liveNode);
+  fakeNow += 1000;
+  const runAfter = fn.liveRunElapsed();
+  const nodeAfter = fn.liveNodeDuration(liveNode);
+  check(runAfter > runBefore,
+    '顶部运行时钟会连续前进（' + runBefore.toFixed(3) + '→' + runAfter.toFixed(3) + '）');
+  check(nodeAfter > nodeBefore,
+    '运行中节点耗时会连续前进（' + nodeBefore.toFixed(3) + '→' + nodeAfter.toFixed(3) + '）');
+  Date.now = realDateNow;
+  app.run = savedRun;
+  app.frozen = savedFrozen;
+  fn.markRunClock();
   await fn.refresh();                       // 与真实状态重新对齐
 
   const pass = OK.filter(Boolean).length;

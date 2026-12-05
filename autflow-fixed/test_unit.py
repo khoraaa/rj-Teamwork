@@ -135,27 +135,59 @@ def load_manifest(stage):
         return None
 
 
-def scan_acceptance_map(sources):
+def _acceptance_ids_from_text(text):
+    ids = set()
+    value = str(text or "")
+    for pattern in (
+        r"(?i)\bAC[-_ ]?(\d+)\b",
+        r"(?:验收条款|验收点|acceptance)\s*[#＃:：]?\s*(\d+)",
+    ):
+        for match in re.finditer(pattern, value):
+            ids.add("AC-%d" % int(match.group(1)))
+    return ids
+
+
+def scan_acceptance_map(sources, acceptance=None):
     """从真实测试源码提取“用例 → 验收 ID”映射。
 
     支持 ``test_ac3_register_success``、``test_ac_3`` 和
-    ``# acceptance: AC-3`` 三种写法。返回的 code 行号可用于人工审查。
+    ``# acceptance: AC-3``。也支持模块/函数 docstring 中的
+    ``验收条款 #3`` 或 ``AC-3``；模块 docstring 只声明一个验收 ID 时，
+    将它作为该文件测试函数的默认覆盖项。
     """
+    acceptance = list(acceptance or [])
     mapping = {}
     for file_name, code in (sources or {}).items():
         try:
             tree = ast.parse(code)
         except SyntaxError:
             continue
+        module_text = ast.get_docstring(tree, clean=False) or ""
+        module_ids = _acceptance_ids_from_text(module_text)
+        if len(acceptance) == 1 and acceptance[0].get("text") in module_text:
+            module_ids.add(acceptance[0].get("id"))
+        default_ids = module_ids if len(module_ids) == 1 else set()
         lines = code.splitlines()
+        class_names = {}
+        for class_node in ast.walk(tree):
+            if not isinstance(class_node, ast.ClassDef):
+                continue
+            for child in class_node.body:
+                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    class_names[child] = class_node.name
         functions = [node for node in ast.walk(tree)
                      if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
                      and node.name.startswith("test")]
         for node in functions:
-            ids = []
+            ids = set(default_ids)
             match = re.search(r"(?i)test_ac_?(\d+)(?:_|$)", node.name)
             if match:
-                ids.append("AC-%d" % int(match.group(1)))
+                ids.add("AC-%d" % int(match.group(1)))
+            function_text = ast.get_docstring(node, clean=False) or ""
+            ids.update(_acceptance_ids_from_text(function_text))
+            for item in acceptance:
+                if item.get("text") and item.get("text") in function_text:
+                    ids.add(item.get("id"))
             line_no = int(getattr(node, "lineno", 1))
             # 只认紧贴在函数上方的注释，不能把上一个用例的标记串到下一个用例。
             index = line_no - 2
@@ -166,15 +198,23 @@ def scan_acceptance_map(sources):
                     continue
                 if not stripped.startswith("#"):
                     break
+                ids.update(_acceptance_ids_from_text(stripped))
+                for item in acceptance:
+                    if item.get("text") and item.get("text") in stripped:
+                        ids.add(item.get("id"))
                 match = re.search(
                     r"(?i)#\s*acceptance\s*:\s*AC[-_ ]?(\d+)", stripped)
                 if match:
-                    ids.append("AC-%d" % int(match.group(1)))
+                    ids.add("AC-%d" % int(match.group(1)))
                 index -= 1
             ids = sorted(set(ids), key=lambda value: int(value.split("-")[1]))
             if ids:
                 mapping.setdefault(file_name, []).append({
                     "case_id": node.name,
+                    "qualified_name": (
+                        "%s::%s" % (class_names[node], node.name)
+                        if node in class_names else node.name
+                    ),
                     "acceptance_ids": ids,
                     "line": line_no,
                 })
@@ -505,6 +545,22 @@ def _test_error(output):
     return ""
 
 
+def _implementation_import_error(output):
+    """识别错误发生在本地业务模块的导入阶段，而不是测试自身。"""
+    text = output or ""
+    error = re.search(r"(?m)^E\s+ImportError:\s+", text)
+    if not error:
+        return ""
+    match = re.search(
+        r"(?m)(?:^|/)((?:src|app|lib)/[^:\n]+):(\d+): "
+        r"(?:in\s|ImportError|AttributeError|NameError)",
+        text,
+    )
+    if match:
+        return "%s 第 %s 行" % (match.group(1), match.group(2))
+    return ""
+
+
 def execute_test_unit(workspace, stage, node, task=None, timeout=None):
     """落盘 staging 后执行 pytest，并无论成败都生成结构化报告。"""
     workspace = os.path.abspath(workspace)
@@ -577,6 +633,13 @@ def execute_test_unit(workspace, stage, node, task=None, timeout=None):
     os.makedirs(os.path.dirname(junit_path), exist_ok=True)
     command = node.get("test_command") or ""
     runner = "pytest"
+    source_mapping = scan_acceptance_map(sources, acceptance_spec(task or node))
+    selected_tests = sorted({
+        "%s::%s" % (file_name, entry.get("qualified_name") or entry["case_id"])
+        for file_name, entries in source_mapping.items()
+        for entry in entries
+        if entry.get("acceptance_ids")
+    })
     if command:
         argv = shlex.split(command) if isinstance(command, str) else list(command)
     elif importlib.util.find_spec("pytest") is None:
@@ -600,10 +663,10 @@ def execute_test_unit(workspace, stage, node, task=None, timeout=None):
             sys.executable, "-m", "pytest", "-q", "-rA",
             "--junitxml=" + junit_path,
         ]
-        argv.extend(files)
+        # 只运行明确映射到验收条款的用例；额外探索性测试不能反向拖垮验收节点。
+        argv.extend(selected_tests or files)
     result = _run_process(argv, workspace, timeout)
     cases = _xml_cases(junit_path) or _output_cases(result["output"])
-    source_mapping = scan_acceptance_map(sources)
     by_case_id = {}
     for entries in source_mapping.values():
         for entry in entries:
@@ -639,11 +702,23 @@ def execute_test_unit(workspace, stage, node, task=None, timeout=None):
             len(re.findall(r"(?im)^ERROR collecting", result["output"])),
             1,
         )
-        error_code = _test_error(result["output"]) or "FAILED_TEST"
-        reason = "测试收集失败：%s" % last_lines(result["output"], 6)
+        implementation_error = _implementation_import_error(result["output"])
+        if implementation_error:
+            error_code = "FAILED_IMPORT"
+            reason = "实现代码导入失败：%s；%s" % (
+                implementation_error, last_lines(result["output"], 6))
+        else:
+            error_code = _test_error(result["output"]) or "FAILED_TEST"
+            reason = "测试收集失败：%s" % last_lines(result["output"], 6)
     elif code == 1 and _test_error(result["output"]):
-        error_code = "FAILED_TEST"
-        reason = "测试代码自身错误：%s" % last_lines(result["output"], 6)
+        implementation_error = _implementation_import_error(result["output"])
+        if implementation_error:
+            error_code = "FAILED_IMPORT"
+            reason = "实现代码导入失败：%s；%s" % (
+                implementation_error, last_lines(result["output"], 6))
+        else:
+            error_code = "FAILED_TEST"
+            reason = "测试代码自身错误：%s" % last_lines(result["output"], 6)
     elif code == 1:
         error_code = "FAILED_ASSERTION"
         reason = "测试断言失败（pytest 退出码 1）"
@@ -659,6 +734,7 @@ def execute_test_unit(workspace, stage, node, task=None, timeout=None):
             "duration_ms": result["duration_ms"],
             "timeout": timeout,
             "runner": runner,
+            "selected_tests": selected_tests,
             "output_tail": last_lines(result["output"], REWORK_LINES),
             "uncovered_acceptance": [
                 item["id"] for item in uncovered_acceptance(task or node, cases)
@@ -889,14 +965,29 @@ class TestGenAgent:
                 continue
             files.append(rel)
         if not files:
+            raw_output = raw.get("output") or {}
+            details = []
+            if raw_output.get("steps"):
+                details.append("模型执行 %s 步" % raw_output["steps"])
+            if raw_output.get("missing_files"):
+                details.append("缺少 %s" % "、".join(raw_output["missing_files"]))
+            elif raw_output.get("summary"):
+                details.append(str(raw_output["summary"])[:240])
             return {
                 "ok": False,
-                "output": {"artifact": "test-v1", "passed": 0, "total": 0,
-                           "files": [], "test_files": []},
+                "output": {
+                    "artifact": "test-v1", "passed": 0, "total": 0,
+                    "files": [], "test_files": [],
+                    "steps": raw_output.get("steps") or 0,
+                    "missing_files": raw_output.get("missing_files") or [],
+                    "model_message": raw_output.get("model_message") or "",
+                    "transcript": raw_output.get("transcript") or [],
+                },
                 "error": {
                     "code": "FAILED_TEST",
                     "reason": raw.get("error", {}).get("reason")
-                    or "TestGenAgent 没有写入任何测试文件",
+                    or "TestGenAgent 没有写入任何测试文件"
+                    + ("（%s）" % "；".join(details) if details else ""),
                     "retryable": False,
                 },
             }
@@ -905,7 +996,7 @@ class TestGenAgent:
         for rel in files:
             full, normalized = _relative_file(stage, rel)
             sources[normalized] = _read_text(full)
-        mapping = scan_acceptance_map(sources)
+        mapping = scan_acceptance_map(sources, acceptance_spec(task or node))
         cases = []
         for rel, entries in mapping.items():
             for entry in entries:
@@ -915,11 +1006,36 @@ class TestGenAgent:
                         "case_id": entry["case_id"],
                         "file": rel,
                     })
-        missing = uncovered_acceptance(task or node, cases)
         staged_code = [
             {"path": rel, "code": sources[rel][:120000]}
             for rel in files[:12]
         ]
+        missing = uncovered_acceptance(task or node, cases)
+        if missing:
+            missing_ids = [item["id"] for item in missing]
+            return {
+                "ok": False,
+                "output": {
+                    "artifact": "test-v1",
+                    "summary": "测试代码缺少验收映射",
+                    "passed": 0,
+                    "total": len(cases),
+                    "files": [],
+                    "test_files": files,
+                    "test_stage": stage,
+                    "staged_code": staged_code,
+                    "acceptance_map": mapping,
+                    "acceptance": manifest.get("acceptance") or [],
+                    "uncovered_acceptance": missing_ids,
+                },
+                "error": {
+                    "code": "FAILED_COVERAGE",
+                    "reason": "有未验证的验收条款：%s。测试函数名必须包含 test_acN_，"
+                              "或在函数上方写 # acceptance: AC-N"
+                              % "、".join(missing_ids),
+                    "retryable": False,
+                },
+            }
         output = {
             "artifact": "test-v1",
             "summary": "已生成 %d 个测试文件，等待人工审查" % len(files),
@@ -931,7 +1047,7 @@ class TestGenAgent:
             "staged_code": staged_code,
             "acceptance_map": mapping,
             "acceptance": manifest.get("acceptance") or [],
-            "uncovered_acceptance": missing,
+            "uncovered_acceptance": [item["id"] for item in missing],
             "generation_notes": (raw.get("output") or {}).get("summary") or "",
         }
         return {"ok": True, "output": output, "error": None}
