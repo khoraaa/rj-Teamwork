@@ -851,7 +851,7 @@ python3 -m venv .venv
 | `python tools/approval_gate_test.py` | 三套模板需求/技术方案/测试结果/交付审核清单、编码等待技术审批、审核期间下游不执行、测试结果可核对、退回重跑测试节点、审核历史 | 74 |
 | `python tools/review_flow_test.py` | 逐功能审核：实现节点进入 `WAITING_REVIEW`、运行停在 `WAITING_HUMAN`、证据含哈希/文件/验收、缺代码时标 `pending` 并给原因、通过放行、退回重排、退回重跑后证据带 diff、批量通过、不开审核时不改变原行为 | 21 |
 | `python tools/codegen_flow_test.py` | 代码在执行时生成落盘：假模型端点下实现节点把文件写进 `data/workspaces/<run_id>/`、`/api/state` 节点带 `files[]`、查看代码只读落盘文件（`source=workspace`）、审核证据带真实代码全文、不出现占位骨架 | 11 |
-| `python tools/test_unit_acceptance_test.py` | 阶段 3 测试单元：测试 staging、人工放行、错误分级、超时/熔断、验收覆盖与结构化报告 | 14 |
+| `python tools/test_unit_acceptance_test.py` | 阶段 3：测试 staging 不执行、人工放行、环境阻断、断言/测试错误分级、直接模型节点声明完整产物字段、本地实现导入错误回退实现、测试生成必须先满足 AC 映射（函数名/注释/文档/验收正文/TestCase 类限定名）、只运行验收映射测试、实现节点必须写入全部目标文件后强制结束、工具超时与模型设置一致、测试生成与执行耗时累计且不包含人工等待、模型长度截断自动扩额、设计节点走无工具 design-v1 JSON Agent、进程树超时、50 行现场、三次熔断、验收覆盖、JSON 报告评审 | 32 |
 | `node tools/browser_e2e.js` | Chromium 真实点击、错误提示、画布编辑、四次审批和历史截图 | 23 |
 | `node tools/spec_preview_e2e.js` | 真实浏览器：分解预览覆盖画布 / 换模板重画 / 取消还原 / 新建规格取消 | 30 |
 | `python tools/smoke_test.py` | 端到端主链路 | 全部通过 |
@@ -864,7 +864,7 @@ python3 -m venv .venv
 | `python tools/recovery_test.py` | 运行中杀进程 → 重启恢复（RECONCILING / UNCERTAIN）→ 核对后跑完归档 | 14 |
 | `python tools/code_preview_test.py` | 子步骤代码查看 API + 节点内代码生成：读工作区真实文件、`_run_codegen` 把代码写进工作区、空内容带 finish_reason、未配模型给可操作提示、越界路径拒绝、历史运行按自己的目录读、响应带符号索引（缩进/花括号两种策略）、模拟执行 + 配模型时走 codegen、子步骤只返回自己的符号、whole=1 返回整份文件、整文件模式可切换任务内任意文件、拒绝任务外路径、缺文件不调用模型 | 16 |
 | `python tools/split_symbols_test.py` | 通用符号切分器：Python 类/方法、JS 模板字符串、Java、Go、SQL、Ruby 的 end、括号不闭合降级、单行压缩文件、空文件、字符串里的括号不干扰 | 10 |
-| `python tools/llm_tool_test.py` | 模型配置与密钥掩码、规格文档导入（Markdown/JSON）、路径越界与命令白名单、测试输出解析、安全扫描、显式开发开关下的假模型写文件 / 跑测试 / 产物读取 | 72 |
+| `python tools/llm_tool_test.py` | 模型配置与密钥掩码、规格文档导入（Markdown/JSON）、路径越界与命令白名单、测试输出解析、安全扫描、显式开发开关下的假模型写文件 / 跑测试 / 产物读取 | 77 |
 | `python tools/multi_agent_test.py` | 群体讨论：主持人按议题选人（非固定轮转）、人工插话被后续发言正面回应、五人表态与共识判定（block→加轮→达成）、没共识时 409 拦下、人工拍板后才生成、结束后插话续议、任务归一化（补字段/修依赖/断环/非法角色/越界路径）、乱答时明确失败、中止 | 78 |
 | `python tools/sdd_flow_test.py` | 真实 SDD 全流程：模块划分表（M1~M8 + 依赖列）、F 功能点挂验收、非功能表与「不做」进约束、文档里的接口/数据表变成独立任务（另一份极简需求则没有，证明不是固定模板）、分解字段齐全、实现类子步骤带 落点文件/产出符号/验收断言 且文件都在任务里、模块依赖变任务先后且无环、编排后每个节点带任务内容、跑完后每个节点都有说明/产出/日志、模拟模式不伪造占位代码 | 58 |
 | `python tools/multi_ai_test.py` | 多 AI 接入与彻底清除密钥：主密钥只回掩码、磁盘可删且重启不复活（含环境变量注入场景）、空/掩码 key 不覆盖真密钥、接入点增删改与单独探活、角色/分组指派合并、两个 AI 真实参与讨论并互相反驳、节点级 AI 优先于分组、模板节点也带分组、8 类 part 齐全、删除后映射回落 | 65 |

@@ -426,7 +426,7 @@ class LLMClient:
 
     # ---------------- 对外 ----------------
     def chat(self, messages, tools=None, force_json=False, timeout=None,
-             temperature=None, max_tokens=None, ai_id=None):
+             temperature=None, max_tokens=None, ai_id=None, tool_choice=None):
         """返回 {content, tool_calls, usage, raw}。tool_calls 结构统一成
         [{'id','name','arguments'(dict)}]，两种协议对上层是同一套。
 
@@ -454,6 +454,13 @@ class LLMClient:
                     "name": t["name"], "description": t.get("description", ""),
                     "input_schema": t.get("parameters") or {"type": "object", "properties": {}},
                 } for t in tools]
+            if tools and tool_choice:
+                if tool_choice == "required":
+                    payload["tool_choice"] = {"type": "any"}
+                elif isinstance(tool_choice, dict):
+                    name = (tool_choice.get("function") or {}).get("name")
+                    if name:
+                        payload["tool_choice"] = {"type": "tool", "name": name}
             data = self._post(base + "/messages", payload, {
                 "Content-Type": "application/json", "x-api-key": key,
                 "anthropic-version": "2023-06-01"}, timeout)
@@ -478,6 +485,8 @@ class LLMClient:
         }
         if tools:
             payload["tools"] = [{"type": "function", "function": t} for t in tools]
+        if tools and tool_choice:
+            payload["tool_choice"] = tool_choice
         if force_json:
             payload["response_format"] = {"type": "json_object"}
         data = self._post(base + "/chat/completions", payload, {

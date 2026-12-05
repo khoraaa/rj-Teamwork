@@ -437,6 +437,7 @@ class ToolAgent:
                 return {"ok": True, "done": True, **args}
             return {"ok": False, "error": "未知工具 %s" % name}
         except Exception as exc:
+            self.log("工具 %s 失败：%s" % (name, exc))
             return {"ok": False, "error": str(exc)}
 
     # ---------------- 提示词 ----------------
@@ -514,6 +515,35 @@ class ToolAgent:
         return "\n".join(lines)
 
     # ---------------- 主流程 ----------------
+    @staticmethod
+    def _required_targets(node, ctx):
+        """任务声明里必须真实落盘的文件，不能靠模型一句“完成”跳过。"""
+        task = (ctx or {}).get("task") or {}
+        files = [str(item).replace("\\", "/")
+                 for item in (task.get("files") or []) if str(item).strip()]
+        kind = node.get("kind")
+        if kind == "verification":
+            return [
+                path for path in files
+                if path.startswith("tests/")
+                or "test" in os.path.basename(path).lower()
+            ]
+        if kind in ("implementation", "foundation"):
+            return files
+        return []
+
+    def _missing_targets(self, targets):
+        missing = []
+        for path in targets:
+            try:
+                target, _ = self.ws.safe_path(path)
+            except ValueError:
+                missing.append(path)
+                continue
+            if not os.path.isfile(target) or os.path.getsize(target) <= 0:
+                missing.append(path)
+        return missing
+
     def run(self, node, ctx):
         started = time.time()
         before = self.ws.snapshot()
@@ -525,6 +555,12 @@ class ToolAgent:
         finished = None
         max_steps = int(self.settings.get("max_steps") or 14)
         transcript = []
+        required_targets = self._required_targets(node, ctx)
+        written_paths = []
+        tool_errors = []
+        no_tool_turns = 0
+        last_missing_hint = None
+        output_budget = int(self.settings.get("max_tokens") or 4096)
         # 节点自带 timeout 时以它为准：超时要能被引擎归类成 E-TIMEOUT 并触发重试
         timeout_s = node.get("timeout") or ctx.get("timeout") or self.settings.get("timeout") or 180
         timeout_s = max(1, min(int(timeout_s), 600))
@@ -532,8 +568,35 @@ class ToolAgent:
         while steps < max_steps:
             steps += 1
             try:
+                missing_before = self._missing_targets(required_targets)
+                if missing_before:
+                    hint = "、".join(missing_before)
+                    if hint != last_missing_hint:
+                        messages.append({
+                            "role": "user",
+                            "content": (
+                                "当前仍缺少这些任务目标文件：%s。"
+                                "下一轮必须调用 write_file 写这些确切路径，"
+                                "写完前不要只读文件或反复检查。" % hint
+                            ),
+                        })
+                        last_missing_hint = hint
+                tool_choice = None
+                tool_names = {item.get("name") for item in self.tools}
+                if missing_before and self.tools and "write_file" in tool_names:
+                    tool_choice = {
+                        "type": "function",
+                        "function": {"name": "write_file"},
+                    }
+                elif required_targets and self.tools and "finish" in tool_names:
+                    tool_choice = {
+                        "type": "function",
+                        "function": {"name": "finish"},
+                    }
                 res = self.client.chat(messages, tools=self.tools, timeout=timeout_s,
-                               ai_id=getattr(self, "ai_id", None))
+                               ai_id=getattr(self, "ai_id", None),
+                               tool_choice=tool_choice,
+                               max_tokens=output_budget)
             except Exception as exc:                      # LLMError 由上层归类
                 code = getattr(exc, "code", "E-AGENT")
                 return {"ok": False, "error": {"code": code, "reason": str(exc)},
@@ -547,7 +610,36 @@ class ToolAgent:
                 transcript.append(content[:600])
 
             if not calls:
-                # 没有工具调用：模型直接给了结论，视作 finish
+                missing_now = self._missing_targets(required_targets)
+                if res.get("finish") == "length" and output_budget < 16384:
+                    output_budget = min(output_budget * 2, 16384)
+                    messages.append({
+                        "role": "assistant",
+                        "content": content[:800] or "（输出达到长度上限）",
+                    })
+                    messages.append({
+                        "role": "user",
+                        "content": (
+                            "上一次输出被 max_tokens 截断，没有产生工具调用。"
+                            "不要输出长篇计划或代码正文，必须立即调用 write_file；"
+                            "代码放入工具参数。"
+                        ),
+                    })
+                    continue
+                if missing_now and no_tool_turns < 2:
+                    no_tool_turns += 1
+                    messages.append({"role": "assistant", "content": content or ""})
+                    messages.append({
+                        "role": "user",
+                        "content": (
+                            "你还没有调用 write_file。以下任务目标文件仍不存在或为空："
+                            + "、".join(missing_now)
+                            + "。现在必须调用 write_file 写入完整可运行内容，"
+                              "不能用文本总结代替落盘。"
+                        ),
+                    })
+                    continue
+                # 部分节点（设计/说明）允许文本完成；实现节点会在下方按目标文件复核。
                 finished = {"summary": content.strip()[:800] or "（模型未给总结）", "files": []}
                 break
 
@@ -561,10 +653,24 @@ class ToolAgent:
                 name = call.get("name")
                 args = call.get("arguments") or {}
                 result = self._exec_tool(name, args)
+                if not result.get("ok"):
+                    tool_errors.append({
+                        "step": steps,
+                        "tool": name,
+                        "error": str(result.get("error") or "工具执行失败")[:500],
+                    })
+                    if name == "write_file":
+                        self.log("write_file 未落盘：%s"
+                                 % str(result.get("error") or "未知原因")[:300])
+                if name == "write_file" and result.get("ok") and result.get("path"):
+                    written_paths.append(result["path"])
                 if result.get("done"):
-                    finished = {"summary": result.get("summary") or "",
-                                "files": result.get("files") or [],
-                                "notes": result.get("notes") or ""}
+                    summary = result.get("summary") or ""
+                    finished = {
+                        "summary": summary,
+                        "files": result.get("files") or [],
+                        "notes": result.get("notes") or "",
+                    }
                 messages.append({
                     "role": "tool",
                     "tool_call_id": call.get("id") or "call_%d" % i,
@@ -586,6 +692,32 @@ class ToolAgent:
                 continue
         digest = sha256_bytes("".join(after[p]["sha256"] for p in changed).encode())[:16]
         elapsed = round(time.time() - started, 1)
+        missing_targets = self._missing_targets(required_targets)
+
+        if missing_targets:
+            detail = (finished or {}).get("summary") or "模型没有给出完成说明"
+            return {
+                "ok": False,
+                "output": {
+                    "artifact": node.get("out_schema") or "code-result-v1",
+                    "files": changed,
+                    "loc": loc,
+                    "steps": steps,
+                    "required_files": required_targets,
+                    "missing_files": missing_targets,
+                    "model_message": detail[:800],
+                    "transcript": transcript[-3:],
+                    "tool_errors": tool_errors[-8:],
+                },
+                "error": {
+                    "code": "E-AGENT",
+                    "reason": (
+                        "模型执行了 %d 步，但没有写出任务目标文件：%s。"
+                        "不允许用文本总结或无关文件冒充完成。"
+                        % (steps, "、".join(missing_targets))
+                    ),
+                },
+            }
 
         if (not changed and node.get("kind") in (None, "implementation", "foundation", "delivery")
                 and not (finished and finished.get("summary"))):
@@ -601,6 +733,10 @@ class ToolAgent:
         base = {"files": files, "loc": loc, "steps": steps, "sha256": digest,
                 "summary": summary[:600], "model": self.settings.get("model"),
                 "usage": usage, "elapsed": elapsed, "exec": perms[:8]}
+        if written_paths:
+            base["written_files"] = written_paths
+        if tool_errors:
+            base["tool_errors"] = tool_errors[-8:]
 
         # 产物按节点**声明**的 schema 产出，而不是按 kind 猜：
         # 猜错 schema 会被格式门拦下并触发无意义重试。
