@@ -1216,7 +1216,7 @@ function renderDetail(force) {
   }
 
   const lastErr = (n.attempts || []).slice().reverse().find(a => a.error_code);
-  const errBlock = (n.status === 'FAILED' || lastErr) ? `
+  const errBlock = (n.status === 'FAILED' || n.status === 'WAITING_HUMAN') ? `
     <div class="section-title">错误</div>
     <div class="errbox">
       <div><b class="mono">${esc((lastErr && lastErr.error_code) || 'E-UNKNOWN')}</b>
@@ -2861,7 +2861,8 @@ function doRetry(id) { api(`/api/nodes/${id}/retry`); }
 function doSkip(id) { api(`/api/nodes/${id}/skip`); }
 
 function pendingReviewNodes() {
-  return (app.nodes || []).filter(n => n.status === 'WAITING_REVIEW');
+  return (app.nodes || []).filter(n => n.status === 'WAITING_REVIEW'
+    && !(n.kind === 'verification' && n.test_phase === 'review'));
 }
 
 function updateReviewBadge() {
@@ -4333,8 +4334,11 @@ function renderDiscuss(s) {
     box.innerHTML = `<div class="dis-wait">… ${esc(s.stage || '讨论中')}</div>`;
   } else if (s.status === 'error') {
     const err = s.error || {};
+    const hint = err.code === 'E-TRUNCATED'
+      ? '模型没写完就被长度上限截断了：把「模型」里的 max_tokens 调大，或把任务条数 / 验收口径收一收再试。'
+      : '检查一下模型地址、密钥和额度；也可以直接用「分解预览」走离线规则分解。';
     box.innerHTML = `<div class="dis-err">${esc((err.code || 'E-AGENT') + '：' + (err.message || '讨论失败'))}
-      <div class="dis-hint">检查一下模型地址、密钥和额度；也可以直接用「分解预览」走离线规则分解。</div></div>`;
+      <div class="dis-hint">${esc(hint)}${err.raw_path ? ' 半截输出已留档：' + esc(err.raw_path) : ''}</div></div>`;
   } else if (s.status === 'cancelled') {
     box.innerHTML = '<div class="dis-hint">讨论已取消，没有生成任务清单。</div>';
   } else if (s.status === 'done') {

@@ -89,6 +89,59 @@ class StubModel(BaseHTTPRequestHandler):
                           if m.get("role") == "system")
         user = " ".join(str(m.get("content") or "") for m in messages
                         if m.get("role") == "user")
+        if payload.get("tools") and "任务类型：verification" in system:
+            target_match = re.search(r"目标文件：([^\s、]+)", user)
+            target = target_match.group(1) if target_match else "tests/test_m1.py"
+            choice = payload.get("tool_choice") or {}
+            function = (choice.get("function") or {}).get("name")
+            if function == "write_file":
+                arguments = {
+                    "path": target,
+                    "content": (
+                        "from src.m1.service import login\n\n"
+                        "# acceptance: AC-1\n"
+                        "def test_ac1_valid_credentials_return_token():\n"
+                        "    assert login('demo', 'secret').startswith('token:')\n"
+                        "\n"
+                        "# acceptance: AC-2\n"
+                        "def test_ac2_invalid_credentials_are_rejected():\n"
+                        "    try:\n"
+                        "        login('demo', 'wrong')\n"
+                        "    except PermissionError:\n"
+                        "        return\n"
+                        "    raise AssertionError('invalid credentials were accepted')\n"
+                    ),
+                }
+            else:
+                arguments = {"summary": "为生成的 handler 添加行为测试",
+                             "files": [target]}
+                function = "finish"
+            body = {
+                "id": "stub-test",
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [{
+                            "id": "stub-call",
+                            "type": "function",
+                            "function": {
+                                "name": function,
+                                "arguments": json.dumps(arguments, ensure_ascii=False),
+                            },
+                        }],
+                    },
+                    "finish_reason": "tool_calls",
+                }],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 20},
+            }
+            data = json.dumps(body).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if "评审专家" in system:
             REVIEW_CALLS.append(user)
             if STUB_STATE["empty"]:
@@ -97,7 +150,43 @@ class StubModel(BaseHTTPRequestHandler):
             else:
                 content, finish = json.dumps(review_report(user), ensure_ascii=False), "stop"
         else:
-            content = "```python\ndef handler() -> str:\n    \"\"\"%s\"\"\"\n    return \"ok\"\n```" % CODE_MARK
+            target_match = re.search(r"目标文件：([^\s、]+)", user)
+            target = target_match.group(1) if target_match else ""
+            if target.endswith("models.py"):
+                content = (
+                    "from dataclasses import dataclass\n\n"
+                    "@dataclass\n"
+                    "class User:\n"
+                    "    username: str\n"
+                    "    password: str\n\n"
+                    "def validate_user(username, password):\n"
+                    "    if not username or not password:\n"
+                    "        raise ValueError('username and password are required')\n"
+                    "    return True\n"
+                )
+            elif target.endswith("service.py"):
+                content = (
+                    '"""%s"""\n'
+                    "from .models import User, validate_user\n\n"
+                    "def issue_token(user):\n"
+                    "    return 'token:' + user.username\n\n"
+                    "def login(username, password):\n"
+                    "    validate_user(username, password)\n"
+                    "    if username != 'demo' or password != 'secret':\n"
+                    "        raise PermissionError('invalid credentials')\n"
+                    "    return issue_token(User(username, password))\n"
+                ) % CODE_MARK
+            elif target.endswith("api/m1.py"):
+                content = (
+                    "from src.m1.service import login\n\n"
+                    "def post_user(username, password):\n"
+                    "    try:\n"
+                    "        return {'status': 200, 'token': login(username, password)}\n"
+                    "    except (ValueError, PermissionError):\n"
+                    "        return {'status': 401, 'error': 'unauthorized'}\n"
+                )
+            else:
+                content = "def handler() -> str:\n    return 'ok'\n"
             finish = "stop"
         body = {
             "id": "stub",
@@ -166,6 +255,14 @@ def nodes(state):
 
 def review_nodes(state):
     return [n for n in nodes(state) if str(n.get("kind") or "") == "review"]
+
+
+def describe_nodes(state):
+    return "; ".join(
+        "%s[%s,%s]%s" % (
+            n.get("id"), n.get("name"), n.get("status"),
+            (": " + str(n.get("message"))) if n.get("message") else "")
+        for n in nodes(state))
 
 
 def wait_for(pred, timeout=120.0, interval=0.3, approve=True):
@@ -240,6 +337,36 @@ def check_model_failures():
         check(not isinstance(exc, llm_client.LLMNotConfigured),
               "空回复按格式门处理（不当成「未配置模型」去静默降级）")
 
+    class TruncationThenSuccess:
+        def __init__(self):
+            self.budgets = []
+            self.messages = []
+
+        def chat(self, messages, **kwargs):
+            self.budgets.append(kwargs.get("max_tokens"))
+            self.messages.append(messages)
+            if len(self.budgets) == 1:
+                return {"content": '{"verdict":"warn","score":70',
+                        "finish": "length"}
+            return {"content": json.dumps({
+                "verdict": "warn",
+                "score": 70,
+                "summary": "已精简的完整报告",
+                "findings": [],
+                "acceptance": [{"text": "密码错误返回 401",
+                                "status": "unknown", "note": "证据不足"}],
+            }), "finish": "stop", "model": "stub-reviewer"}
+
+    recovering = TruncationThenSuccess()
+    report = review_agent.review(payload, recovering, max_tokens=4096)
+    check(len(recovering.budgets) == 2 and recovering.budgets == [4096, 8192],
+          "截断后自动提高 max_tokens 重试")
+    check(report.get("ai", {}).get("attempts") == 2
+          and report.get("ai", {}).get("available") is True,
+          "重试拿到完整报告后正常标记 AI 评审")
+    check("最多列 5 个最重要的问题" in recovering.messages[1][-1]["content"],
+          "重试提示模型精简输出，减少再次截断")
+
 
 def main():
     global BASE
@@ -283,10 +410,14 @@ def main():
         check((call("/api/state").get("run") or {}).get("ai_review_policy") == "on",
               "运行快照记录 ai_review_policy=on")
 
-        state = wait_for(lambda s: any(n.get("status") == "WAITING_REVIEW"
-                                       for n in review_nodes(s)))
+        state = wait_for(lambda s: (
+            any(n.get("status") == "WAITING_REVIEW" for n in review_nodes(s))
+            or (s.get("run") or {}).get("status") in
+            ("SUCCESS", "FAILED", "CANCELLED")))
         pending = [n for n in review_nodes(state) if n.get("status") == "WAITING_REVIEW"]
-        check(bool(pending), "评审节点跑完停在 WAITING_REVIEW")
+        check(bool(pending), "评审节点跑完停在 WAITING_REVIEW"
+              + ("" if pending else "（运行=%s；节点=%s）" %
+                 ((state.get("run") or {}).get("status"), describe_nodes(state))))
         if not pending:
             raise SystemExit(1)
         review = pending[0]

@@ -359,6 +359,15 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   check(errHtml.indexOf('编译门：NameError') >= 0, '节点详情展示错误原因');
   check(errHtml.indexOf('尝试记录') >= 0, '节点详情展示尝试记录');
 
+  app.nodeById.N2.status = 'WAITING_REVIEW';
+  app.nodeById.N2.message = '测试代码待审查';
+  fn.selectNode('N2');
+  const reviewHtml = String(byId['paneDetail'].innerHTML);
+  check(reviewHtml.indexOf('测试代码待审查') >= 0, '审核态展示当前待审消息');
+  check(reviewHtml.indexOf('class="errbox"') < 0, '审核态不把历史失败显示成当前错误');
+  check(reviewHtml.indexOf('E-COMPILE') >= 0 && reviewHtml.indexOf('尝试记录') >= 0,
+        '审核态仍保留历史错误码和尝试记录');
+
   await fn.exitHistory();
   check(app.frozen === false, '退出历史回看');
   check(byId['histBanner'].hidden === true, '历史提示条隐藏');

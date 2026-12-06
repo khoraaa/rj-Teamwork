@@ -279,7 +279,8 @@ class TestUnitAcceptance(unittest.TestCase):
         result = test_unit.execute_test_unit(
             self.workspace, stage, node, task, timeout=10)
         self.assertFalse(result["ok"])
-        self.assertEqual(result["error"]["code"], "FAILED_ASSERTION")
+        # 纯断言失败、不涉及 src 符号：归属不明，先按测试缺陷重写（同签名第二次会升级为一次实现回退）。
+        self.assertEqual(result["error"]["code"], "FAILED_TEST")
         self.assertIn("intentional assertion",
                       result["report"]["output_tail"])
         self.assertEqual(result["report"]["summary"]["failed"], 1)
@@ -297,6 +298,34 @@ class TestUnitAcceptance(unittest.TestCase):
         self.assertIn("package_that_does_not_exist_98765",
                       result["error"]["reason"])
         run.assert_not_called()
+
+    def test_runtime_missing_package_is_env_not_test(self):
+        output = (
+            "ERROR tests/test_m1.py - RuntimeError: The starlette.testclient "
+            "module requires the httpx2 package to be installed."
+        )
+        self.assertEqual(test_unit._env_runtime_package(output), "httpx2")
+
+    def test_runtime_missing_package_goes_env_without_retry_loop(self):
+        stage, node, task = self.stage(
+            "def test_ac1_client():\n"
+            "    assert True\n"
+        )
+        fake = {
+            "code": 1, "timeout": False, "duration_ms": 5,
+            "output": "E   RuntimeError: The starlette.testclient module "
+                      "requires the httpx2 package to be installed.",
+        }
+        with mock.patch.object(test_unit, "_run_process", return_value=fake):
+            with mock.patch.object(test_unit, "pip_install",
+                                   return_value={"ok": True, "installed": ["pytest"],
+                                                 "output": ""}) as install:
+                result = test_unit.execute_test_unit(
+                    self.workspace, stage, node, task, timeout=10)
+        self.assertEqual(result["error"]["code"], "FAILED_ENV")
+        self.assertIn(["httpx2"],
+                      [call[0][1] for call in install.call_args_list])
+        self.assertNotEqual(result["report"].get("failure_owner"), "implementation")
 
     def test_syntax_error_is_test_code_error(self):
         stage, node, task = self.stage(
@@ -337,6 +366,56 @@ class TestUnitAcceptance(unittest.TestCase):
             self.workspace, stage, node, task, timeout=10)
         self.assertFalse(result["ok"])
         self.assertEqual(result["error"]["code"], "FAILED_TEST")
+
+    def test_pytest_compact_test_frame_prevents_false_implementation_attribution(self):
+        source = os.path.join(self.workspace, "src", "service.py")
+        with open(source, "a", encoding="utf-8") as stream:
+            stream.write("\n\ndef _transmit_item():\n    return None\n")
+        detail = (
+            "AssertionError: assert <coroutine object post_items at 0x1234> == {'code': 1001}\n"
+            "def test_ac1_api_post_items_whitespace_name_returns_1001():\n"
+            "    # _transmit_item raises ValueError -> code=1001\n"
+            "    resp = post_items({'name': '   '})\n"
+            ">   assert resp == {'code': 1001}\n"
+            "tests\\test_m2.py:282: AssertionError"
+        )
+        self.assertEqual(test_unit.failure_owner(detail, self.workspace), "test")
+
+    def test_collection_error_in_imported_app_module_blames_implementation(self):
+        app_dir = os.path.join(self.workspace, "app", "apply")
+        os.makedirs(app_dir, exist_ok=True)
+        source = os.path.join(app_dir, "models.py")
+        with open(source, "w", encoding="utf-8") as stream:
+            stream.write("router = APIRouter()\n")
+        detail = (
+            "collection failure\n"
+            "tests\\test_apply_contract.py:7: in <module>\n"
+            "    from app.apply.models import Apply\n"
+            "app\\apply\\models.py:1: in <module>\n"
+            "    router = APIRouter()\n"
+            "NameError: name 'APIRouter' is not defined"
+        )
+        self.assertEqual(test_unit.failure_owner(detail, self.workspace),
+                         "implementation")
+
+    def test_collection_error_confined_to_test_module_blames_test(self):
+        detail = (
+            "collection failure\n"
+            "tests\\test_contract.py:3: in <module>\n"
+            "    from app.service import missing_symbol\n"
+            "ImportError: cannot import name 'missing_symbol'"
+        )
+        self.assertEqual(test_unit.failure_owner(detail, self.workspace), "test")
+
+    def test_test_gen_prompt_requires_awaiting_async_business_functions(self):
+        agent = test_unit.TestGenAgent(None, {}, self.workspace)
+        prompt = agent._prompt(
+            {"id": "T1", "name": "测试", "kind": "verification"},
+            task_with("异步接口返回正确响应"),
+        )
+        self.assertIn("async def", prompt)
+        self.assertIn("asyncio.run(async_func(...))", prompt)
+        self.assertIn("不能直接对 coroutine 做下标", prompt)
 
     def test_missing_acceptance_case_is_reported(self):
         stage, node, task = self.stage(
@@ -656,10 +735,24 @@ class EngineTestUnitIntegration(unittest.TestCase):
         test["rollback_count"] = 2
         with server.ENGINE.lock:
             server.ENGINE._handle_test_failure(
-                test, self.failure("FAILED_TEST", "测试代码错误"))
+                test, self.failure("FAILED_ASSERTION", "测试代码错误"))
         self.assertEqual(test["rollback_count"], 3)
         self.assertEqual(test["status"], "WAITING_HUMAN")
         self.assertEqual(server.ENGINE.run["status"], "WAITING_HUMAN")
+
+    def test_manual_retry_resets_test_generation_budget(self):
+        _impl, test = self.make_nodes()
+        test["status"] = "WAITING_HUMAN"
+        test["test_gen_retries"] = 3
+        server.ENGINE.run["status"] = "WAITING_HUMAN"
+        with mock.patch.object(server.ENGINE, "_ensure_loop"), \
+                mock.patch.object(server.ENGINE, "persist"):
+            with server.ENGINE.lock:
+                ok, reason = server.ENGINE.retry_node("T1")
+        self.assertTrue(ok, reason)
+        self.assertEqual(test["test_gen_retries"], 0)
+        self.assertEqual(test["test_phase"], "generate")
+        self.assertEqual(test["status"], "READY")
 
     def test_review_gate_requires_explicit_approval(self):
         _impl, test = self.make_nodes()

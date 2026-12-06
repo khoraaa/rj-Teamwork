@@ -9,6 +9,7 @@
 本地模拟模式（mode=mock）完全不碰这里，保证无密钥时全流程与旧版一致。
 """
 import hashlib
+import inspect
 import json
 import os
 import re
@@ -396,14 +397,28 @@ def security_score(findings):
     return max(0, 100 - penalty)
 
 
+def _accepts_temperature(chat):
+    """老客户端/测试桩可能没有 temperature 参数，按签名判断后再传，避免 TypeError。"""
+    if chat is None:
+        return False
+    try:
+        params = inspect.signature(chat).parameters
+    except (TypeError, ValueError):
+        return True
+    if "temperature" in params:
+        return True
+    return any(p.kind == p.VAR_KEYWORD for p in params.values())
+
+
 class ToolAgent:
+    """工具型 Agent。"""
     """带工具的编码执行器。run() 返回 {ok, output, error}，由编排器转成节点状态。"""
 
     name = "tool"
 
     def __init__(self, client, settings, workspace, log=None, ai_id=None,
                  tools=None, system_prompt=None, allow_commands=True,
-                 run_tests=True):
+                 run_tests=True, temperature=0.2):
         self.client = client
         self.settings = settings
         self.ws = workspace
@@ -414,6 +429,8 @@ class ToolAgent:
         self.system_prompt = system_prompt
         self.allow_commands = allow_commands
         self.run_tests = run_tests
+        # 测试生成需要更高的温度，避免每次失败后逐字重复同一份代码
+        self.temperature = 0.2 if temperature is None else float(temperature)
 
     # ---------------- 工具分发 ----------------
     def _exec_tool(self, name, args):
@@ -593,10 +610,13 @@ class ToolAgent:
                         "type": "function",
                         "function": {"name": "finish"},
                     }
+                kwargs = {}
+                if _accepts_temperature(getattr(self.client, "chat", None)):
+                    kwargs["temperature"] = getattr(self, "temperature", 0.2)
                 res = self.client.chat(messages, tools=self.tools, timeout=timeout_s,
-                               ai_id=getattr(self, "ai_id", None),
-                               tool_choice=tool_choice,
-                               max_tokens=output_budget)
+                                       ai_id=getattr(self, "ai_id", None),
+                                       tool_choice=tool_choice,
+                                       max_tokens=output_budget, **kwargs)
             except Exception as exc:                      # LLMError 由上层归类
                 code = getattr(exc, "code", "E-AGENT")
                 return {"ok": False, "error": {"code": code, "reason": str(exc)},

@@ -120,10 +120,15 @@ def main():
                and set(task_nodes[t]["id"] for t in verification_task_ids)
                <= set(test_review.get("deps") or [])),
           "测试结果审核等待所有模块测试完成")
-    check(bool(test_review and review_task_ids
-               and all(test_review["id"] in (task_nodes[t].get("deps") or [])
+    check(bool(review_task_ids
+               and all(test_review["id"] not in (task_nodes[t].get("deps") or [])
                        for t in review_task_ids)),
-          "所有模块代码评审都等待测试结果审核通过")
+          "模块代码评审不等待测试结果审核汇总门（按功能独立开审）")
+    integration_task_ids = [t["id"] for t in tasks if t.get("kind") == "integration"]
+    check(bool(not integration_task_ids or
+               all(test_review["id"] in (task_nodes[t].get("deps") or [])
+                   for t in integration_task_ids)),
+          "集成任务等待测试结果审核通过")
     check(bool(test_review and test_review.get("return_to")
                in set(task_nodes[t]["id"] for t in verification_task_ids)),
           "测试结果审核退回到测试任务")

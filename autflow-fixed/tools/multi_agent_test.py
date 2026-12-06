@@ -87,6 +87,7 @@ class FakePlanner(BaseHTTPRequestHandler):
     delay = 0.0
     stance_mode = "mixed"  # mixed（首轮评审反对）/ agree / block
     vote_calls = []
+    vote_contexts = []
 
     def log_message(self, *a):
         pass
@@ -123,6 +124,7 @@ class FakePlanner(BaseHTTPRequestHandler):
         if "表态" in system:
             with FakePlanner.lock:
                 FakePlanner.vote_calls.append(label)
+                FakePlanner.vote_contexts.append((label, user_text))
                 n = len(FakePlanner.vote_calls)
             mode = FakePlanner.stance_mode
             stance, reason = "agree", "可以按这个做"
@@ -322,6 +324,7 @@ def flow_checks(base, no_key_base):
     check(code == 200 and sid_spec, "读到规格「%s」" % spec.get("name"))
     FakePlanner.calls.clear()
     FakePlanner.vote_calls.clear()
+    FakePlanner.vote_contexts.clear()
     FakePlanner.delay = 0.25          # 留出人工插话的窗口
     code, r = call(base, "/api/specs/%s/discuss" % sid_spec, {"template": "default"})
     check(code == 200 and r.get("ok"), "讨论已启动")
@@ -374,6 +377,12 @@ def flow_checks(base, no_key_base):
     votes = (session or {}).get("votes") or []
     check(len(votes) >= 2, "表决了 %d 轮（首轮有人反对 → 再来一轮）" % len(votes))
     check(len(votes[0].get("votes") or []) == 5, "每轮每个角色都表态")
+    architect_vote = next((context for label, context in FakePlanner.vote_contexts
+                           if label == "架构师"), "")
+    check("规格名称：" in architect_vote
+          and "讨论纪要" in architect_vote
+          and "全标准库实现，单进程足够" in architect_vote,
+          "表决提示包含规格与架构师讨论方案")
     check(any(v.get("stance") == "block" for v in votes[0]["votes"]),
           "首轮出现了「有阻塞」的表态")
     consensus = (session or {}).get("consensus") or {}

@@ -13,10 +13,21 @@
 所有进度都以"发言"为单位抛给上层（`on_minute`），前端可以边讨论边显示。
 """
 import json
+import os
 import re
 import time
 
 PHASES = ("设计", "编码", "测试", "评审", "交付")
+
+
+class OutputTruncated(Exception):
+    """模型在 max_tokens 内没写完 JSON：带着半截原文抛出来，交给上层记录。"""
+
+    code = "E-TRUNCATED"
+
+    def __init__(self, message, raw=""):
+        super().__init__(message)
+        self.raw = raw or ""
 
 ROLE_ALIAS = {
     "pm": "产品经理", "产品经理": "产品经理", "product": "产品经理",
@@ -129,18 +140,31 @@ class ChatManager:
         return key, "尚未表态，按规格关注点优先请他先说"
 
     def vote(self, session, spec, round_no):
-        """每个成员对「当前方案」表态：同意 / 要改 / 有阻塞。"""
+        """每个成员根据规格与本轮讨论纪要表态：同意 / 要改 / 有阻塞。"""
+        transcript = "\n".join(
+            "%s（第%d轮）：%s" % (m["label"], m.get("round") or 1, m.get("content") or "")
+            for m in session.get("minutes", []))
+        user = (
+            "【规格与项目背景】\n%s\n\n"
+            "【截至第 %d 轮的完整讨论纪要】\n%s\n\n"
+            "请基于上面的规格和讨论中已经提出的技术方案、模块划分、接口与依赖方向进行表决。"
+            "最终任务清单会在讨论收敛后生成；不要仅因清单尚未生成就判定有阻塞。"
+            "如果方案确实缺少关键决策，选 revise 并具体指出缺少什么；"
+            "只有存在明确不可行或违反约束的问题时才选 block。"
+            % (_ctx_brief(spec, session.get("template") or "default"), round_no,
+               transcript or "（本轮还没有讨论发言）"))
         votes = []
         for g in GROUP:
             if not session.get("_alive", lambda: True)():
                 break
             system = (
-                "你是" + g["label"] + "。现在对「按讨论形成的任务方案」表态。"
+                "你是" + g["label"] + "。现在对规格和讨论中形成的方案表态。"
                 + _role_brief(g["key"])
-                + " 只输出 JSON：{\"stance\":\"agree|revise|block\",\"reason\":\"一句理由\"}。"
+                + " 只根据用户消息中的规格与讨论纪要判断。只输出 JSON："
+                "{\"stance\":\"agree|revise|block\",\"reason\":\"一句具体理由\"}。"
                 + " agree=可以按这个做；revise=方向可以但要改某处；block=有阻塞不能这么做。"
             )
-            obj = _chat_json(self.client, session, system,
+            obj = _chat_json(self.client, session, system, user=user,
                              ai_id=_ai_of(session, g["key"]) or None) or {}
             stance = str(obj.get("stance") or "").strip().lower()
             if stance not in STANCES:
@@ -301,24 +325,40 @@ def _parse_speech(text):
 
 
 def _as_json_object(text):
-    """从模型输出里抠出第一个完整的 JSON 对象（容忍 ```json 包裹与前后废话）。"""
+    """从模型输出里抠出 JSON：剥掉 ```json 围栏与前后废话，再取第一个 { 到最后一个 }。"""
     if not text:
         return None
-    s = text.strip()
-    s = re.sub(r"^```(?:json|JSON)?\s*", "", s)
-    s = re.sub(r"\s*```$", "", s)
-    for cand in (s, s[s.find("{"):s.rfind("}") + 1] if "{" in s and "}" in s else ""):
-        if not cand:
-            continue
-        try:
-            obj = json.loads(cand)
-            if isinstance(obj, dict):
-                return obj
-            if isinstance(obj, list):
-                return {"tasks": obj}
-        except Exception:
-            continue
+    s = re.sub(r"```[a-zA-Z]*", "", str(text)).strip()
+    if not s:
+        return None
+    start, end = s.find("{"), s.rfind("}")
+    if start < 0 or end <= start:
+        start, end = s.find("["), s.rfind("]")
+        if start < 0 or end <= start:
+            return None
+    try:
+        obj = json.loads(s[start:end + 1])
+    except Exception:
+        return None
+    if isinstance(obj, dict):
+        return obj
+    if isinstance(obj, list):
+        return {"tasks": obj}
     return None
+
+
+def _dump_truncated(session, raw):
+    """把被截断的原文留一份到 data/plan_errors/，方便事后看模型写到了哪一步。"""
+    try:
+        folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "plan_errors")
+        os.makedirs(folder, exist_ok=True)
+        name = "%s-%s.txt" % (session.get("id") or "session", int(time.time()))
+        path = os.path.join(folder, name)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(raw or "")
+        return path
+    except Exception:
+        return ""
 
 
 def _str_list(value, limit=8, each=200):
@@ -795,7 +835,22 @@ class PlanManager:
     def _finish(self, session, spec, manager):
         with self.lock:
             session["stage"] = "汇总 · 生成任务清单"
-        raw = self._decide(session, spec)
+        try:
+            raw = self._decide(session, spec)
+        except OutputTruncated as exc:
+            path = _dump_truncated(session, exc.raw)
+            with self.lock:
+                session["fallback"] = True
+                session["stage"] = "模型输出被截断"
+                session["status"] = "error"
+                session["error"] = {"code": getattr(exc, "code", "E-TRUNCATED"),
+                                    "message": str(exc),
+                                    "raw_path": path,
+                                    "raw": exc.raw[:20000]}
+                session["finished_at"] = time.time()
+            self.emitter("plan.failed", {"session": session["id"],
+                                         "message": str(exc)})
+            return
         tasks, fixes = normalize_tasks(raw, spec, session["template"])
         consensus = session.get("consensus") or {"status": "none", "unresolved": []}
         if not tasks:
@@ -881,25 +936,35 @@ class PlanManager:
             "2. what 和 how 必须具体（写清文件与做法），不要写「按需实现」这类空话；\n"
             "3. depends_on 只能引用本清单里的 id，不能自环，不能有环；\n"
             "4. 阶段只用 设计/编码/测试/评审/交付 五个值。")
-        messages = [
-            {"role": "system", "content": sys_prompt},
-            {"role": "user", "content":
-             "%s\n\n讨论纪要：\n%s\n\n请输出任务清单 JSON。"
-             % (_ctx_brief(spec, session["template"]),
-                "\n".join("%s（第%d轮）：%s" % (m["label"], m["round"], m["content"])
-                          for m in session["minutes"]))},
-        ]
-        reply = self.client.chat(messages, temperature=0.2, force_json=True,
-                                 max_tokens=min(3000, self._max_tokens(3000)))
-        _bump(session, reply.get("usage"))
-        obj = _as_json_object(reply.get("content") or "")
-        if obj is None:
-            # 一次重试：有些模型第一次会带解释，按"只要 JSON"再要一次
-            messages.append({"role": "assistant", "content": (reply.get("content") or "")[:2000]})
-            messages.append({"role": "user",
-                             "content": "上面不是合法 JSON。请只输出 JSON 对象，别加任何说明。"})
-            reply = self.client.chat(messages, temperature=0.1, force_json=True,
-                                     max_tokens=min(3000, self._max_tokens(3000)))
+        user_prompt = (
+            "%s\n\n讨论纪要：\n%s\n\n请输出任务清单 JSON。"
+            % (_ctx_brief(spec, session["template"]),
+               "\n".join("%s（第%d轮）：%s" % (m["label"], m["round"], m["content"])
+                         for m in session["minutes"])))
+        # 输出预算：不再写死 3000，至少 8192；被截断就翻倍重试。
+        budget = max(8192, int(self._max_tokens(8192)))
+        last_text, truncated, attempts = "", False, 0
+        for attempt in range(3):
+            attempts = attempt + 1
+            messages = [
+                {"role": "system", "content": sys_prompt},
+                {"role": "user", "content": user_prompt},
+            ]
+            if attempt:
+                messages.append({"role": "user", "content":
+                                 "【警告：上一次输出被截断，请精简思考过程，直接输出完整的 JSON，不要任何解释。】"})
+            reply = self.client.chat(messages, temperature=0.2 if not attempt else 0.1,
+                                     force_json=True, max_tokens=budget)
             _bump(session, reply.get("usage"))
-            obj = _as_json_object(reply.get("content") or "")
-        return obj or {"tasks": []}
+            last_text = reply.get("content") or ""
+            truncated = str(reply.get("finish") or "").lower() == "length"
+            obj = None if truncated else _as_json_object(last_text)
+            if obj and isinstance(obj.get("tasks"), list) and obj["tasks"]:
+                return obj
+            if truncated:
+                budget = min(32000, max(16000, budget * 2))
+        if truncated:
+            raise OutputTruncated(
+                "模型输出超出长度限制被截断（已尝试 %d 次，最后一次 max_tokens=%d，只收到 %d 字符）"
+                % (attempts, budget, len(last_text)), last_text)
+        return {"tasks": []}

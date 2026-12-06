@@ -1,0 +1,130 @@
+"""TestGenAgent 上下文注入与落盘白名单的单元测试。
+
+只测纯函数：业务代码上下文、提示词内容、路径白名单、内容质检、staging 清理。
+不启动服务、不调用模型。
+"""
+
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import test_unit  # noqa: E402
+
+SERVICE = '''"""用户服务。"""
+
+
+def add(a, b):
+    return a + b
+
+
+def register(email):
+    if "@" not in email:
+        raise ValueError("invalid email")
+    return {"email": email}
+'''
+
+
+def make_workspace():
+    root = tempfile.mkdtemp(prefix="testgen-")
+    os.makedirs(os.path.join(root, "src", "m1"))
+    with open(os.path.join(root, "src", "m1", "service.py"), "w",
+              encoding="utf-8") as stream:
+        stream.write(SERVICE)
+    return root
+
+
+class BusinessContextTest(unittest.TestCase):
+    def test_includes_real_source_with_path_header(self):
+        root = make_workspace()
+        text = test_unit._business_context(root)
+        self.assertIn("### src/m1/service.py", text)
+        self.assertIn("def register(email):", text)
+        self.assertIn("```python", text)
+
+    def test_empty_workspace_returns_empty(self):
+        root = tempfile.mkdtemp(prefix="testgen-empty-")
+        self.assertEqual(test_unit._business_context(root), "")
+
+    def test_truncates_long_source(self):
+        root = make_workspace()
+        big = os.path.join(root, "src", "m1", "big.py")
+        with open(big, "w", encoding="utf-8") as stream:
+            stream.write("x = 1\n" * 5000)
+        text = test_unit._business_context(root, limit=1500)
+        self.assertLessEqual(len(text), 1800)
+        self.assertIn("截断", text)
+
+
+class PromptTest(unittest.TestCase):
+    def test_prompt_has_code_ac_and_hard_rules(self):
+        root = make_workspace()
+        agent = test_unit.TestGenAgent(None, {}, root)
+        task = {"title": "账号与登录", "acceptance": ["连续 5 次输错锁定 15 分钟"]}
+        prompt = agent._prompt({"id": "N7", "name": "测试"}, task)
+        self.assertIn("【被测业务代码全文】", prompt)
+        self.assertIn("def register(email):", prompt)
+        self.assertIn("【验收条件（AC）全文】", prompt)
+        self.assertIn("AC-1", prompt)
+        self.assertIn("连续 5 次输错锁定 15 分钟", prompt)
+        self.assertIn("test_ac1", prompt)
+        self.assertIn("placeholder", prompt)
+        self.assertIn("tests/test_*.py", prompt)
+
+
+class WhitelistTest(unittest.TestCase):
+    def test_only_tests_test_star_py_is_allowed(self):
+        self.assertTrue(test_unit._allowed_test_rel("tests/test_m1.py"))
+        self.assertTrue(test_unit._allowed_test_rel("tests/unit/test_login.py"))
+        self.assertTrue(test_unit._allowed_test_rel("test_smoke.py"))
+        for bad in ("__placeholder.txt", "tests/helper.py", "src/test_m1.py",
+                    "tests/test_m1.txt", "README.md", "../tests/test_x.py"):
+            self.assertFalse(test_unit._allowed_test_rel(bad), bad)
+
+
+class ContentCheckTest(unittest.TestCase):
+    def test_placeholder_rejected(self):
+        code = '"""placeholder - will be replaced after reading business code."""\n'
+        self.assertIn("placeholder", test_unit._test_file_problem(code))
+
+    def test_missing_assert_rejected(self):
+        code = "import os\n\n\ndef test_a():\n    value = os.name\n    pass\n"
+        self.assertIn("断言", test_unit._test_file_problem(code))
+
+    def test_good_test_accepted(self):
+        code = ("from src.m1.service import add\n\n"
+                "def test_ac1_add():\n    assert add(1, 2) == 3\n")
+        self.assertEqual(test_unit._test_file_problem(code), "")
+
+    def test_pytest_raises_counts_as_assertion(self):
+        code = ("import pytest\nfrom src.m1.service import register\n\n"
+                "def test_ac2_bad():\n"
+                "    with pytest.raises(ValueError):\n        register('x')\n")
+        self.assertEqual(test_unit._test_file_problem(code), "")
+
+
+class PruneTest(unittest.TestCase):
+    def test_removes_foreign_files_keeps_tests(self):
+        stage = tempfile.mkdtemp(prefix="testgen-stage-")
+        os.makedirs(os.path.join(stage, "tests"))
+        junk = os.path.join(stage, "__placeholder.txt")
+        readme = os.path.join(stage, "README.md")
+        keep = os.path.join(stage, "tests", "test_m1.py")
+        for path in (junk, readme, keep):
+            with open(path, "w", encoding="utf-8") as stream:
+                stream.write("x")
+        rejected = test_unit._prune_foreign_files(
+            stage, ["__placeholder.txt", "README.md", "tests/test_m1.py"])
+        self.assertEqual(sorted(rejected), ["README.md", "__placeholder.txt"])
+        self.assertFalse(os.path.exists(junk))
+        self.assertTrue(os.path.exists(keep))
+
+
+def main():
+    unittest.main(verbosity=1)
+
+
+if __name__ == "__main__":
+    main()

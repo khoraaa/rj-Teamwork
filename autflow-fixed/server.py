@@ -786,8 +786,12 @@ def plan_from_tasks(spec, tasks, template="default"):
             test_review_id = add(gate_step, gate_step["name"], "human", verification_deps)
             index[test_review_id]["part"] = "review"
             index[test_review_id]["part_label"] = part_label("review")
-            for t in review_tasks:
-                link(test_review_id, node_of[t["id"]])
+            # 功能评审只等各自功能的验证节点，不再等“测试结果审核”汇总门：
+            # 某个功能的测试一过，它的代码评审就能开，不会被别的功能卡住。
+            # 汇总门只挡集成阶段（集成前所有测试结果必须已人工审核）。
+            for t in tasks:
+                if t.get("kind") == "integration":
+                    link(test_review_id, node_of[t["id"]])
             reviewed_verification_tasks.update(t["id"] for t in verification_tasks)
 
         for t in tasks:
@@ -2229,7 +2233,7 @@ STEP_LANG = {".py": "python", ".js": "javascript", ".ts": "typescript",
 
 
 def _generate_step_code(task, step, target, ai_id=None, prior="", feedback="",
-                        previous="", mode="file"):
+                        previous="", mode="file", workspace=None):
     """让模型生成一段代码。
 
     mode="snippet"：只生成当前子步骤的片段，prompt 里带上同文件已生成的代码、
@@ -2257,7 +2261,9 @@ def _generate_step_code(task, step, target, ai_id=None, prior="", feedback="",
             "必须产出：%s" % (symbols or "完成该子步骤所需的最小代码"),
             "局部验收：%s" % (done or acceptance or "无"),
             "硬性约束：只写这个子步骤；不要写 import 以外的其他子步骤；"
-            "不要输出解释；不要写测试；不超过 60 行。",
+            "不要输出解释；不要写测试；不超过 60 行。"
+            "跨包 import（src./app./lib. 开头）只能引用工作区里真实存在的文件，"
+            "不确定就不要 import，直接在本文件实现，严禁臆造模块或函数。",
         ]
         if prior.strip():
             parts.append("同一个文件里已经写好的代码（不要重复，直接复用其中的名字）：\n"
@@ -2276,6 +2282,8 @@ def _generate_step_code(task, step, target, ai_id=None, prior="", feedback="",
                                           "不要解释、不要 Markdown 围栏。"},
             {"role": "user", "content":
                 "目标文件：%s\n任务：%s\n这一步：%s\n怎么做：%s\n验收：%s\n完成标准：%s\n\n"
+                "跨包 import（src./app./lib. 开头）只能引用工作区里真实存在的文件，"
+                "不确定就不要 import，直接在本文件实现，严禁臆造模块或函数。\n\n"
                 "请给出可直接写入 %s 的完整代码。"
                 % (target, task.get("title") or "", doing, how, acceptance, done, target)},
         ]
@@ -2299,6 +2307,23 @@ def _generate_step_code(task, step, target, ai_id=None, prior="", feedback="",
             raise llm_client.LLMError(
                 "E-FORMAT", "模型返回的 Markdown 围栏不完整（finish_reason=%s），已拒绝写入。"
                             "再点一次重试，或换一个模型。" % (finish or "unknown"))
+        if code and workspace:
+            bad = test_unit.validate_local_imports(code, workspace)
+            if bad:
+                hint = ("你引用的这些模块在工作区里不存在：%s。只能 import 工作区里真实存在的"
+                        "文件对应的模块；没有的就直接在本文件实现，严禁臆造。"
+                        % "、".join(bad[:6]))
+                if attempt == 0:
+                    messages = [
+                        {"role": "system", "content": "只输出完整源码，不要解释。"},
+                        {"role": "user", "content":
+                            "目标文件：%s\n%s\n\n你刚才的代码：\n```\n%s\n```\n"
+                            "请重写这个文件，只使用真实存在的本地模块。"
+                            % (target, hint, code[-4000:])},
+                    ]
+                    continue
+                raise llm_client.LLMError(
+                    "E-FORMAT", "生成的代码引用了工作区不存在的模块：%s" % "、".join(bad[:6]))
         if code:
             return code
     raise llm_client.LLMError(
@@ -2680,6 +2705,8 @@ AGENT_ERR = {
     "FAILED_IMPORT":    {"category": "implementation", "label": "实现导入错误", "retryable": False},
     "FAILED_ASSERTION": {"category": "assertion",  "label": "断言失败", "retryable": False},
     "FAILED_TIMEOUT":   {"category": "timeout",    "label": "测试超时", "retryable": False},
+    # 执行器说成功、却拿不出报告：这是假绿，必须与测试失败区分开
+    "FAILED_REPORT_MISSING": {"category": "report", "label": "报告缺失", "retryable": False},
     "FAILED_COVERAGE":  {"category": "coverage",   "label": "验收未覆盖", "retryable": False},
     # 进程崩溃/重启导致在途节点结果未知，只用于 _recover 标记，不走重试
     "E-INTERRUPT": {"category": "interrupt", "label": "运行中断", "retryable": False},
@@ -3253,10 +3280,16 @@ class Engine:
         # 不应该把一次正常的审批等待变成需要额外 resume 的"待核对"。
         if uncertain:
             self.run["status"] = "RECONCILING"
-        elif status in ("WAITING_HUMAN", "WAITING_REVIEW"):
-            self.run["status"] = status
         else:
-            self.run["status"] = "RECONCILING"
+            # 等待态按节点现状重算：有测试/实现待审时显示 WAITING_REVIEW，
+            # 避免恢复后 run 仍显示 WAITING_HUMAN 而实际在等审核。
+            nodes = list(self.run["nodes"].values())
+            if any(x.get("status") == "WAITING_REVIEW" for x in nodes):
+                self.run["status"] = "WAITING_REVIEW"
+            elif any(x.get("status") == "WAITING_HUMAN" for x in nodes):
+                self.run["status"] = "WAITING_HUMAN"
+            else:
+                self.run["status"] = "RECONCILING"
         if uncertain:
             for nid in uncertain:
                 self._emit("node.uncertain", nid, "进程中断，节点执行结果待核对")
@@ -3468,7 +3501,7 @@ class Engine:
                 self.persist()
                 self.cond.notify_all()
                 return True, "ok"
-            if status == "WAITING_HUMAN":
+            if status in ("WAITING_HUMAN", "WAITING_REVIEW"):
                 pending = [n for n in self.run["nodes"].values()
                            if n.get("status") == "WAITING_REVIEW"]
                 if pending:
@@ -3810,6 +3843,7 @@ class Engine:
             if n.get("kind") == "verification":
                 n["test_phase"] = "generate"
                 n["test_stage"] = ""
+                n["test_gen_retries"] = 0
             n["retry_count"] = 0
             n["gate"] = {}
             n["message"] = "人工触发重跑"
@@ -4063,6 +4097,10 @@ class Engine:
         configured = bool(SETTINGS.public().get("active"))
         code_node = (kind in self.CODE_KINDS or n.get("role") == "coder") and bool(task.get("files"))
         if not LOCAL_CODE_EXECUTION_ENABLED:
+            if kind == "verification":
+                # 测试单元必须由 TestGenAgent 真生成、TestRunnerAgent 真执行；
+                # mock 只会产出 assert True，既不能审也不能跑。没配模型才退回 mock。
+                return "tool" if configured else "mock"
             # 模拟执行：代码节点也要真的生成文件并落盘，否则审核没有代码可看
             if code_node and configured:
                 return "codegen"
@@ -4146,6 +4184,13 @@ class Engine:
                                   n.get("rework_context") or "") if item
             ),
         }
+        if ctx["agent"] == "tool" and str((ctx.get("task") or {}).get("kind") or "") == "verification":
+            try:
+                conf = SETTINGS.spec(ctx.get("ai_id")) if ctx.get("ai_id") else SETTINGS.data
+            except Exception:
+                conf = SETTINGS.data
+            self._agent_log(n["id"], "→ [%s] TestGenAgent routed to model: %s"
+                            % (n["id"], (conf or {}).get("model") or "?"))
         self._pool.submit(self._run_agent, n["id"], token, ctx)
 
     def _agent_log(self, node_id, message):
@@ -4247,6 +4292,7 @@ class Engine:
             try:
                 snippet = _generate_step_code(
                     task, step, rel, ai_id, prior=prior, mode="snippet",
+                    workspace=self.run.get("workspace"),
                     previous="" if attempt == 0 else snippet,
                     feedback="" if attempt == 0 else
                     "上一次这段代码写进文件后语法检查失败：%s。请修正后重新输出。" % error)
@@ -4408,6 +4454,7 @@ class Engine:
                 try:
                     snippet = _generate_step_code(
                         task, step, rel, ai_id, prior=base, mode="snippet",
+                        workspace=self.run.get("workspace"),
                         previous="" if attempt == 0 else snippet,
                         feedback="" if attempt == 0 else
                         "上一次这段代码写进文件后语法检查失败：%s。请修正后重新输出。" % error)
@@ -4512,6 +4559,22 @@ class Engine:
                  + "\ndef test_ac%d_mock():\n    assert True\n" % index
                  for index, item in enumerate(criteria, 1)]
             ) or "def test_mock_smoke():\n    assert True\n"
+            # 模拟模式也要落 staging：结构一致，后续环境预检/报告链路才有对象可扫
+            stage_rel = ""
+            workspace = ctx.get("workspace") or ""
+            if workspace:
+                try:
+                    stage_path = test_unit.stage_dir(
+                        workspace, node.get("id"), int(ctx.get("attempt") or 0) + 1)
+                    target = os.path.join(stage_path, *files[0].replace("\\", "/").split("/"))
+                    os.makedirs(os.path.dirname(target), exist_ok=True)
+                    with open(target, "w", encoding="utf-8", newline="\n") as stream:
+                        stream.write(code)
+                    stage_rel = os.path.relpath(
+                        stage_path, os.path.abspath(workspace)).replace("\\", "/")
+                    self._agent_log(node.get("id"), "文件已写入 staging 路径：%s" % target)
+                except Exception as exc:
+                    self._agent_log(node.get("id"), "⚠ 写 staging 失败：%s" % exc)
             return AgentResult.success({
                 "artifact": "test-v1",
                 "summary": "模拟生成 %d 条测试用例，等待人工审查" % len(cases),
@@ -4519,7 +4582,7 @@ class Engine:
                 "total": len(cases),
                 "files": [],
                 "test_files": files,
-                "test_stage": "",
+                "test_stage": stage_rel,
                 "staged_code": [{"path": files[0], "code": code}],
                 "acceptance_map": {files[0]: [
                     {"case_id": item["case_id"],
@@ -4542,6 +4605,15 @@ class Engine:
                 "detail": "",
             })
         report = test_unit.build_report(task, cases)
+        report_path = ""
+        workspace = ctx.get("workspace") or ""
+        if workspace:
+            try:
+                test_unit.write_report(workspace, report, node={"id": node.get("id")})
+                report_path = test_unit.report_path(workspace, {"id": node.get("id")})
+                self._agent_log(node.get("id"), "结构化报告：" + report_path)
+            except Exception as exc:
+                self._agent_log(node.get("id"), "⚠ 写测试报告失败：%s" % exc)
         return AgentResult.success({
             "artifact": "test-v1",
             "summary": "模拟测试通过 %d/%d" % (len(cases), len(cases)),
@@ -4553,7 +4625,7 @@ class Engine:
             "files": [],
             "test_files": ctx.get("test_files") or [],
             "test_report": report,
-            "test_report_path": "",
+            "test_report_path": report_path,
             "uncovered_acceptance": [],
             "error_code": "",
         })
@@ -4688,6 +4760,17 @@ class Engine:
             if not passed:
                 return self._handle_test_failure(
                     n, AgentResult.failure(make_error("FAILED_TEST", why)))
+            report_path = str(output.get("test_report_path") or "").strip()
+            if not report_path or not os.path.isfile(report_path):
+                # 执行器自称成功但拿不出报告 = 假绿，下游评审会读到空
+                error = make_error(
+                    "FAILED_REPORT_MISSING",
+                    "测试执行结束但没有产出结构化报告（test_report_path=%s）"
+                    % (report_path or "空"),
+                    gate={"format": "pass", "compile": "skip",
+                          "review": "fail", "human": "skip"})
+                error["retryable"] = False
+                return self._handle_test_failure(n, AgentResult.failure(error))
             self._store_test_result(n, output)
 
         if result.ok:
@@ -4740,6 +4823,15 @@ class Engine:
 
     def _store_test_result(self, n, output):
         n["test_phase"] = "complete"
+        env = output.get("env") or {}
+        installed = env.get("installed") or []
+        if installed:
+            n["logs"].append("→ 已在工作区 .venv 自动安装：%s" % "、".join(installed))
+        skipped = env.get("skipped") or []
+        if skipped:
+            n["logs"].append("→ .venv 里已存在，跳过安装：%s" % "、".join(skipped))
+        if env.get("requirements"):
+            n["logs"].append("→ 依赖记录：%s" % env["requirements"])
         n["test_files"] = list(output.get("test_files") or n.get("test_files") or [])
         n["test_report"] = output.get("test_report") or {}
         n["test_report_path"] = output.get("test_report_path") or ""
@@ -4764,27 +4856,88 @@ class Engine:
         self._store_test_result(n, output)
         code = error.get("code") or "FAILED_TEST"
         reason = error.get("reason") or "测试单元执行失败"
-        tail = test_unit.last_lines(output.get("output_tail") or reason)
+        tail = test_unit.failure_context(output)
+        if not tail and code in ("FAILED_IMPORT", "FAILED_ASSERTION"):
+            # 有些失败只带 reason（例如实现代码导入失败），没有 pytest 输出。
+            tail = reason
+        report = output.get("test_report") or n.get("test_report") or {}
+        if not isinstance(report, dict):
+            report = {}
+        owner = str(report.get("failure_owner") or "")
+        signature = test_unit.normalize_signature(
+            report.get("failure_signature") or tail or reason, reason)
+        history = n.setdefault("failure_owner_history", [])
+        repeat = bool(history) and history[-1].get("signature") == signature
+        history.append({
+            "owner": owner or "unknown",
+            "error_code": code,
+            "signature": signature,
+            "at": round(self.run["elapsed"], 2),
+        })
         n["attempts"][-1]["result"] = "failed"
         n["attempts"][-1]["error_code"] = code
         n["gate"] = {"format": "pass", "compile": "skip",
                      "review": "fail", "human": "skip"}
         n["output"] = output
-        n["message"] = "%s：%s" % (AGENT_ERR.get(code, {}).get("label", code), reason)
+        n["message"] = "%s：%s" % (AGENT_ERR.get(code, {}).get("label", code), signature)
         n["logs"].append("✗ %s：%s" % (
-            AGENT_ERR.get(code, {}).get("label", code), reason))
+            AGENT_ERR.get(code, {}).get("label", code), signature))
         if n.get("test_report_path"):
             n["logs"].append("结构化报告：" + n["test_report_path"])
-        self._emit("test.failed", n["id"], "%s：%s" % (code, reason))
+        self._emit("test.failed", n["id"], "%s：%s" % (code, signature))
 
         # 环境缺失、超时和报告不可用没有安全回退目标，直接转人工。
-        if code in ("FAILED_ENV", "FAILED_TIMEOUT"):
+        if code in ("FAILED_ENV", "FAILED_TIMEOUT", "FAILED_REPORT_MISSING"):
             self._set_status(n, "WAITING_HUMAN", n["message"])
             self.run["status"] = "WAITING_HUMAN"
             self._emit("human.escalated", n["id"],
                        "%s 不自动回退，已转人工处理" % code)
             return
 
+        if bool(((output or {}).get("test_report") or {}).get("owner_uncertain")):
+            n["logs"].append(
+                "? 归属不确定，按测试缺陷处理（同签名第二次失败将升级为一次实现回退）")
+
+        # 同一签名已被重写过一次仍失败：不是测试写法问题，升级为按实现缺陷回退。
+        if owner == "test" and repeat and int(n.get("test_gen_retries") or 0) >= 1:
+            owner = "implementation"
+            n["logs"].append(
+                "↻ 同一签名已重写 1 次仍未通过，升级为按实现缺陷回退：%s" % signature)
+
+        # 测试代码自身错误（AttributeError/TypeError/语法错）只重写测试；
+        # 但只要失败能定位到实现（实现侧缺字段/返回值不符契约），就走实现回退。
+        if code in ("FAILED_TEST", "FAILED_COVERAGE") and owner != "implementation":
+            retries = int(n.get("test_gen_retries") or 0) + 1
+            n["test_gen_retries"] = retries
+            n["rework_context"] = tail
+            n.setdefault("test_gen_history", []).append({
+                "count": retries,
+                "error_code": code,
+                "signature": signature,
+                "context": tail,
+                "at": round(self.run["elapsed"], 2),
+            })
+            if retries >= 3:
+                message = "连续 %d 次测试代码出错（%s），已转人工" % (retries, signature)
+                n["message"] = message
+                n["logs"].append("✗ 测试自愈已达上限：%s" % signature)
+                self._set_status(n, "WAITING_HUMAN", message)
+                self.run["status"] = "WAITING_HUMAN"
+                self._emit("test.circuit_open", n["id"], message)
+                return
+            n["test_phase"] = "generate"
+            n["test_stage"] = ""
+            n["test_review"] = {"status": "retry", "comment": signature, "at": round(
+                self.run["elapsed"], 2)}
+            n["logs"].append(
+                "↻ 只退回 TestGenAgent 重写测试（%d/3），错误签名：%s"
+                % (retries, signature))
+            self._set_status(n, "PENDING", "等待按失败现场重写测试")
+            self._emit("test.rework", n["id"],
+                       "测试代码错误，只重写测试并携带真实失败现场：" + signature)
+            return
+
+        # 断言失败属于实现问题，才消耗实现节点的回退次数。
         rollbacks = int(n.get("rollback_count") or 0) + 1
         n["rollback_count"] = rollbacks
         limit = int(n.get("max_rollbacks") or test_unit.DEFAULT_MAX_ROLLBACKS)
@@ -4792,30 +4945,17 @@ class Engine:
             "count": rollbacks,
             "error_code": code,
             "reason": reason,
+            "owner": owner or "implementation",
+            "signature": signature,
             "context": tail,
             "at": round(self.run["elapsed"], 2),
         }
         n.setdefault("rework_history", []).append(record)
-        n["rework_context"] = tail
         if rollbacks >= limit:
-            self._set_status(n, "WAITING_HUMAN",
-                             "连续回退 %d 次，已触发熔断" % rollbacks)
+            message = "连续回退 %d 次（%s），已触发熔断" % (rollbacks, signature)
+            self._set_status(n, "WAITING_HUMAN", message)
             self.run["status"] = "WAITING_HUMAN"
-            self._emit("test.circuit_open", n["id"],
-                       "同一测试单元连续回退 %d 次，熔断转人工" % rollbacks)
-            return
-
-        if code in ("FAILED_TEST", "FAILED_COVERAGE"):
-            n["test_phase"] = "generate"
-            n["test_stage"] = ""
-            n["test_review"] = {"status": "retry", "comment": reason, "at": round(
-                self.run["elapsed"], 2)}
-            n["logs"].append(
-                "↻ 只退回 TestGenAgent 重写测试（%d/%d），携带最后 50 行现场"
-                % (rollbacks, limit))
-            self._set_status(n, "PENDING", "等待按失败现场重写测试")
-            self._emit("test.rework", n["id"],
-                       "测试代码错误，只重写测试并携带真实失败现场")
+            self._emit("test.circuit_open", n["id"], message)
             return
 
         target = None
@@ -4850,6 +4990,7 @@ class Engine:
         self._set_status(n, "PENDING", "等待实现修复后重新生成测试")
         self._emit("test.rework", n["id"],
                    "断言失败，回退到实现节点 %s 并携带真实报错" % target["id"])
+        self._sync_run_status()
 
     def _injected_failure(self, n):
         """演示/测试用故障注入：返回分类错误或 None。真实 Agent 错误由 Agent 自行返回。"""
@@ -5263,10 +5404,26 @@ class Engine:
         else:
             headline = "实现完成，等待人工审核"
         self._set_status(n, "WAITING_REVIEW", headline)
-        self.run["status"] = "WAITING_HUMAN"
+        self._sync_run_status()
         self.run["stats"]["human_waits"] = int(self.run["stats"].get("human_waits") or 0) + 1
         self._emit("review.requested", n["id"],
                    "%s：%s" % (n.get("name") or n["id"], headline))
+
+    def _sync_run_status(self):
+        """按节点现状重算 run 级状态：有人在等审核时 WAITING_REVIEW 优先于 WAITING_HUMAN。
+
+        回退/重跑后如果只改节点状态而不回写 run，会出现
+        “N12 待审核、run 却显示 WAITING_HUMAN”的误导性提示。
+        """
+        nodes = list(self.run["nodes"].values())
+        if any(x.get("status") == "WAITING_REVIEW" for x in nodes):
+            self.run["status"] = "WAITING_REVIEW"
+        elif any(x.get("status") == "WAITING_HUMAN" for x in nodes):
+            self.run["status"] = "WAITING_HUMAN"
+        elif self.run["status"] in ("WAITING_REVIEW", "WAITING_HUMAN"):
+            # 待审/待人工都已清空：接着跑，别把 run 卡在等待态。
+            self.run["status"] = "RUNNING"
+            self._ensure_loop()
 
     def _resume_after_review(self):
         pending = [x for x in self.run["nodes"].values()
@@ -5274,9 +5431,9 @@ class Engine:
         waiting = [x for x in self.run["nodes"].values()
                    if x.get("status") == "WAITING_HUMAN"]
         if pending or waiting:
-            self.run["status"] = "WAITING_HUMAN"
+            self._sync_run_status()
             return
-        if self.run["status"] == "WAITING_HUMAN":
+        if self.run["status"] in ("WAITING_HUMAN", "WAITING_REVIEW"):
             self.run["status"] = "RUNNING"
             self._ensure_loop()
 
@@ -5286,6 +5443,9 @@ class Engine:
             n = self.run["nodes"].get(node_id)
             if not n or n.get("status") != "WAITING_REVIEW":
                 return False, "该节点不在待审状态"
+            if n.get("kind") == "verification" and n.get("test_phase") == "review":
+                return False, ("测试节点要先审查测试代码并真实执行 pytest："
+                               "请在测试面板点「通过并执行」，不能用通用通过或批量通过代替")
             if self.run.get("review_policy") == "step" and n.get("steps_plan"):
                 return self._approve_step(n, comment, by)
             entry = {"node_id": node_id, "node_name": n.get("name"),
@@ -5386,7 +5546,8 @@ class Engine:
         try:
             snippet = _generate_step_code(
                 task, prompt_step, rel, self._ai_for(n), prior=prior,
-                feedback=feedback, previous=step.get("code") or "", mode="snippet")
+                feedback=feedback, previous=step.get("code") or "", mode="snippet",
+                workspace=self.run.get("workspace"))
         except llm_client.LLMNotConfigured as exc:
             return False, str(exc)
         except Exception as exc:
@@ -5471,7 +5632,8 @@ class Engine:
             try:
                 snippet = _generate_step_code(
                     task, prompt_step, rel, self._ai_for(n), prior=base,
-                    feedback=feedback, previous=step.get("code") or "", mode="snippet")
+                    feedback=feedback, previous=step.get("code") or "", mode="snippet",
+                    workspace=ws)
             except llm_client.LLMNotConfigured as exc:
                 return False, str(exc)
             except Exception as exc:
@@ -5571,6 +5733,8 @@ class Engine:
             n = self.run["nodes"].get(node_id)
             if not n or n.get("status") != "WAITING_REVIEW":
                 return False, "该节点不在待审状态"
+            if n.get("kind") == "verification" and n.get("test_phase") == "review":
+                return self.review_test(node_id, "reject", reason)
             target = str(target or "").strip() or self._default_return_target(n)
             target_node = self.run["nodes"].get(target)
             if not target_node:
@@ -5625,15 +5789,22 @@ class Engine:
             return True, "ok"
 
     def batch_review(self, node_ids, action="approve", reason="", by="审核人"):
-        done, failed = [], []
+        done, failed, skipped = [], [], []
         for nid in node_ids or []:
+            node = self.run["nodes"].get(nid) or {}
+            if node.get("kind") == "verification" and node.get("test_phase") == "review":
+                # 测试节点必须单独「通过并执行」，批量通过会跳过 pytest
+                skipped.append(nid)
+                continue
             if action == "approve":
                 ok, msg = self.approve_review(nid, reason, by)
             else:
                 # 不指定退回目标：实现节点退回自己，评审节点退回被评审的实现节点
                 ok, msg = self.return_review(nid, "", reason, by)
             (done if ok else failed).append(nid if ok else {"node_id": nid, "message": msg})
-        return {"ok": bool(done) or not node_ids, "done": done, "failed": failed}
+        return {"ok": bool(done) or not node_ids, "done": done, "failed": failed,
+                "skipped": skipped,
+                "note": "测试节点不能批量通过，需逐个审查测试代码后执行" if skipped else ""}
 
     def review_evidence(self, node_id):
         """审核要看的证据：改了哪些文件、验收对照、测试痕迹、产物哈希。"""
@@ -5856,7 +6027,7 @@ class Engine:
             self._emit("human.escalated", n["id"], "不可重试错误（%s），流程暂停等待人工处理" % code)
             return
 
-        n["retry_count"] += 1
+        n["retry_count"] = int(n.get("retry_count") or 0) + 1
         if n["retry_count"] <= int(n.get("max_retries", 2)):
             self.run["stats"]["retries"] += 1
             self._emit("retry.scheduled", n["id"],
@@ -6046,10 +6217,28 @@ class Handler(BaseHTTPRequestHandler):
     def _body(self):
         try:
             n = int(self.headers.get("Content-Length") or 0)
-            raw = self.rfile.read(n) if n else b"{}"
-            return json.loads(raw.decode("utf-8") or "{}")
-        except Exception:
+        except (TypeError, ValueError):
+            n = 0
+        raw = self.rfile.read(n) if n else b"{}"
+        if not raw:
             return {}
+        # 客户端不一定声明 charset（部分脚本按本地编码发送）：按声明 → UTF-8 → GBK → latin-1
+        # 依次尝试，避免中文审核意见在解码失败时被静默吞成空 body。
+        ctype = (self.headers.get("Content-Type") or "").lower()
+        declared = re.search(r"charset=([\w-]+)", ctype)
+        encodings = ([declared.group(1)] if declared else []) + [
+            "utf-8", "gbk", "latin-1"]
+        for encoding in encodings:
+            try:
+                text = raw.decode(encoding)
+            except (UnicodeDecodeError, LookupError):
+                continue
+            try:
+                value = json.loads(text)
+            except ValueError:
+                continue
+            return value if isinstance(value, dict) else {}
+        return {}
 
     # ---------- 运行工作区（真实落盘的代码） ----------
     def _workspace_of(self, run_id):
@@ -6073,6 +6262,11 @@ class Handler(BaseHTTPRequestHandler):
                 files = tool_agent.Workspace(ws_dir).list("", depth=6)
             except Exception:
                 files = []
+        # .autflow 是运行内部目录（staging / 报告 / 元数据），.venv 是测试用虚拟环境，
+# 都不算项目产物。
+        files = [f for f in files
+                 if not str((f or {}).get("path", "")).replace("\\", "/").startswith(
+                     (".autflow/", ".venv/"))]
         return self._json({"run_id": run_id,
                            "workspace": ws_dir if os.path.isdir(ws_dir) else "",
                            "files": files,

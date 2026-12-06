@@ -47,6 +47,8 @@ MAX_CODE_CHARS = 24000
 MAX_FILE_CHARS = 6000
 MAX_FINDINGS = 40
 MAX_MINOR = 3          # 同类轻微问题最多报几条，避免静态检查把报告灌满
+REVIEW_MAX_OUTPUT_TOKENS = 16000
+REVIEW_OUTPUT_ATTEMPTS = 3
 
 # 静态检查用的模式（只做只读扫描，不执行任何代码）
 _PATTERNS = (
@@ -542,41 +544,67 @@ def _merge(payload, static, ai, ai_meta):
 # --------------------------------------------------------------------------
 # 对外入口
 # --------------------------------------------------------------------------
-def review(payload, llm, ai_id=None):
-    """静态检查 + AI 评审，返回合并后的报告。
-
-    AI 未配置时抛 ``llm_client.LLMNotConfigured``，由调用方决定降级还是报错；
-    其它模型错误（E-NETWORK / E-TIMEOUT / E-FORMAT）原样抛出，交给引擎按错误码
-    决定是否重试——**不把"模型没回话"伪装成"评审通过"**。
-    """
 def review(payload, llm, ai_id=None, max_tokens=None):
-    """静态检查 + AI 评审，返回合并后的报告。
-
-    AI 未配置时抛 ``llm_client.LLMNotConfigured``，由调用方决定降级还是报错；
-    模型回了空内容 / 截断 / 非法 JSON 抛 ``LLMError(E-FORMAT)``（**可重试**，
-    错误信息里写清 finish_reason 与 max_tokens）；网络与超时按原错误码抛出。
-    绝不把"模型没回话"伪装成"评审通过"。
-    """
+    """静态检查 + AI 评审；格式失败时有限次数增额并压缩输出后重试。"""
     static = static_review(payload.get("files") or [])
     payload = dict(payload)
     payload["static"] = static
     budget = int(max_tokens or 0) or 4000
+    budget = min(REVIEW_MAX_OUTPUT_TOKENS, max(1, budget))
+    messages = _ai_messages(payload)
+    elapsed = 0.0
+    raw = None
+    reply = {}
+    last_error = None
+    for attempt in range(REVIEW_OUTPUT_ATTEMPTS):
+        request_messages = messages
+        if attempt:
+            request_messages = [dict(message) for message in messages]
+            request_messages[-1]["content"] += (
+                "\n\n上一次回复未能完整解析。请省略推理过程，立即返回完整 JSON。"
+                "为避免截断，最多列 5 个最重要的问题（每项 detail/suggestion 各不超过 120 字），"
+                "最多列 3 条建议；验收项逐条简短作答。不得省略必需字段，不要输出 Markdown。"
+            )
+        started = time.time()
+        reply = llm.chat(request_messages, force_json=True, temperature=0.1,
+                         max_tokens=budget, timeout=180, ai_id=ai_id)
+        elapsed += time.time() - started
+        content = _reply_text(reply)
+        finish = str(reply.get("finish") or "")
+        try:
+            if finish == "length":
+                if not content:
+                    raise _empty_reply_error(reply, budget)
+                raise llm_client.LLMError(
+                    "E-FORMAT",
+                    "模型输出的 JSON 被截断（finish_reason=length，max_tokens=%d）" % budget)
+            if not content:
+                raise _empty_reply_error(reply, budget)
+            raw = _parse_json(content, finish)
+            last_error = None
+            break
+        except llm_client.LLMError as exc:
+            if getattr(exc, "code", "") != "E-FORMAT":
+                raise
+            last_error = exc
+            if attempt + 1 >= REVIEW_OUTPUT_ATTEMPTS:
+                break
+            if finish == "length":
+                budget = min(REVIEW_MAX_OUTPUT_TOKENS, max(8192, budget * 2))
+    if raw is None:
+        message = getattr(last_error, "message", "") or str(last_error or "未知格式错误")
+        raise llm_client.LLMError(
+            "E-FORMAT", "%s（已自动尝试 %d 次，最终 max_tokens=%d）"
+            % (message, REVIEW_OUTPUT_ATTEMPTS, budget))
 
-    started = time.time()
-    reply = llm.chat(_ai_messages(payload), force_json=True, temperature=0.1,
-                     max_tokens=budget, timeout=180, ai_id=ai_id)
-    elapsed = round(time.time() - started, 2)
-    content = _reply_text(reply)
-    if not content:
-        raise _empty_reply_error(reply, budget)
-    raw = _parse_json(content, str(reply.get("finish") or ""))
     ai = normalize_report(raw)
     ai_meta = {
         "available": True,
         "model": reply.get("model") or "",
-        "elapsed": elapsed,
+        "elapsed": round(elapsed, 2),
         "usage": reply.get("usage") or {},
         "max_tokens": budget,
+        "attempts": attempt + 1,
         "note": "",
     }
     return _merge(payload, static, ai, ai_meta)
