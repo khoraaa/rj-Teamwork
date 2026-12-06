@@ -27,4 +27,8 @@ Thumbs.db
 # ---- 日志 ----
 *.log
 autflow-fixed/data/staging/
+autflow-fixed/data/plan_errors/
 _backup/
+
+autflow-fixed/logs/
+

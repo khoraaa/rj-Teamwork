@@ -279,7 +279,8 @@ class TestUnitAcceptance(unittest.TestCase):
         result = test_unit.execute_test_unit(
             self.workspace, stage, node, task, timeout=10)
         self.assertFalse(result["ok"])
-        self.assertEqual(result["error"]["code"], "FAILED_ASSERTION")
+        # 纯断言失败、不涉及 src 符号：归属不明，先按测试缺陷重写（同签名第二次会升级为一次实现回退）。
+        self.assertEqual(result["error"]["code"], "FAILED_TEST")
         self.assertIn("intentional assertion",
                       result["report"]["output_tail"])
         self.assertEqual(result["report"]["summary"]["failed"], 1)
@@ -297,6 +298,34 @@ class TestUnitAcceptance(unittest.TestCase):
         self.assertIn("package_that_does_not_exist_98765",
                       result["error"]["reason"])
         run.assert_not_called()
+
+    def test_runtime_missing_package_is_env_not_test(self):
+        output = (
+            "ERROR tests/test_m1.py - RuntimeError: The starlette.testclient "
+            "module requires the httpx2 package to be installed."
+        )
+        self.assertEqual(test_unit._env_runtime_package(output), "httpx2")
+
+    def test_runtime_missing_package_goes_env_without_retry_loop(self):
+        stage, node, task = self.stage(
+            "def test_ac1_client():\n"
+            "    assert True\n"
+        )
+        fake = {
+            "code": 1, "timeout": False, "duration_ms": 5,
+            "output": "E   RuntimeError: The starlette.testclient module "
+                      "requires the httpx2 package to be installed.",
+        }
+        with mock.patch.object(test_unit, "_run_process", return_value=fake):
+            with mock.patch.object(test_unit, "pip_install",
+                                   return_value={"ok": True, "installed": ["pytest"],
+                                                 "output": ""}) as install:
+                result = test_unit.execute_test_unit(
+                    self.workspace, stage, node, task, timeout=10)
+        self.assertEqual(result["error"]["code"], "FAILED_ENV")
+        self.assertIn(["httpx2"],
+                      [call[0][1] for call in install.call_args_list])
+        self.assertNotEqual(result["report"].get("failure_owner"), "implementation")
 
     def test_syntax_error_is_test_code_error(self):
         stage, node, task = self.stage(
@@ -656,7 +685,7 @@ class EngineTestUnitIntegration(unittest.TestCase):
         test["rollback_count"] = 2
         with server.ENGINE.lock:
             server.ENGINE._handle_test_failure(
-                test, self.failure("FAILED_TEST", "测试代码错误"))
+                test, self.failure("FAILED_ASSERTION", "测试代码错误"))
         self.assertEqual(test["rollback_count"], 3)
         self.assertEqual(test["status"], "WAITING_HUMAN")
         self.assertEqual(server.ENGINE.run["status"], "WAITING_HUMAN")

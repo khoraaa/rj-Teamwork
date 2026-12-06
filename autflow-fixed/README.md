@@ -206,6 +206,11 @@ Run ID、版本、开始时间、用时、节点数、事件数、人工操作�
   `E-TEST-FAIL` 后，引擎只重置该编码节点及其下游，保留编码节点之前已成功的上游、历次尝试、日志、失败报告和
   `rollback_history`；旧的在途执行令牌会失效。该映射是运行时控制关系，不向 DAG 增加反向边。超过回退轮数后
   触发 `rollback.exhausted`，测试节点转 `WAITING_HUMAN`，不再自动循环。
+* **测试节点真生成、真执行**：配置了模型时，`verification` 节点固定走 `TestGenAgent`（生成测试代码并写入
+  `.autflow/test_staging/`，停在 `WAITING_REVIEW`）和 `TestRunnerAgent`（通过后真正跑 pytest 并写结构化报告），
+  不再落回只产出 `assert True` 的 mock。模拟模式也会把占位测试写进 staging，保证 staging/报告链路结构一致。
+* **报告缺失不算通过**：执行器返回成功但没有可用的 `test_report_path` 时报 `FAILED_REPORT_MISSING`，
+  转人工且不自动回退——避免下游评审读到空报告却放行。执行器报错但报告已落盘时仍按 `FAILED_TEST` 走定向回退。
 * **取消**：运行中 `cancel` 立即收敛在途任务，运行进入 `CANCELLED` 并归档历史。
 * **分支 / 汇聚**：条件节点按 `true` / `false` 出边选择下游（未命中为 `SKIPPED`）；`join` 策略决定多入边汇聚时机。
 
