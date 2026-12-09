@@ -714,6 +714,9 @@ table.att td{padding:3px 5px; color:#475569; border-bottom:1px solid #f1f5f9}
   background: #0f1420;
 }
 .discuss-actions { display: flex; align-items: center; gap: 8px; margin: 6px 0 2px; flex-wrap: wrap; }
+.discuss-round-setting { display:flex; align-items:center; gap:7px; margin-top:7px; color:#aab8cc; font-size:11px; }
+.discuss-round-setting label { white-space:nowrap; }
+.discuss-round-setting input { width:58px; }
 .discuss-badge {
   font-size: 11px; padding: 2px 8px; border-radius: 999px;
   background: #1b2334; color: #9fb0c8; border: 1px solid #2b3750;
@@ -724,6 +727,7 @@ table.att td{padding:3px 5px; color:#475569; border-bottom:1px solid #f1f5f9}
 .discuss-log {
   max-height: 300px; overflow-y: auto; margin-top: 8px;
   padding: 6px; border-radius: 8px; background: #0b1018; border: 1px solid #1d2534;
+  color: #cbd5e1;
 }
 .dis-line {
   padding: 7px 9px; margin-bottom: 6px; border-radius: 8px;
@@ -736,6 +740,10 @@ table.att td{padding:3px 5px; color:#475569; border-bottom:1px solid #f1f5f9}
 .dis-line.r-rev { border-left-color: #e06a6a; }
 .dis-head { display: flex; align-items: center; gap: 8px; margin-bottom: 3px; }
 .dis-who { font-size: 12px; font-weight: 600; color: #dce6f5; }
+.dis-ai {
+  font-size: 10px; color: #8ec9ff; border: 1px solid #264563;
+  border-radius: 999px; padding: 0 6px;
+}
 .dis-round { font-size: 10px; color: #7d8ca3; border: 1px solid #2a3444; border-radius: 999px; padding: 0 6px; }
 .dis-at { font-size: 10px; color: #566274; margin-left: auto; }
 .dis-text { font-size: 12px; line-height: 1.6; color: #b9c6d8; white-space: pre-wrap; }
@@ -750,6 +758,27 @@ table.att td{padding:3px 5px; color:#475569; border-bottom:1px solid #f1f5f9}
 .dis-fixes { margin-top: 6px; font-size: 11px; color: #8b98ab; }
 .dis-fixes summary { cursor: pointer; }
 .dis-actions { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+.discuss-log .trace-line {
+  margin: 3px 0; color: #aab8cc; font-size: 11px; line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.discuss-log .consensus-box .unresolved .trace-line { color: #7f1d1d; }
+.discuss-log .requirements-preview {
+  margin-top: 8px; padding: 10px; border: 1px solid #263449; border-radius: 8px;
+  background: #111a28; color: #d1d9e6; font-size: 12px; line-height: 1.65;
+}
+.discuss-log .requirements-preview h3 {
+  margin: 0 0 4px; color: #e7eefb; font-size: 14px;
+}
+.discuss-log .requirements-preview .panel-note { color: #aab8cc; }
+.discuss-log .requirements-preview b { color: #e2eaf5; }
+.discuss-log .requirements-preview p { margin: 4px 0; }
+.discuss-log .requirements-preview ul { margin: 4px 0 8px; padding-left: 20px; }
+.discuss-log .requirements-module {
+  margin: 8px 0; padding: 8px; border: 1px solid #263449; border-radius: 7px;
+  background: #0d1420;
+}
+.discuss-log .dis-actions .panel-note { color: #aab8cc; }
 
 /* ---------- 规格面板：全局约束与其他长文本 ---------- */
 .label-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }

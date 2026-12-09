@@ -124,6 +124,11 @@ async function api(path, body, method) {
     throw e;
   }
   const data = await r.json().catch(() => ({ ok: false, message: '响应解析失败（HTTP ' + r.status + '）' }));
+  if (r.status === 404 && path === '/api/specs/discuss') {
+    data.ok = false;
+    data.message = '当前后端进程版本较旧，不支持需求讨论接口。请关闭旧服务窗口后重新运行 start.bat，再按 Ctrl+F5 刷新页面。';
+    delete data.error;
+  }
   if (r.status >= 500) {
     showNetError('服务端错误（HTTP ' + r.status + '）：' + (data.message || data.error || '未知错误'));
   } else if (r.status === 404 && data.error) {
@@ -631,7 +636,7 @@ function renderWfBar() {
       + (stale ? '；当前规格已是 r' + specMeta.revision + '，请重新分解编排' : '');
   } else {
     lbl.textContent = '需求：' + (req ? truncate(req, 34) : '尚未填写，点此设计规格');
-    lbl.title = req || '点击填写设计规格，或点「快速生成」用一句话需求';
+    lbl.title = req || '点击填写或生成设计规格';
   }
   $('#wfDirty').hidden = !app.dirty || app.frozen || !!pv;
   $('#wfErr').textContent = (app.errors && app.errors[0] && app.errors[0].msg) || '';
@@ -639,7 +644,6 @@ function renderWfBar() {
   $('#tglEdit').disabled = hasRun || app.frozen || !!pv;
   $('#btnSave').disabled = !app.dirty || app.frozen || !!pv;
   $('#btnPublish').disabled = !(app.mode === 'edit') || hasRun || app.frozen || !!pv;
-  $('#btnReq').disabled = app.frozen;
   $('#paletteBlock').hidden = app.mode !== 'edit' || app.frozen || !!pv;
   renderVersionSelect();
   syncSpecButtons();
@@ -1881,11 +1885,11 @@ function removeTaskForNode(node) {
 
 /* 这个节点用哪个 AI：空 = 按分组/默认 */
 function aiSelectHTML(n) {
-  if (!app.ais.length) return '默认 AI<span class="muted">（未接入其它 AI）</span>';
+  if (!app.ais.length) return '默认 AI<span class="muted">（尚未接入模型）</span>';
   const editable = isEditable();
   return `<select class="select sm" ${editable ? '' : 'disabled'}`
     + ` onchange="setNodeAI('${esc(n.id)}', this.value)">`
-    + aiOptions(n.ai || '', '（按分组 / 默认）') + '</select>';
+    + aiOptions(n.ai || '', '（按分组 / 首个可用 AI）') + '</select>';
 }
 
 function setNodeAI(id, aiId) {
@@ -1894,7 +1898,7 @@ function setNodeAI(id, aiId) {
   n.ai = aiId || '';
   markDirty();
   renderDetail(true);
-  toast(aiId ? '这个节点改用 ' + aiId : '这个节点改回默认 AI');
+  toast(aiId ? '这个节点改用 ' + aiId : '这个节点改回分组 / 默认 AI');
 }
 
 function partSelectHTML(n) {
@@ -2381,13 +2385,10 @@ async function loadEditor() {
     const e = await getJSON('/api/editor');
     if (e && e.ok) { app.editor = e; app.defKey = ''; }
   } catch (err) { /* 兼容旧服务端 */ }
-  syncTemplateSelect();
 }
 
-/* 流程模板：后端 templates/*.json 的索引，决定能力域词典与阶段编排。
-   两处入口共用同一份清单：快速生成面板、设计规格面板（选标准 SE / 敏捷精简 / 企业合规）。 */
+/* 流程模板：后端 templates/*.json 的索引，决定规格后续编排的阶段与能力域。 */
 async function loadTemplates() {
-  const sel = $('#selTemplate');
   const specSel = $('#selSpecTemplate');
   try {
     const r = await getJSON('/api/templates');
@@ -2396,23 +2397,11 @@ async function loadTemplates() {
     const opts = list.map(t =>
       `<option value="${esc(t.id)}" title="${esc(t.description || '')}">${esc(t.name)} · ${t.stages} 阶段</option>`
     ).join('');
-    if (sel) { sel.innerHTML = opts; sel.hidden = !list.length; }
     if (specSel) { specSel.innerHTML = opts; specSel.hidden = !list.length; }
   } catch (e) {
-    if (sel) sel.hidden = true;      /* 旧服务端没有该接口 */
     if (specSel) specSel.hidden = true;
   }
-  syncTemplateSelect();
   syncSpecTemplate();
-}
-
-/* 下拉框跟随"当前草稿是哪个模板生成的" */
-function syncTemplateSelect() {
-  const sel = $('#selTemplate');
-  const e = app.editor;
-  const cur = e && e.draft && e.draft.definition && e.draft.definition.template;
-  if (!sel || !cur || !(app.templates || []).some(t => t.id === cur)) return;
-  sel.value = cur;
 }
 
 /* 规格面板的模板选择：默认跟草稿一致，但用户一旦显式选过就尊重他的选择 */
@@ -3123,9 +3112,9 @@ function bindUI() {
 /* --------------------------------------------------------- 设计规格（spec） */
 function openSpec() {
   syncDiscussUI();
+  syncRequirementsConversionButton();
   if (app.frozen) { toast('历史回看中，先点「返回当前」', true); return; }
   $('#specPanel').hidden = false;
-  $('#reqPanel').hidden = true;
   $('#histPanel').hidden = true;
   syncSpecTemplate();               // 模板选择器与说明先按当前草稿对好
   if (!app.specs.length) loadSpecs();
@@ -3608,77 +3597,16 @@ function retryNet() {
   loadEditor();
 }
 
-/* ------------------------------------------------------- 需求 / 生成工作流 */
+/* ------------------------------------------------------- 设计规格与历史 */
 function fmtTs(epoch) {
   if (!epoch) return '—';
   try { return new Date(epoch * 1000).toLocaleString('zh-CN', { hour12: false }); }
   catch (e) { return '—'; }
 }
 
-function openReq() {
-  if (app.frozen) { toast('历史回看中，先点「返回当前」', true); return; }
-  $('#reqPanel').hidden = false;
-  $('#histPanel').hidden = true;
-  const ta = $('#reqText');
-  if (!ta.value) ta.value = (app.editor && app.editor.requirement) || '';
-  ta.focus();
-}
-function closeReq() { $('#reqPanel').hidden = true; }
-function fillReq(text) { $('#reqText').value = text; $('#reqText').focus(); }
-
-function renderTrace(r) {
-  const box = $('#reqTrace');
-  const tags = ((r.matched || []).map(m => `<span class="trace-tag">${esc(m)}</span>`).join('') +
-    (r.risk || []).map(x => `<span class="trace-tag risk">风险 · ${esc(x)}</span>`).join(''));
-  const lines = (r.trace || []).map(t => `<div class="trace-item">${esc(t)}</div>`).join('');
-  box.innerHTML = (tags ? `<div>${tags}</div>` : '') + lines ||
-    (r.errors ? r.errors.map(e => `<div class="trace-item">${esc(e.code)}：${esc(e.msg)}</div>`).join('') : '');
-}
-
-async function doGenerate() {
-  const ta = $('#reqText'), btn = $('#btnGen'), note = $('#reqNote');
-  const text = (ta.value || '').trim();
-  if (text.length < 6) { toast('需求至少写 6 个字，再具体一点', true); return; }
-  if (app.dirty && !confirm('当前草稿有未保存修改，生成会覆盖草稿（已发布版本不受影响），继续？')) return;
-  btn.disabled = true; btn.textContent = '生成中…'; note.textContent = '正在解析需求…';
-  const tplSel = $('#selTemplate');
-  const tpl = (tplSel && tplSel.value) || 'default';
-  try {
-    const r = await api('/api/workflows/generate', { requirement: text, template: tpl });
-    renderTrace(r);
-    if (!r.ok) {
-      note.textContent = r.message || '生成失败';
-      toast(r.message || '生成失败', true);
-      return;
-    }
-    app.mode = 'view';
-    app.viewVersion = 'draft';
-    app.dirty = false;
-    app.errors = [];
-    $('#tglEdit').checked = false;
-    // 服务端允许在终态后重新生成草稿；先回到 IDLE，避免画布仍冻结在上一轮运行快照。
-    if (['SUCCESS', 'FAILED', 'CANCELLED'].includes(app.run.status)) {
-      await api('/api/run/reset', {});
-    }
-    await loadEditor();
-    await refresh();
-    const n = (r.draft && r.draft.definition.nodes.length) || 0;
-    note.textContent = `已生成 ${n} 个节点 / ${(r.draft && r.draft.definition.edges.length) || 0} 条边`;
-    setFoot('已根据需求生成草稿 · 勾选「编辑画布」可调整，随后保存/发布/启动');
-    toast('工作流草稿已生成');
-  } catch (e) {
-    note.textContent = '生成失败：' + (e && e.message ? e.message : e);
-    showNetError('生成失败：' + (e && e.message ? e.message : '未知错误'));
-  } finally {
-    btn.disabled = false;
-    btn.textContent = '生成工作流';
-  }
-}
-
 /* ------------------------------------------------------------- 运行历史 */
 async function openHist() {
   $('#histPanel').hidden = false;
-  $('#reqPanel').hidden = true;
   $('#histList').innerHTML = '<div class="empty" style="padding:14px">加载中…</div>';
   try {
     const r = await getJSON('/api/runs');
@@ -3789,9 +3717,7 @@ function openModel() {
   if (app.frozen) { toast('历史回看中，先点「返回当前」', true); return; }
   $('#modelPanel').hidden = false;
   $('#specPanel').hidden = true;
-  $('#reqPanel').hidden = true;
   $('#histPanel').hidden = true;
-  fillPresetSelect();
   if (app.settings) fillSettings(app.settings);
   else loadSettings();
   const aiSel = $('#aiProvider');
@@ -3808,62 +3734,17 @@ async function loadSettings() {
   try {
     const r = await getJSON('/api/settings');
     app.settings = r.settings;
-    fillPresetSelect();
     fillSettings(r.settings);
     renderModeChip();
+    syncDiscussUI();
   } catch (e) {
     toast('读取模型配置失败：' + (e && e.message ? e.message : e), true);
   }
 }
 
-function fillPresetSelect() {
-  const sel = $('#setProvider');
-  if (!sel) return;
-  const list = presets();
-  const cur = (app.settings && app.settings.provider) || '';
-  sel.innerHTML = list.map(p =>
-    `<option value="${esc(p.id)}"${p.id === cur ? ' selected' : ''}>${esc(p.name)}</option>`).join('')
-    + `<option value="custom"${list.some(p => p.id === cur) ? '' : ' selected'}>自定义</option>`;
-}
-
 function fillSettings(s) {
   if (!s) return;
-  $('#setBaseUrl').value = s.base_url || '';
-  $('#setModel').value = s.model || '';
-  $('#setKey').value = '';
-  $('#setKeyHint').textContent = s.has_key
-    ? ('已保存 ' + (s.key_hint || '••••')) : '未保存（用于 AI 讨论与真实执行）';
-  $('#setTemp').value = s.temperature != null ? s.temperature : 0.2;
-  $('#setSteps').value = s.max_steps != null ? s.max_steps : 14;
-  $('#setMaxTokens').value = s.max_tokens != null ? s.max_tokens : 4096;
-  $('#setTimeout').value = s.timeout != null ? s.timeout : 180;
-  $('#tglUseLLM').checked = s.mode === 'llm';
-  const chip = $('#modelState');
-  if (s.active) { chip.textContent = '已启用'; chip.className = 'mode-chip on'; }
-  else if (s.has_key) { chip.textContent = '已配置 · 未启用'; chip.className = 'mode-chip'; }
-  else { chip.textContent = '未配置密钥'; chip.className = 'mode-chip warn'; }
   renderAISection(s);
-  const provSel = $('#setProvider');
-  if (provSel && s.provider) {
-    const hit = Array.prototype.some.call(provSel.options, o => o.value === s.provider);
-    provSel.value = hit ? s.provider : 'custom';
-  }
-}
-
-function applyPreset(id) {
-  const p = presets().find(x => x.id === id);
-  if (!p) return;
-  $('#setBaseUrl').value = p.base_url || '';
-  $('#setModel').value = p.model || '';
-  if (!$('#setKey').value) $('#setKey').focus();
-}
-
-function onModeToggle() {
-  if ($('#tglUseLLM').checked && !(app.settings && app.settings.has_key)
-      && !$('#setKey').value.trim()) {
-    $('#setKey').focus();
-    toast('先填入 API Key（或选择本地 Ollama）再启用模型', true);
-  }
 }
 
 /* ---------------- 多个 AI 接入 ---------------- */
@@ -3873,7 +3754,7 @@ const ROLE_AI_ROWS = [
 ];
 
 function aiOptions(selected, emptyLabel) {
-  const opts = [`<option value="">${esc(emptyLabel || '（用默认 AI）')}</option>`];
+  const opts = [`<option value="">${esc(emptyLabel || '默认 AI（首个可用接入点）')}</option>`];
   app.ais.forEach(a => {
     opts.push(`<option value="${esc(a.id)}"${a.id === selected ? ' selected' : ''}>`
       + `${esc(a.label || a.model || a.id)}${a.has_key ? '' : '（未配密钥）'}</option>`);
@@ -3915,7 +3796,8 @@ function renderAISection(s) {
     roleRows.innerHTML = ROLE_AI_ROWS.map(([key, label]) => `
       <div class="ai-assign-row"><span>${esc(label)}</span>
         <select class="select sm" onchange="assignAI('role', '${key}', this.value)">
-          ${aiOptions(mapping[key])}
+          ${aiOptions(mapping[key] === 'default' ? '' : mapping[key],
+                      '自动均衡使用已添加 AI')}
         </select></div>`).join('');
   }
   const partRows = $('#partAiRows');
@@ -3965,7 +3847,8 @@ async function saveAI() {
   ['aiLabel', 'aiKey'].forEach(id => { const e = $('#' + id); if (e) e.value = ''; });
   app.settings = r.settings;
   renderAISection(r.settings);
-  fillSettings(r.settings);
+  renderModeChip();
+  syncDiscussUI();
   toast('已保存 AI：' + (payload.label || payload.model));
 }
 
@@ -3977,11 +3860,13 @@ async function probeAI(id) {
 }
 
 async function deleteAI(id) {
-  if (!confirm('删除这个 AI 接入点？（用到它的角色/分组会回落到默认）')) return;
+  if (!confirm('删除这个 AI 接入点？（用到它的角色/分组会按默认路由重新选择）')) return;
   const r = await api('/api/ais/' + encodeURIComponent(id) + '/delete', {});
   if (!r.ok) { toast(r.message || '删除失败', true); return; }
   app.settings = r.settings;
   renderAISection(r.settings);
+  renderModeChip();
+  syncDiscussUI();
   toast('已删除');
 }
 
@@ -3991,90 +3876,7 @@ async function assignAI(scope, key, aiId) {
   const r = await api('/api/assign', body);
   if (!r.ok) { toast(r.message || '指派失败', true); return; }
   app.settings = r.settings;
-  toast(aiId ? '已指派' : '已改回默认 AI');
-}
-
-async function clearKey() {
-  const cur = app.settings || {};
-  const fromEnv = cur.key_source === 'env';
-  const ask = fromEnv
-    ? '这个密钥来自环境变量 AUTFLOW_LLM_KEY。现在清除会把进程内的配置也停用，'
-      + '但重启后环境变量还会生效——要永久清除请同时删掉那个环境变量。继续？'
-    : '彻底清除已保存的 API Key？\n\n会从 data/settings.json 里删掉密钥字段、'
-      + '并把执行模式切回模拟；之后不会再自己回来。';
-  if (!confirm(ask)) return;
-  const r = await api('/api/settings/clear-key', {});
-  if (!r || !r.ok) { toast((r && r.message) || '清除失败', true); return; }
-  app.settings = r.settings;
-  const key = $('#setKey');
-  if (key) key.value = '';
-  fillSettings(r.settings);
-  renderModeChip();
-  syncDiscussUI();
-  toast('已彻底清除密钥（磁盘与内存都不再保留），当前为模拟模式');
-}
-
-async function saveSettings() {
-  const btn = $('#btnSaveSettings'), note = $('#modelNote');
-  const payload = {
-    provider: $('#setProvider').value,
-    base_url: $('#setBaseUrl').value.trim(),
-    model: $('#setModel').value.trim(),
-    temperature: parseFloat($('#setTemp').value),
-    max_steps: parseInt($('#setSteps').value, 10),
-    max_tokens: parseInt($('#setMaxTokens').value, 10),
-    timeout: parseInt($('#setTimeout').value, 10),
-    mode: $('#tglUseLLM').checked ? 'llm' : 'mock'
-  };
-  const key = $('#setKey').value.trim();
-  if (key) payload.api_key = key;
-  if (payload.mode === 'llm' && !key && !(app.settings && app.settings.has_key)) {
-    toast('启用模型需要 API Key', true);
-    $('#setKey').focus();
-    return;
-  }
-  btn.disabled = true; btn.textContent = '保存中…';
-  try {
-    const r = await api('/api/settings', payload);
-    if (!r.ok) { note.textContent = r.message || '保存失败'; return; }
-    app.settings = r.settings;
-    fillSettings(r.settings);
-    renderModeChip();
-    note.textContent = r.settings.active
-      ? '模型已就绪 · 可用于讨论与真实执行；模拟运行不会产生代码文件'
-      : '已保存 · 模型尚未启用；工作流仍为模拟模式';
-    toast(r.settings.active ? '模型已就绪' : '配置已保存');
-  } catch (e) {
-    note.textContent = '保存失败：' + (e && e.message ? e.message : e);
-  } finally {
-    btn.disabled = false; btn.textContent = '保存配置';
-  }
-}
-
-async function probeModel() {
-  const btn = $('#btnProbe'), box = $('#probeBox'), note = $('#modelNote');
-  btn.disabled = true; btn.textContent = '测试中…';
-  box.hidden = false; box.className = 'probe-box'; box.textContent = '正在请求模型…';
-  try {
-    const r = await api('/api/settings/probe', {}, 'POST');
-    if (r.ok && r.probe) {
-      const p = r.probe;
-      box.className = 'probe-box ok';
-      box.textContent = `连接成功 · ${p.provider} / ${p.model} · ${p.ms}ms\n`
-        + `回复：${truncate(p.reply || '', 160)}`
-        + (p.usage ? `\n用量：in ${p.usage.in || 0} / out ${p.usage.out || 0}` : '');
-      note.textContent = '连接正常';
-    } else {
-      box.className = 'probe-box bad';
-      box.textContent = (r.code ? `[${r.code}] ` : '') + (r.message || '连接失败');
-      note.textContent = '连接失败';
-    }
-  } catch (e) {
-    box.className = 'probe-box bad';
-    box.textContent = '测试失败：' + (e && e.message ? e.message : e);
-  } finally {
-    btn.disabled = false; btn.textContent = '测试连接';
-  }
+  toast(aiId ? '已指派' : '将使用自动分配或首个可用 AI');
 }
 
 function renderModeChip() {
@@ -4087,101 +3889,12 @@ function renderModeChip() {
   // 标签里始终保留「模型」二字：它既是状态，也是模型配置入口
   if (live) { chip.textContent = '⚙ 模型 · 运行中'; chip.className = 'mode-chip btn sm on'; }
   else if (s.active) { chip.textContent = '⚙ 模型 · 已配置'; chip.className = 'mode-chip btn sm on'; }
-  else if (s.has_key) { chip.textContent = '⚙ 模型 · 模拟（已配置未启用）'; chip.className = 'mode-chip btn sm'; }
   else { chip.textContent = '⚙ 模型 · 模拟'; chip.className = 'mode-chip btn sm'; }
   chip.title = s.active
     ? ('模型已配置：' + (s.provider || '') + ' / ' + (s.model || '')
        + ' — 可用于 AI 讨论与真实执行；模拟运行不落盘代码；点此修改配置')
     : '工作流默认模拟运行；配置模型后可启用 AI 讨论与真实执行';
   syncDiscussUI();
-}
-
-/* ================================================================ 规格文档导入 */
-function toggleSpecPaste() {
-  const t = $('#specPaste'), row = $('#pasteActions');
-  const show = t.hidden;
-  t.hidden = !show;
-  if (row) row.hidden = !show;
-  if (show) t.focus();
-}
-
-async function importSpecFile(input) {
-  const file = input.files && input.files[0];
-  if (!file) return;
-  try {
-    const text = await file.text();
-    await parseSpecToForm(text, file.name);
-  } catch (e) {
-    toast('读取文件失败：' + (e && e.message ? e.message : e), true);
-  } finally {
-    input.value = '';                    // 允许重复导入同一个文件
-  }
-}
-
-async function parseSpecText() {
-  const text = $('#specPaste').value;
-  if (!text.trim()) { toast('先把规格正文粘贴进来', true); return; }
-  await parseSpecToForm(text, '');
-}
-
-async function parseSpecToForm(text, name) {
-  const note = $('#importNote'), specNote = $('#specNote');
-  note.textContent = '解析中…';
-  try {
-    const r = await api('/api/specs/import', { text, name: name || '' });
-    if (!r.ok) { note.textContent = r.message || '解析失败'; return; }
-    const s = r.spec;
-    if (app.preview) cancelPreview({ silent: true });
-    app.specId = null;
-    $('#specName').value = s.name || '';
-    $('#specSummary').value = s.summary || '';
-    $('#specBody').value = s.body || '';
-    $('#specConstraints').value = (s.constraints || []).join('\n');
-  syncConstraintCount();
-    app.specModules = (s.modules || []).map((m, i) => ({
-      id: '', name: m.name || '', goal: m.goal || '',
-      priority: m.priority || 'P1', acceptance: m.acceptance || []
-    }));
-    renderSpecModules();
-    const st = s.stats || {};
-    note.textContent = `已读入 ${st.modules} 个模块 · ${st.acceptance} 条验收 · ${st.constraints} 条约束（${st.chars} 字）`;
-    $('#specDecomp').hidden = false;
-    $('#specStats').textContent = '导入解析结果';
-    $('#specTrace').innerHTML = (s.trace || [])
-      .map(t => `<div class="trace-line">· ${esc(t)}</div>`).join('');
-    $('#specTasks').innerHTML = '<tbody><tr><td colspan="9" class="muted">'
-      + '内容已填进表单；点「分解预览」把这份规格拆成任务</td></tr></tbody>';
-    $('#specMeta').textContent = '导入待保存';
-    if (specNote) {
-      specNote.textContent = '文档已解析成表单，确认无误后点「保存规格」';
-      if (!app.specId) syncSpecButtonsFromForm();
-    }
-    toast('已导入：' + st.modules + ' 个模块');
-    if ($('#specPaste').hidden === false) $('#specPaste').hidden = true;
-    if ($('#pasteActions')) $('#pasteActions').hidden = true;
-  } catch (e) {
-    note.textContent = '解析失败：' + (e && e.message ? e.message : e);
-  }
-}
-
-/* 导入后还没保存，规格按钮要能直接用 */
-function syncSpecButtonsFromForm() {
-  const d = $('#btnSpecDecompose');
-  if (d) { d.disabled = false; d.title = '保存规格后才能预览（会先保存当前表单）'; }
-}
-
-function bindSpecDrop() {
-  ['dragover', 'drop'].forEach(ev => document.addEventListener(ev, (e) => {
-    if (ev === 'dragover') { e.preventDefault(); return; }
-    e.preventDefault();
-    const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
-    if (!f) return;
-    if (!/\.(md|markdown|txt|json)$/i.test(f.name)) {
-      toast('只支持 .md / .txt / .json', true); return;
-    }
-    openSpec();
-    f.text().then(t => parseSpecToForm(t, f.name)).catch(() => toast('读取失败', true));
-  }));
 }
 
 /* ---------------------------------------------------------- 全局约束输入框 */
@@ -4211,16 +3924,23 @@ function discussConfigured() {
 
 function syncDiscussUI() {
   const btn = $('#btnDiscuss'), hint = $('#discussHint');
-  if (!btn) return;
+  if (!btn) {
+    syncRequirementsConversionButton();
+    return;
+  }
   const ok = discussConfigured();
   const busy = !!app.discuss.busy;
+  const isRequirements = !app.discuss.session
+    || app.discuss.session.mode === 'requirements';
   btn.disabled = !ok || busy;
-  btn.textContent = busy ? '讨论中…' : '让 AI 讨论并出任务清单';
+  btn.textContent = busy ? '讨论中…' : '让 AI 讨论并生成需求文档';
   if (hint) {
     hint.textContent = !ok
-      ? '当前是模拟模式：点顶栏「模拟」配置 Base URL 与 Key 之后，才能让几个角色围绕这份规格讨论'
+      ? '需要启用真实模型：点顶栏「模拟」配置模型地址与密钥后开始讨论'
       : (busy ? (app.discuss.session && app.discuss.session.stage) || '讨论中…'
-              : '产品经理 / 架构师 / 开发者 / 测试 / 评审依次发言，两轮后汇总成任务清单');
+              : (isRequirements
+                ? '多角色先澄清目标、范围、风险和验收；讨论完成后生成可编辑的需求文档'
+                : '产品经理 / 架构师 / 开发者 / 测试 / 评审围绕规格讨论'));
   }
   const stop = $('#btnDiscussStop');
   if (stop) stop.hidden = !busy;
@@ -4228,11 +3948,31 @@ function syncDiscussUI() {
   if (badge) {
     const s = app.discuss.session;
     if (busy && s) { badge.hidden = false; badge.textContent = s.stage || '进行中'; badge.className = 'discuss-badge on'; }
-    else if (s && s.status === 'done') { badge.hidden = false; badge.textContent = '已完成 · ' + (s.tasks || []).length + ' 条任务'; badge.className = 'discuss-badge ok'; }
+    else if (s && s.status === 'done') {
+      badge.hidden = false;
+      badge.textContent = s.mode === 'requirements'
+        ? '需求文档已生成 · ' + ((s.requirements && s.requirements.modules) || []).length + ' 个模块'
+        : '已完成 · ' + (s.tasks || []).length + ' 条任务';
+      badge.className = 'discuss-badge ok';
+    }
     else if (s && s.status === 'error') { badge.hidden = false; badge.textContent = '讨论失败'; badge.className = 'discuss-badge bad'; }
     else if (s && s.status === 'cancelled') { badge.hidden = false; badge.textContent = '已取消'; badge.className = 'discuss-badge'; }
     else badge.hidden = true;
   }
+  syncRequirementsConversionButton();
+}
+
+function syncRequirementsConversionButton() {
+  const btn = $('#btnRequirementsToSpec');
+  if (!btn) return;
+  const session = app.discuss && app.discuss.session;
+  const hasDocument = !!(session && session.status === 'done'
+    && session.mode === 'requirements' && session.requirements);
+  const blocked = !!(session && (session.consensus || {}).status === 'blocked'
+    && !session.human_decision);
+  btn.disabled = !hasDocument || blocked;
+  btn.title = !hasDocument ? '先完成 AI 需求讨论'
+    : (blocked ? '先继续讨论或接受当前需求草案' : '将需求文档填入设计规格表单供检查和保存');
 }
 
 function resetDiscussLog() {
@@ -4251,14 +3991,23 @@ async function startDiscuss() {
   if (app.run.status && ['RUNNING', 'PAUSED', 'WAITING_HUMAN', 'WAITING_REVIEW', 'RECONCILING'].indexOf(app.run.status) >= 0) {
     toast('运行进行中，稍后再开讨论会', true); return;
   }
-  // 讨论的必须是"屏幕上这份规格"：先把表单存了，避免讨论的是旧版本
-  await saveSpec();
-  if (!app.specId) return;
+  const idea = ($('#ideaText').value || '').trim();
+  if (idea.length < 20) {
+    toast('请先详细描述你的想法，至少 20 个字', true);
+    $('#ideaText').focus();
+    return;
+  }
+  const maxRounds = Number($('#discussMaxRounds').value);
+  if (!Number.isInteger(maxRounds) || maxRounds < 1 || maxRounds > 8) {
+    toast('讨论轮数上限请设置为 1 到 8 的整数', true);
+    $('#discussMaxRounds').focus();
+    return;
+  }
   const template = ($('#selSpecTemplate') || {}).value || app.specTemplate || 'default';
   resetDiscussLog();
   const log = $('#discussLog');
   try {
-    const r = await api('/api/specs/' + encodeURIComponent(app.specId) + '/discuss', { template });
+    const r = await api('/api/specs/discuss', { idea, template, max_rounds: maxRounds });
     if (!r.ok) { if (log) { log.hidden = false; log.innerHTML = '<div class="dis-err">' + esc(r.message || '讨论没能开始') + '</div>'; } toast(r.message || '讨论没能开始', true); return; }
     app.discuss.sid = r.session_id;
     app.discuss.session = r.session;
@@ -4312,6 +4061,7 @@ function renderDiscuss(s) {
     div.className = 'dis-line ' + cls;
     div.innerHTML = `<div class="dis-head">
         <span class="dis-who">${m.kind === 'human' ? '🧑 人工' : esc(m.label || m.role)}</span>
+      ${m.ai_label ? `<span class="dis-ai">${esc(m.ai_label)}</span>` : ''}
         <span class="dis-round">第 ${m.round || 1} 轮</span>
         ${m.why ? `<span class="dis-why">${esc(m.why)}</span>` : ''}
         <span class="dis-at">${esc(m.at || '')}</span>
@@ -4340,8 +4090,42 @@ function renderDiscuss(s) {
     box.innerHTML = `<div class="dis-err">${esc((err.code || 'E-AGENT') + '：' + (err.message || '讨论失败'))}
       <div class="dis-hint">${esc(hint)}${err.raw_path ? ' 半截输出已留档：' + esc(err.raw_path) : ''}</div></div>`;
   } else if (s.status === 'cancelled') {
-    box.innerHTML = '<div class="dis-hint">讨论已取消，没有生成任务清单。</div>';
+    box.innerHTML = '<div class="dis-hint">讨论已取消，没有生成需求文档。</div>';
   } else if (s.status === 'done') {
+    if (s.mode === 'requirements') {
+      const doc = s.requirements || {};
+      const blocked = (s.consensus || {}).status === 'blocked' && !s.human_decision;
+      box.innerHTML = `${consensusHTML(s)}<div class="dis-done">
+          <b>需求讨论完成</b>：${(s.minutes || []).length} 条发言 ·
+          ${(doc.modules || []).length} 个模块 ·
+          ${(doc.modules || []).reduce((n, m) => n + (m.acceptance || []).length, 0)} 条验收标准
+          ${s.usage && s.usage.prompt_tokens ? `<span class="dis-usage">token ${s.usage.prompt_tokens}↑ ${s.usage.completion_tokens}↓</span>` : ''}
+        </div>
+        ${(s.trace || []).map(t => `<div class="trace-line">· ${esc(t)}</div>`).join('')}
+        <div class="requirements-preview">
+          <h3>${esc(doc.name || '需求文档')}</h3>
+          <div class="panel-note">${esc(doc.summary || '')}</div>
+          <div class="requirements-body">${esc(doc.body || '').replace(/\n/g, '<br>')}</div>
+          ${(doc.modules || []).map(m => `<section class="requirements-module">
+            <b>${esc(m.name || '')} · ${esc(m.priority || 'P1')}</b>
+            <p>${esc(m.goal || '')}</p>
+            <ul>${(m.acceptance || []).map(a => `<li>${esc(a)}</li>`).join('')}</ul>
+          </section>`).join('')}
+          ${(doc.constraints || []).length ? `<b>全局约束</b><ul>
+            ${doc.constraints.map(c => `<li>${esc(c)}</li>`).join('')}</ul>` : ''}
+          ${(doc.open_questions || []).length ? `<b>待确认问题</b><ul>
+            ${doc.open_questions.map(q => `<li>${esc(q)}</li>`).join('')}</ul>` : ''}
+        </div>
+        ${blocked ? '<div class="dis-hint">角色仍有阻塞分歧。请继续讨论，或明确接受当前需求草案后再使用。</div>' : ''}
+        <div class="dis-actions">
+          <span class="panel-note">请到下方点击「将需求文档转化为设计规格」</span>
+          ${blocked ? `<button class="btn warn" onclick="decideDiscussion('accept')">接受当前需求草案</button>
+                       <button class="btn ghost" onclick="decideDiscussion('resume')">继续讨论分歧</button>` : ''}
+        </div>`;
+      log.appendChild(box);
+      log.scrollTop = log.scrollHeight;
+      return;
+    }
     const fixes = s.fixes || [];
     box.innerHTML = `${consensusHTML(s)}<div class="dis-done">
         <b>讨论完成</b>：${(s.minutes || []).length} 条发言 → ${(s.tasks || []).length} 条任务
@@ -4413,12 +4197,45 @@ async function decideDiscussion(action) {
   const r = await api('/api/plan/' + encodeURIComponent(app.discuss.sid) + '/decide',
                       { action: action });
   if (!r.ok) { toast(r.message || '操作失败', true); return; }
-  toast(action === 'accept' ? '已采纳当前清单，可以生成工作流' : '已让相关角色继续讨论');
+  toast(action === 'accept' ? '已接受当前需求草案' : '已让相关角色继续讨论');
   refreshDiscuss();
 }
 
 function discussApplyButton() {
   return document.querySelector('.dis-apply');
+}
+
+function applyDiscussionRequirements() {
+  const session = app.discuss.session;
+  const doc = session && session.status === 'done'
+    && session.mode === 'requirements' && session.requirements;
+  if (!doc) { toast('当前讨论没有可用的需求文档', true); return; }
+  if ((session.consensus || {}).status === 'blocked' && !session.human_decision) {
+    toast('角色仍有阻塞分歧，请继续讨论或接受当前需求草案', true);
+    return;
+  }
+  newSpec();
+  $('#specName').value = doc.name || '';
+  $('#specSummary').value = doc.summary || '';
+  $('#specBody').value = doc.body || '';
+  $('#specConstraints').value = (doc.constraints || []).join('\n');
+  app.specModules = (doc.modules || []).map(m => ({
+    id: m.id || '',
+    name: m.name || '',
+    goal: m.goal || '',
+    priority: m.priority || 'P1',
+    acceptance: m.acceptance || [],
+  }));
+  renderSpecModules();
+  syncConstraintCount();
+  syncSpecButtons();
+  $('#specMeta').textContent = 'AI 需求草案 · 尚未保存';
+  $('#specNote').textContent = '请检查需求范围、待确认项和验收标准，修改后点「保存规格」';
+  $('#importNote').textContent = '需求文档已转换；确认表单后保存设计规格';
+  setFoot('AI 已生成需求文档 · 审核并保存后可分解任务、编排工作流');
+  syncRequirementsConversionButton();
+  toast('需求文档已转化为设计规格，请检查并保存');
+  $('#specName').focus();
 }
 
 async function applyDiscussion() {
@@ -4548,7 +4365,6 @@ function syncLiveClocks() {
 (async function boot() {
   bindUI();
   bindCanvas();
-  bindSpecDrop();
   await loadEditor();
   await loadTemplates();
   await refresh();

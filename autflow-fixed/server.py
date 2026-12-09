@@ -4072,7 +4072,7 @@ class Engine:
 
     # ---------------- Agent 异步执行 ----------------
     def _ai_for(self, n):
-        """这个节点用哪个 AI：节点显式指定 > 分组默认 > 全局默认。"""
+        """节点指派 > 分组指派 > 第一个可用 AI。"""
         known = {a.get("id") for a in (SETTINGS.data.get("ais") or [])}
         ai = (n.get("ai") or "").strip()
         if ai in known:
@@ -4080,7 +4080,9 @@ class Engine:
         part = (n.get("part") or "").strip()
         mapping = SETTINGS.data.get("part_ais") or {}
         mapped = (mapping.get(part) or "").strip()
-        return mapped if mapped in known else ""
+        if mapped in known:
+            return mapped
+        return SETTINGS.default_ai_id()
 
     def _agent_kind(self, n):
         """决定这一次节点由谁执行。
@@ -6540,6 +6542,47 @@ class Handler(BaseHTTPRequestHandler):
         return self._json({"ok": True, "session_id": session["id"],
                            "session": PLANNER.get(session["id"])})
 
+    def _requirements_discuss(self, body):
+        """从用户的详细构想启动讨论，讨论结束后只产出需求规格草案。"""
+        idea = str(body.get("idea") or "").strip()
+        if len(idea) < 20:
+            return self._json({"ok": False,
+                               "message": "请至少写 20 个字，说明目标、用户或核心场景"}, 400)
+        if len(idea) > 12000:
+            return self._json({"ok": False, "message": "构想过长，最多 12000 字"}, 400)
+        raw_rounds = body.get("max_rounds", multi_agent.DEFAULT_DISCUSSION_ROUNDS)
+        try:
+            max_rounds = int(raw_rounds)
+        except (TypeError, ValueError):
+            return self._json({"ok": False,
+                               "message": "讨论轮数上限必须是 1–%d 的整数"
+                                           % multi_agent.MAX_DISCUSSION_ROUNDS}, 400)
+        if (isinstance(raw_rounds, bool)
+                or isinstance(raw_rounds, float) and raw_rounds != max_rounds
+                or not 1 <= max_rounds <= multi_agent.MAX_DISCUSSION_ROUNDS):
+            return self._json({"ok": False,
+                               "message": "讨论轮数上限必须是 1–%d 的整数"
+                                           % multi_agent.MAX_DISCUSSION_ROUNDS}, 400)
+        if not SETTINGS.public().get("any_active"):
+            return self._json({"ok": False, "code": "E-AGENT",
+                               "message": "需求讨论需要启用真实模型，请先配置模型地址与密钥"}, 400)
+        role_ais = dict(SETTINGS.data.get("role_ais") or {})
+        role_ais.update({str(key): str(value)
+                         for key, value in (body.get("role_ais") or {}).items() if value})
+        idea_spec = {
+            "name": "用户构想",
+            "summary": idea[:200],
+            "body": idea,
+            "modules": [],
+            "constraints": [],
+        }
+        session = PLANNER.start(
+            idea_spec, body.get("template") or "default",
+            {"mode": "requirements", "role_ais": role_ais,
+             "max_rounds": max_rounds})
+        return self._json({"ok": True, "session_id": session["id"],
+                           "session": PLANNER.get(session["id"])})
+
     def _plan_apply(self, sid, body):
         """把讨论产出的任务清单编排成 DAG 并落库为当前草稿。"""
         session = PLANNER.get(sid)
@@ -6684,6 +6727,8 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as exc:
                 return self._json({"ok": False, "message": "解析失败：%s" % exc}, 400)
             return self._json({"ok": True, "spec": parsed})
+        if path == "/api/specs/discuss":
+            return self._requirements_discuss(body)
         if path == "/api/settings/clear-key":
             SETTINGS.clear_key(body.get("ai_id"))
             return self._json({"ok": True, "cleared": True,
@@ -6818,6 +6863,8 @@ class Handler(BaseHTTPRequestHandler):
                                "note": "代码改由节点执行时生成并落盘，预生成已取消"})
         if path == "/api/ais":
             res = SETTINGS.upsert_ai(body or {})
+            active = SETTINGS.public()["active"]
+            ENGINE.configure(agent="llm" if LOCAL_CODE_EXECUTION_ENABLED and active else "mock")
             return self._json({"ok": True, "ai": res, "settings": SETTINGS.public()})
         if path == "/api/assign":
             mapping = {}
@@ -6836,6 +6883,8 @@ class Handler(BaseHTTPRequestHandler):
         if (len(parts) == 4 and parts[0] == "api" and parts[1] == "ais"
                 and parts[3] == "delete"):
             SETTINGS.delete_ai(parts[2])
+            active = SETTINGS.public()["active"]
+            ENGINE.configure(agent="llm" if LOCAL_CODE_EXECUTION_ENABLED and active else "mock")
             return self._json({"ok": True, "settings": SETTINGS.public()})
         if (len(parts) == 4 and parts[0] == "api" and parts[1] == "ais"
                 and parts[3] == "probe"):

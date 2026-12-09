@@ -98,12 +98,23 @@ class SettingsStore:
         with self.lock:
             return [dict(a) for a in (self.data.get("ais") or [])]
 
+    def default_ai_id(self):
+        """Return the first fully configured AI for calls without an explicit assignment."""
+        with self.lock:
+            for ai in (self.data.get("ais") or []):
+                if (ai.get("id") and ai.get("base_url") and ai.get("model")
+                        and ai.get("api_key")):
+                    return str(ai["id"])
+        return ""
+
     def spec(self, ai_id=None):
-        """取某个 AI 的有效配置；ai_id 为空走默认（原来的单模型配置）。"""
+        """取指定 AI 配置；未指定时走首个完整接入点，兼容旧的单模型设置。"""
         with self.lock:
             base = dict(self.data)
             if not ai_id or ai_id in ("default", ""):
-                return base
+                ai_id = self.default_ai_id()
+                if not ai_id:
+                    return base
             for a in (self.data.get("ais") or []):
                 if a.get("id") == ai_id:
                     merged = dict(base)
@@ -281,27 +292,30 @@ class SettingsStore:
         with self.lock:
             d = dict(self.data)
         key = d.pop("api_key", "")
-        configured = bool(d.get("base_url")) and bool(key)
-        d["has_key"] = bool(key)
-        d["key_hint"] = mask_key(key)
-        d["key_source"] = "env" if self.env_key else ("file" if key else "")
-        d["configured"] = configured
-        d["active"] = bool(d.get("mode") == "llm" and configured)
-        d["presets"] = PROVIDER_PRESETS
-        d["ais"] = [{
+        legacy_configured = bool(d.get("base_url")) and bool(key) and bool(d.get("model"))
+        configured_ais = [{
             "id": a.get("id"), "label": a.get("label") or a.get("model") or a.get("id"),
             "provider": a.get("provider"), "base_url": a.get("base_url"),
             "model": a.get("model"), "has_key": bool(a.get("api_key")),
             "key_hint": mask_key(a.get("api_key")),
             "temperature": a.get("temperature"),
-            "active": bool(a.get("api_key") and a.get("base_url")),
+            "active": bool(a.get("id") and a.get("base_url") and a.get("model")
+                            and a.get("api_key")),
         } for a in (d.get("ais") or [])]
+        extra_active = any(a["active"] for a in configured_ais)
+        configured = legacy_configured or extra_active
+        d["has_key"] = bool(key)
+        d["key_hint"] = mask_key(key)
+        d["key_source"] = "env" if self.env_key else ("file" if key else "")
+        d["configured"] = configured
+        d["active"] = extra_active or bool(d.get("mode") == "llm" and legacy_configured)
+        d["presets"] = PROVIDER_PRESETS
+        d["ais"] = configured_ais
         d["role_ais"] = dict(d.get("role_ais") or {})
         d["part_ais"] = dict(d.get("part_ais") or {})
         d["primary"] = {"has_key": d["has_key"], "model": d.get("model"),
                         "base_url": d.get("base_url"), "key_hint": d["key_hint"]}
-        # 任一接入点可用即可开会/跑真实模型
-        d["any_active"] = bool(d["active"]) or any(a["active"] for a in d["ais"])
+        d["any_active"] = bool(d["active"])
         return d
 
 
@@ -371,9 +385,7 @@ class LLMClient:
 
     # ---------------- 内部 ----------------
     def _conf(self, ai_id=None):
-        if ai_id:
-            return self._conf_from(self.settings.spec(ai_id))
-        return self._conf_from(dict(self.settings.data))
+        return self._conf_from(self.settings.spec(ai_id))
 
     def _conf_from(self, d):
         base = (d.get("base_url") or "").strip().rstrip("/")

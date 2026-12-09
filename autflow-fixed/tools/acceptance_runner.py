@@ -111,7 +111,14 @@ def suite_definitions():
                         "tools/e2e_acceptance.py", "tools/approval_gate_test.py",
                         "tools/recovery_test.py",
                         "tools/executor_test.py", "tools/agent_async_test.py",
-                        "test_unit.py", "tools/test_unit_acceptance_test.py"],
+                        "test_unit.py", "tools/test_unit_acceptance_test.py",
+                        "tools/requirements_discussion_test.py"],
+            "server": False,
+        },
+        {
+            "name": "requirements_discussion_test",
+            "title": "需求文档结构与讨论收口",
+            "command": [py, "tools/requirements_discussion_test.py"],
             "server": False,
         },
         {
@@ -256,7 +263,7 @@ def suite_definitions():
         },
         {
             "name": "llm_ui_e2e",
-            "title": "D · 真实浏览器：模型配置 / 规格导入 / 分层任务 / 产物页签",
+            "title": "D · 真实浏览器：设计规格 / 分层任务 / 多智能体需求讨论",
             "command": ["node", "tools/llm_ui_e2e.js"],
             "server": True,
             "with_artifacts": True,

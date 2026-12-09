@@ -387,18 +387,25 @@ def main():
         print("\n[7] 引擎的解析顺序：节点 > 分组 > 默认")
         import server as app_server
         app_server.SETTINGS.data["part_ais"] = {"data": ai1, "api": ai2}
-        app_server.SETTINGS.data["ais"] = [{"id": ai1}, {"id": ai2}]
+        app_server.SETTINGS.data["ais"] = [
+            {"id": ai1, "base_url": llm_url, "model": "deepseek-chat", "api_key": "test-key-1"},
+            {"id": ai2, "base_url": llm_url, "model": "qwen-max", "api_key": "test-key-2"},
+        ]
         eng = app_server.Engine
         check(eng._ai_for(None, {"ai": ai2, "part": "data"}) == ai2,
               "节点显式指定优先于分组")
         check(eng._ai_for(None, {"part": "data"}) == ai1, "没有节点指定时走分组")
-        check(eng._ai_for(None, {"part": "feature"}) == "", "都没指定时回退默认")
-        stub = type("E", (), {"cfg": {"agent": "mock"},
+        check(eng._ai_for(None, {"part": "feature"}) == ai1,
+              "都没指定时使用首个已配置 AI")
+        stub = type("E", (), {"cfg": {"agent": "mock"}, "CODE_KINDS": eng.CODE_KINDS,
+                              "_task_of": lambda self, n: {},
+                              "_is_code_review_node": lambda self, n: False,
+                              "_ai_review_enabled": lambda self, n: False,
                               "_ai_for": lambda self, n: eng._ai_for(None, n)})()
         check(eng._agent_kind(stub, {"role": "coder", "ai": ai1}) == "tool",
               "mock 模式下被指派的节点仍走真实模型（不静默忽略）")
-        check(eng._agent_kind(stub, {"role": "coder"}) == "mock",
-              "没指派的节点保持模拟")
+        check(eng._agent_kind(stub, {"role": "coder"}) == "tool",
+              "未指派节点按首个可用 AI 默认路由")
 
         print("\n[8] 删除 AI：角色/分组回落到默认")
         st, r, _ = call(BASE, "/api/ais/%s/delete" % ai1, {})

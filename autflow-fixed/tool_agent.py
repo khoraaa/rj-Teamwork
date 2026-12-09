@@ -328,11 +328,14 @@ TOOLS = [
          "command": {"type": "string", "description": "完整命令行，例如 python -m pytest -q"}},
          "required": ["command"]}},
     {"name": "finish",
-     "description": "任务完成时调用。files 填你写/改过的相对路径，summary 一句话说清做了什么。",
+     "description": "任务完成或无法安全解决时调用。files 填你写/改过的相对路径；"
+                    "无法确认根因或无法安全修复时设置 blocked=true，并在 notes 说明原因。",
      "parameters": {"type": "object", "properties": {
          "summary": {"type": "string"},
          "files": {"type": "array", "items": {"type": "string"}},
-         "notes": {"type": "string", "description": "遗留风险或后续建议"}},
+         "notes": {"type": "string", "description": "遗留风险、后续建议或无法解决的原因"},
+         "blocked": {"type": "boolean",
+                     "description": "无法安全完成任务时设为 true，让流程暂停并转人工"}},
          "required": ["summary"]}},
 ]
 
@@ -501,11 +504,12 @@ class ToolAgent:
             lines.append("验收标准：")
             lines.extend("- " + str(a) for a in task["acceptance"][:8])
         rework = ctx.get("rework") or {}
-        if rework.get("note"):
+        rework_note = str(rework.get("note") or "").strip()
+        if rework_note:
             lines.append("")
             lines.append("## 人工退回意见（第 %s 轮，必须落实）"
                          % (rework.get("round") or 1))
-            lines.append(str(rework["note"])[:800])
+            lines.append(rework_note[:800])
             lines.append("先按这条意见修改现有实现，再重新自测；不要把上次的内容原样交回来。")
         upstream = ctx.get("upstream") or []
         if upstream:
@@ -519,8 +523,19 @@ class ToolAgent:
                 "",
                 "## 上一轮真实失败现场（最后 50 行，必须修复）",
                 rework,
+            ])
+        if rework or rework_note:
+            lines.extend([
                 "",
-                "禁止无视上述报错做盲目重试；修复后要说明对应失败如何消失。",
+                "## 自主诊断与修复要求",
+                "先检查失败用例、对应实现和相关上下文，判断最可能的根因，并形成简短、具体的修复方案；"
+                "不要把猜测当事实，也不要只根据意见或错误文本盲目改代码。",
+                "然后在隔离工作区实施最小修复，运行失败用例及相关回归测试；若仍失败，"
+                "根据新的失败证据重新诊断并修正，不要重复原样重试。",
+                "调用 finish 时，summary 必须简洁说明“根因、修复、验证结果”；"
+                "notes 记录无法确认的原因或仍未解决的风险。没有实际运行测试时不得声称测试通过。",
+                "如果根因无法确认、修复存在风险或验证仍失败，调用 finish 并设置 blocked=true，"
+                "说明原因；不要把未解决的返工报告为成功。",
             ])
         lines.append("")
         lines.append("## 工作区现状")
@@ -690,6 +705,7 @@ class ToolAgent:
                         "summary": summary,
                         "files": result.get("files") or [],
                         "notes": result.get("notes") or "",
+                        "blocked": bool(result.get("blocked")),
                     }
                 messages.append({
                     "role": "tool",
@@ -762,6 +778,19 @@ class ToolAgent:
         # 猜错 schema 会被格式门拦下并触发无意义重试。
         schema = node.get("out_schema") or "code-result-v1"
         payload = dict(base, artifact=schema)
+        if (finished or {}).get("blocked"):
+            return {
+                "ok": False,
+                "output": dict(payload, notes=(finished or {}).get("notes") or ""),
+                "error": {
+                    "code": "E-AGENT",
+                    "reason": (
+                        "返工未能安全完成，已请求人工处理：%s"
+                        % ((finished or {}).get("notes") or
+                           (finished or {}).get("summary") or "原因未说明")
+                    ),
+                },
+            }
         # 模型直接回了一段 JSON 产物（设计/验证类节点常见），把它并进来
         inline = _as_json_obj((finished or {}).get("summary") or "")
         if inline:

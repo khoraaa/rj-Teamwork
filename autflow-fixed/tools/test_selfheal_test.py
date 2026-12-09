@@ -12,6 +12,7 @@ if ROOT not in sys.path:
 
 import server  # noqa: E402
 import test_unit  # noqa: E402
+import tool_agent  # noqa: E402
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -49,6 +50,82 @@ class FailureContextTest(unittest.TestCase):
     def test_empty_output_falls_back(self):
         self.assertEqual(test_unit.failure_context(""), "")
         self.assertEqual(test_unit.error_signature("", "兜底"), "兜底")
+
+
+class RepairPromptTest(unittest.TestCase):
+    def setUp(self):
+        workspace = type("WorkspaceStub", (), {"list": lambda *_args, **_kwargs: []})()
+        self.agent = tool_agent.ToolAgent(None, {}, workspace)
+
+    def test_test_failure_prompt_requires_diagnosis_fix_and_verification(self):
+        prompt = self.agent._user_prompt(
+            {"id": "N6", "name": "实现用户创建", "kind": "implementation"},
+            {
+                "task": {
+                    "title": "实现用户创建",
+                    "what": "实现用户创建接口",
+                    "files": ["src/users.py"],
+                    "acceptance": ["无效邮箱返回 400"],
+                },
+                "rework_context": (
+                    "FAILED_ASSERTION: test_create_user_invalid_email\n"
+                    "AssertionError: expected 400, got 200"
+                ),
+            },
+        )
+        self.assertIn("自主诊断与修复要求", prompt)
+        self.assertIn("形成简短、具体的修复方案", prompt)
+        self.assertIn("运行失败用例及相关回归测试", prompt)
+        self.assertIn("根因、修复、验证结果", prompt)
+        self.assertIn("expected 400, got 200", prompt)
+
+    def test_review_return_prompt_requires_diagnosis_and_blocker_escalation(self):
+        prompt = self.agent._user_prompt(
+            {"id": "N6", "name": "实现用户创建", "kind": "implementation"},
+            {
+                "task": {"title": "实现用户创建"},
+                "rework": {"note": "修复并发创建时的重复用户问题", "round": 1},
+            },
+        )
+        self.assertIn("修复并发创建时的重复用户问题", prompt)
+        self.assertIn("自主诊断与修复要求", prompt)
+        self.assertIn("blocked=true", prompt)
+
+    def test_blocked_finish_returns_agent_failure(self):
+        class WorkspaceStub:
+            root = "."
+
+            @staticmethod
+            def list(*_args, **_kwargs):
+                return []
+
+            @staticmethod
+            def snapshot():
+                return {}
+
+        class ClientStub:
+            @staticmethod
+            def chat(*_args, **_kwargs):
+                return {
+                    "usage": {"in": 0, "out": 0},
+                    "content": "",
+                    "tool_calls": [{
+                        "id": "finish-1",
+                        "name": "finish",
+                        "arguments": {
+                            "summary": "根因无法确认",
+                            "notes": "缺少复现信息",
+                            "blocked": True,
+                        },
+                    }],
+                }
+
+        agent = tool_agent.ToolAgent(ClientStub(), {}, WorkspaceStub())
+        result = agent.run({"id": "N6", "kind": "implementation"}, {"task": {}})
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error"]["code"], "E-AGENT")
+        self.assertIn("缺少复现信息", result["error"]["reason"])
+        self.assertEqual(result["output"]["notes"], "缺少复现信息")
 
 
 class ViolationTest(unittest.TestCase):

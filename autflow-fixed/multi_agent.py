@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""多智能体规划：把一份设计规格交给几个角色讨论，讨论结果落成任务清单。
+"""多智能体协作：可从用户构想讨论生成需求规格，也兼容旧的规格到任务清单流程。
 
 和"让模型直接吐一张流程图"的区别在于分工与约束：
 
   1. 角色分工 —— 产品经理 / 架构师 / 开发者 / 测试 / 评审，每人只对自己那一段负责；
   2. 两轮讨论 —— 第一轮各自出主张，第二轮互相质疑与修订（不是各说各话）；
-  3. 结论收口 —— 主持人只输出**任务清单**，不输出图；图由代码按任务依赖编排
-     （`plan_from_tasks`），这样画出来的结构和校验规则仍然完全可控；
+  3. 结论收口 —— 需求讨论输出经过校验的需求文档；旧工作流模式输出**任务清单**，
+     不输出图；图由代码按任务依赖编排（`plan_from_tasks`）；
   4. 代码兜底 —— 模型给的任务先过 `normalize_tasks`：补字段、修依赖、断环、
      非法值回落到合法值；实在不能用就退回规则分解，绝不让界面拿到半张图。
 
@@ -18,6 +18,16 @@ import re
 import time
 
 PHASES = ("设计", "编码", "测试", "评审", "交付")
+DEFAULT_DISCUSSION_ROUNDS = 3
+MAX_DISCUSSION_ROUNDS = 8
+
+
+def normalize_discussion_rounds(value):
+    try:
+        rounds = int(value)
+    except (TypeError, ValueError):
+        rounds = DEFAULT_DISCUSSION_ROUNDS
+    return max(1, min(rounds, MAX_DISCUSSION_ROUNDS))
 
 
 class OutputTruncated(Exception):
@@ -97,7 +107,7 @@ class ChatManager:
 
     def __init__(self, client, max_rounds=3, turn_cap=18):
         self.client = client
-        self.max_rounds = max_rounds
+        self.max_rounds = normalize_discussion_rounds(max_rounds)
         self.turn_cap = turn_cap
 
     def _match_role(self, text, default="pm"):
@@ -141,6 +151,8 @@ class ChatManager:
 
     def vote(self, session, spec, round_no):
         """每个成员根据规格与本轮讨论纪要表态：同意 / 要改 / 有阻塞。"""
+        deliverable = ("可执行、可验收的需求规格" if session.get("mode") == "requirements"
+                       else "任务清单")
         transcript = "\n".join(
             "%s（第%d轮）：%s" % (m["label"], m.get("round") or 1, m.get("content") or "")
             for m in session.get("minutes", []))
@@ -148,10 +160,11 @@ class ChatManager:
             "【规格与项目背景】\n%s\n\n"
             "【截至第 %d 轮的完整讨论纪要】\n%s\n\n"
             "请基于上面的规格和讨论中已经提出的技术方案、模块划分、接口与依赖方向进行表决。"
-            "最终任务清单会在讨论收敛后生成；不要仅因清单尚未生成就判定有阻塞。"
+            "最终%s会在讨论收敛后生成；不要仅因最终文档尚未生成就判定有阻塞。"
             "如果方案确实缺少关键决策，选 revise 并具体指出缺少什么；"
             "只有存在明确不可行或违反约束的问题时才选 block。"
             % (_ctx_brief(spec, session.get("template") or "default"), round_no,
+               deliverable,
                transcript or "（本轮还没有讨论发言）"))
         votes = []
         for g in GROUP:
@@ -213,6 +226,41 @@ def _role_brief(key):
 def _ai_of(session, role):
     """这个角色被指派到哪个 AI（空串 = 默认）。"""
     return ((session.get("role_ais") or {}).get(role) or "").strip()
+
+
+def resolve_discussion_role_ais(settings, assignments):
+    """未显式指派的讨论角色，在已配置的额外 AI 之间轮流分配。"""
+    resolved = dict(assignments or {})
+    data = getattr(settings, "data", {}) or {}
+    pool = [str(ai.get("id") or "").strip() for ai in (data.get("ais") or [])
+            if isinstance(ai, dict) and ai.get("id") and ai.get("base_url")
+            and ai.get("model") and ai.get("api_key")]
+    pool = [ai_id for ai_id in pool if ai_id]
+    for index, role in enumerate(GROUP):
+        key = role["key"]
+        selected = str(resolved.get(key) or "").strip()
+        if selected and selected != "default":
+            resolved[key] = selected
+        elif pool:
+            resolved[key] = pool[index % len(pool)]
+        elif selected:
+            resolved[key] = selected
+    return resolved
+
+
+def _summary_ai(session):
+    """需求/任务汇总优先使用产品经理角色的模型，其次任一已指派模型。"""
+    assignments = session.get("role_ais") or {}
+    pm_ai = str(assignments.get("pm") or "").strip()
+    if pm_ai == "default":
+        return None
+    if pm_ai:
+        return pm_ai
+    for role in ("reviewer", "architect", "tester", "coder"):
+        ai_id = str(assignments.get(role) or "").strip()
+        if ai_id and ai_id != "default":
+            return ai_id
+    return None
 
 
 def _ai_label(settings, ai_id):
@@ -345,6 +393,74 @@ def _as_json_object(text):
     if isinstance(obj, list):
         return {"tasks": obj}
     return None
+
+
+def normalize_requirements(raw):
+    """校验讨论汇总出的需求规格；缺少验收条款时拒绝生成不完整文档。"""
+    if not isinstance(raw, dict):
+        return None, ["输出不是 JSON 对象"]
+    name = str(raw.get("name") or "").strip()[:80]
+    summary = str(raw.get("summary") or "").strip()[:200]
+    body = str(raw.get("body") or "").strip()
+    if not name or not summary or not body:
+        return None, ["需求文档必须包含 name、summary 和 body"]
+    raw_modules = raw.get("modules")
+    if not isinstance(raw_modules, list) or not raw_modules:
+        return None, ["需求文档至少需要一个模块"]
+    if len(raw_modules) > 20:
+        return None, ["需求文档模块不能超过 20 个"]
+    modules = []
+    for index, item in enumerate(raw_modules, 1):
+        if not isinstance(item, dict):
+            return None, ["第 %d 个模块格式不正确" % index]
+        module_name = str(item.get("name") or "").strip()[:60]
+        goal = str(item.get("goal") or "").strip()[:200]
+        acceptance = item.get("acceptance")
+        if isinstance(acceptance, str):
+            acceptance = acceptance.splitlines()
+        if not module_name or not goal or not isinstance(acceptance, list):
+            return None, ["第 %d 个模块缺少名称、目标或验收条款" % index]
+        acceptance = [str(value).strip()[:300] for value in acceptance
+                      if str(value).strip()][:10]
+        if not acceptance:
+            return None, ["模块「%s」没有可验证的验收条款" % module_name]
+        priority = str(item.get("priority") or "P1").upper()
+        if priority not in PRIORITIES:
+            priority = "P1"
+        modules.append({
+            "id": "M%d" % index,
+            "name": module_name,
+            "goal": goal,
+            "priority": priority,
+            "acceptance": acceptance,
+        })
+    constraints = raw.get("constraints") or []
+    if isinstance(constraints, str):
+        constraints = constraints.splitlines()
+    if not isinstance(constraints, list):
+        return None, ["constraints 必须是数组"]
+    constraints = [str(value).strip()[:300] for value in constraints
+                   if str(value).strip()][:20]
+    open_questions = raw.get("open_questions") or []
+    if isinstance(open_questions, str):
+        open_questions = open_questions.splitlines()
+    if not isinstance(open_questions, list):
+        return None, ["open_questions 必须是数组"]
+    open_questions = [str(value).strip()[:300] for value in open_questions
+                      if str(value).strip()][:20]
+    missing_questions = [question for question in open_questions if question not in body]
+    if missing_questions:
+        if "待确认问题" not in body:
+            body += "\n\n## 待确认问题"
+        body += "\n" + "\n".join("- " + question for question in missing_questions)
+    return {
+        "name": name,
+        "summary": summary,
+        "body": body[:16000],
+        "constraints": constraints,
+        "modules": modules,
+        "open_questions": open_questions,
+    }, []
 
 
 def _dump_truncated(session, raw):
@@ -601,11 +717,16 @@ class PlanManager:
 
     # ------------------------------------------------------------------ 会话
     def start(self, spec, template="default", options=None):
+        options = options or {}
         sid = "PL-%d" % int(time.time() * 1000)
         session = {
             "id": sid, "spec_id": spec.get("id"), "spec_name": spec.get("name"),
-            "template": template, "status": "running", "stage": "准备",
+            "template": template, "mode": options.get("mode") or "workflow",
+            "max_rounds": normalize_discussion_rounds(
+                options.get("max_rounds", DEFAULT_DISCUSSION_ROUNDS)),
+            "status": "running", "stage": "准备",
             "started_at": time.time(), "minutes": [], "tasks": [], "trace": [],
+            "requirements": None,
             "fixes": [], "error": None, "fallback": False, "usage": {},
             "spec_revision": spec.get("revision"),
             # 群聊状态：表决 / 人工指令 / 未决异议 / 主持人日志 / 共识
@@ -614,7 +735,8 @@ class PlanManager:
                           "revise": [], "block": []},
             "round": 1, "human_decision": None,
             # 每个讨论角色可以用不同的 AI：{"pm": "ai-1", ...}
-            "role_ais": dict(((options or {}).get("role_ais") or {})),
+            "role_ais": resolve_discussion_role_ais(
+                self.settings, options.get("role_ais")),
             "_spec": spec, "_lock": self.lock,
             "_alive": (lambda: self._alive(session)),
         }
@@ -676,11 +798,16 @@ class PlanManager:
         transcript = "\n".join("%s%s：%s" % (
             "【人工】" if m.get("kind") == "human" else "", m["label"],
             m["content"][:220]) for m in near) or "（你是第一个发言）"
+        purpose = ("本场目标是讨论用户构想并完善成可执行、可验收的需求规格；"
+                   "请指出缺失信息，提出必要澄清，不要提前输出任务清单或代码。\n"
+                   if session.get("mode") == "requirements" else "")
         messages = [
             {"role": "system", "content":
              "你正在参加一场多智能体评审会（群聊）。%s\n"
+             "%s"
              "规则：只讲你负责的那一段，中文，不超过 160 字；先给一句结论，"
-             "再用 2-3 条「- 」开头的要点；不要重复别人说过的；不要输出 JSON。" % brief},
+             "再用 2-3 条「- 」开头的要点；不要重复别人说过的；不要输出 JSON。"
+             % (brief, purpose)},
             {"role": "user", "content":
              "%s\n\n群聊纪要（最近 8 条）：\n%s%s\n\n"
              "主持人请你发言（第 %d 轮，原因：%s）。%s"
@@ -741,7 +868,7 @@ class PlanManager:
                            else "已重新开始讨论"}
 
     def decide(self, sid, action, note=""):
-        """共识没达成时由人拍板：accept=按当前清单生成；resume=继续讨论。"""
+        """共识没达成时由人拍板：accept=采纳当前产物；resume=继续讨论。"""
         with self.lock:
             s = self.sessions.get(sid)
             if not s:
@@ -750,8 +877,12 @@ class PlanManager:
                 s["human_decision"] = {"action": "accept", "note": note[:200],
                                       "at": _now()}
                 s["consensus"]["status"] = "adopted"
-                s["stage"] = "人工拍板 · 按当前清单生成"
-                return {"ok": True, "message": "已采纳当前清单"}
+                s["stage"] = ("人工拍板 · 采纳当前需求草案"
+                              if s.get("mode") == "requirements"
+                              else "人工拍板 · 按当前清单生成")
+                message = ("已采纳当前需求草案" if s.get("mode") == "requirements"
+                           else "已采纳当前清单")
+                return {"ok": True, "message": message}
         if action == "resume":
             return self.say(sid, note or "继续讨论未解决的分歧，给出可执行的结论")
         return {"ok": False, "message": "未知操作"}
@@ -769,7 +900,7 @@ class PlanManager:
                                          "message": str(exc)})
 
     def _discuss(self, session, spec):
-        manager = ChatManager(self.client)
+        manager = ChatManager(self.client, max_rounds=session.get("max_rounds"))
         with self.lock:
             session["stage"] = "第 1 轮 · 群体讨论"
             session["round"] = 1
@@ -833,6 +964,8 @@ class PlanManager:
         return best
 
     def _finish(self, session, spec, manager):
+        if session.get("mode") == "requirements":
+            return self._finish_requirements(session, spec)
         with self.lock:
             session["stage"] = "汇总 · 生成任务清单"
         try:
@@ -888,8 +1021,129 @@ class PlanManager:
               + ["修正：" + f for f in fixes[:6]]
         self.emitter("plan.done", {"session": session["id"], "tasks": len(tasks)})
 
+    def _finish_requirements(self, session, idea):
+        with self.lock:
+            session["stage"] = "汇总 · 生成需求文档"
+        try:
+            requirements = self._decide_requirements(session, idea)
+        except OutputTruncated as exc:
+            path = _dump_truncated(session, exc.raw)
+            with self.lock:
+                session["fallback"] = True
+                session["stage"] = "需求文档输出被截断"
+                session["status"] = "error"
+                session["error"] = {"code": exc.code, "message": str(exc),
+                                    "raw_path": path, "raw": exc.raw[:20000]}
+                session["finished_at"] = time.time()
+            self.emitter("plan.failed", {"session": session["id"],
+                                         "message": str(exc)})
+            return
+        except Exception as exc:
+            with self.lock:
+                session["status"] = "error"
+                session["stage"] = "需求文档生成失败"
+                session["error"] = {"code": getattr(exc, "code", "E-FORMAT"),
+                                    "message": str(exc)}
+                session["finished_at"] = time.time()
+            self.emitter("plan.failed", {"session": session["id"],
+                                         "message": str(exc)})
+            return
+        consensus = session.get("consensus") or {"status": "none", "unresolved": []}
+        with self.lock:
+            session["requirements"] = requirements
+            session["status"] = "done"
+            session["stage"] = ("完成 · 已达成共识" if consensus["status"] in
+                                ("reached", "adopted") else "完成 · 需求草案待确认")
+            session["finished_at"] = time.time()
+            summary_ai = _summary_ai(session)
+            summary_label = (_ai_label(self.settings, summary_ai) if summary_ai
+                             else (self.settings.data.get("model") or "默认主模型"))
+            session["requirements_ai"] = summary_label
+            session["trace"] = [
+                "群体讨论：%d 条发言 / %d 次表决"
+                % (len([m for m in session["minutes"] if m.get("kind") != "human"]),
+                   len(session.get("votes") or [])),
+                "共识：%s" % CONSENSUS_LABEL.get(consensus["status"],
+                                                  consensus["status"]),
+                "需求文档汇总模型：%s" % summary_label,
+                "产出需求文档：%d 个模块 / %d 条验收 / %d 条全局约束"
+                % (len(requirements["modules"]),
+                   sum(len(item["acceptance"]) for item in requirements["modules"]),
+                   len(requirements["constraints"])),
+            ] + (["待确认：" + item for item in requirements["open_questions"][:6]]
+                 + ["仍有分歧：" + item
+                    for item in consensus.get("unresolved") or []][:6])
+        self.emitter("plan.done", {"session": session["id"],
+                                   "requirements": True})
+
+    def _decide_requirements(self, session, idea):
+        system = (
+            "你是需求工程师，负责把多角色讨论结果整理成一份可落地、可验收的需求规格。"
+            "严格依据用户构想和讨论，不得擅自添加关键业务规则；无法确定的内容列入 open_questions。"
+            "将目标拆成 1-20 个模块，每个模块必须有清晰目标和至少一条可通过测试验证的验收条款。"
+            "验收条款必须描述可观察的输入、行为或结果，避免“功能正常”“体验良好”等空泛表述。"
+            "body 用中文 Markdown 写完整文档，包含背景与目标、用户/使用场景、范围与不做事项、"
+            "核心业务流程、功能需求、非功能要求、依赖/风险、假设与待确认问题。"
+            "技术设计只写经讨论确认且有必要的约束，不要把臆测当作既定方案。"
+            "只输出 JSON 对象，不要 Markdown 围栏或解释。格式："
+            "{\"name\":\"规格名称\",\"summary\":\"简明摘要\","
+            "\"body\":\"完整需求文档 Markdown\","
+            "\"constraints\":[\"全局约束\"],"
+            "\"modules\":[{\"name\":\"模块名\",\"goal\":\"模块目标\","
+            "\"priority\":\"P0|P1|P2\",\"acceptance\":[\"可验证验收条款\"]}],"
+            "\"open_questions\":[\"尚未确认的问题\"]}"
+        )
+        transcript = "\n".join(
+            "%s（第%d轮）：%s" % (item.get("label") or item.get("role"),
+                                  item.get("round") or 1,
+                                  item.get("content") or "")
+            for item in session.get("minutes") or [])
+        user = ("【用户原始构想】\n%s\n\n【多角色讨论纪要】\n%s\n\n"
+                "【未解决分歧】\n%s\n\n"
+                "请汇总成需求规格。对未解决分歧不要擅自选边，应记录为待确认问题。"
+                % (idea.get("body") or "", transcript or "（无）",
+                   "\n".join(session.get("consensus", {}).get("unresolved") or []) or "（无）"))
+        budget = max(8192, int(self._max_tokens(8192)))
+        last_text = ""
+        for attempt in range(3):
+            reply = self.client.chat(
+                [{"role": "system", "content": system},
+                 {"role": "user", "content": user}],
+                temperature=0.2 if not attempt else 0.1,
+                force_json=True, max_tokens=budget, ai_id=_summary_ai(session))
+            _bump(session, reply.get("usage"))
+            last_text = reply.get("content") or ""
+            if str(reply.get("finish") or "").lower() == "length":
+                budget = min(32000, max(16000, budget * 2))
+                continue
+            document, errors = normalize_requirements(_as_json_object(last_text))
+            if document:
+                unresolved = ((session.get("consensus") or {}).get("unresolved") or [])
+                questions = document["open_questions"]
+                for item in unresolved:
+                    question = str(item).strip()[:300]
+                    if question and question not in questions:
+                        questions.append(question)
+                if len(questions) > 20:
+                    del questions[20:]
+                missing = [question for question in questions
+                           if question not in document["body"]]
+                if missing:
+                    if "待确认问题" not in document["body"]:
+                        document["body"] += "\n\n## 待确认问题"
+                    document["body"] += "\n" + "\n".join(
+                        "- " + question for question in missing)
+                    document["body"] = document["body"][:16000]
+                return document
+            if attempt < 2:
+                user += ("\n\n上一次文档校验失败：%s。请修正 JSON 后重新输出完整文档。"
+                         % "；".join(errors))
+        raise ValueError("模型未生成合格的需求文档：%s"
+                         % ("；".join(errors) if 'errors' in locals()
+                            else "输出被截断或格式错误"))
+
     def _resume(self, session, spec):
-        """人工介入后的续议：先回应人，再重新表决并重出清单。"""
+        """人工介入后的续议：先回应人，再重新表决并生成当前模式的产物。"""
         try:
             if not spec:
                 raise RuntimeError("原始规格已不存在，无法续议")
@@ -954,7 +1208,8 @@ class PlanManager:
                 messages.append({"role": "user", "content":
                                  "【警告：上一次输出被截断，请精简思考过程，直接输出完整的 JSON，不要任何解释。】"})
             reply = self.client.chat(messages, temperature=0.2 if not attempt else 0.1,
-                                     force_json=True, max_tokens=budget)
+                                     force_json=True, max_tokens=budget,
+                                     ai_id=_summary_ai(session))
             _bump(session, reply.get("usage"))
             last_text = reply.get("content") or ""
             truncated = str(reply.get("finish") or "").lower() == "length"

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* D 任务 · 真实浏览器验收：模型配置面板、设计规格文档导入、分层任务清单、运行产物页签。
+/* D 任务 · 真实浏览器验收：模型配置、设计规格、任务分解、多智能体需求讨论。
 
 覆盖：
   1. 页面零 console 错误加载，顶栏模式徽标默认显示「模拟」；
@@ -7,7 +7,8 @@
      连接一个不存在的地址时，「测试连接」给出明确错误而不是静默失败；
   3. 「设计规格」→ 粘贴 Markdown → 解析：模块、验收条款、约束、trace 都进了表单；
   4. 保存后「分解预览」：任务清单按阶段分组，任务写明做什么/怎么做/目标文件，子步骤可展开；
-  5. 「运行产物」页签能打开并给出明确状态（没有产物时说清楚，不是空白）。
+  5. 「运行产物」页签能打开并给出明确状态（没有产物时说清楚，不是空白）；
+  6. 需求讨论可生成文档草案、填入规格表单并由用户审核保存。
 
 依赖：Node.js 22+（内置 fetch/WebSocket）、Chrome 或 Chromium（CHROME_PATH 可指向 Edge）。
 用法：node tools/llm_ui_e2e.js [base_url] [artifact_dir]
@@ -146,6 +147,7 @@ const TASKS = [
 
 function startFakeModel() {
   let voteSeq = 0;
+  const calls = [];
   return new Promise((resolve) => {
     const srv = http.createServer((req, res) => {
       let body = '';
@@ -157,8 +159,24 @@ function startFakeModel() {
           .filter((m) => m.role === 'system').map((m) => m.content || '').join('\n');
         const usr = (payload.messages || [])
           .filter((m) => m.role === 'user').map((m) => m.content || '').join('\n');
+        calls.push({ model: payload.model || '', system: sys });
         let content;
-        if (sys.indexOf('主持人') >= 0) {
+        if (sys.indexOf('需求工程师') >= 0) {
+          content = JSON.stringify({
+            name: '运维工单系统需求规格',
+            summary: '为运维值班人员提供工单创建、指派、跟踪和审计能力。',
+            body: '# 运维工单系统需求规格\n\n## 背景与目标\n帮助运维值班人员跟踪工单。\n\n'
+              + '## 用户与场景\n值班人员创建并处理工单。\n\n## 范围\n本期包含登录、工单流转和审计。\n\n'
+              + '## 非功能要求\n密码安全存储，状态变更可追踪。',
+            constraints: ['不新增第三方依赖', '密码只存 hash'],
+            modules: [{
+              name: '工单流转', goal: '创建、指派并关闭工单。',
+              priority: 'P0',
+              acceptance: ['创建的工单具有唯一编号', '越权指派返回 403'],
+            }],
+            open_questions: ['是否需要短信登录'],
+          });
+        } else if (sys.indexOf('主持人') >= 0) {
           content = JSON.stringify({ tasks: TASKS });
         } else if (sys.indexOf('表态') >= 0) {
           voteSeq += 1;
@@ -192,32 +210,10 @@ function startFakeModel() {
       });
     });
     srv.listen(0, '127.0.0.1', () => {
-      resolve({ srv, url: 'http://127.0.0.1:' + srv.address().port + '/v1' });
+      resolve({ srv, url: 'http://127.0.0.1:' + srv.address().port + '/v1', calls });
     });
   });
 }
-
-const MD = [
-  '# 运维工单系统 v1',
-  '',
-  '面向运维值班同学的工单系统，先做登录与工单流转。',
-  '',
-  '## 模块',
-  '',
-  '### 登录：账号密码 + 短信验证码',
-  '账号密码登录，连续错误 5 次锁定。',
-  '验收：错误提示明确',
-  '验收：锁定 5 次后可自助解锁',
-  '',
-  '### 工单流转',
-  '创建、指派、关闭工单，全程留痕。',
-  '- [ ] 状态变更写入审计日志',
-  '验收：越权指派被拒绝',
-  '',
-  '## 全局约束',
-  '- 不新增第三方依赖',
-  '- 密码只存 hash',
-].join('\n');
 
 async function main() {
   fs.mkdirSync(ARTIFACT_DIR, { recursive: true });
@@ -282,36 +278,48 @@ async function main() {
     check(await evaluate("!document.querySelector('#modeChip')"
       + " && document.querySelectorAll('[onclick*=\"openModel\"]').length === 1"),
       '顶栏没有重复的模型入口（只有 1 个入口，旧的徽标已合并）');
+    check(await evaluate("!Array.from(document.querySelectorAll('button')).some("
+      + "b => b.textContent.indexOf('快速生成') >= 0)"),
+      '界面不再提供快速生成入口');
 
     check(await evaluate("document.querySelectorAll('.node .part-strip').length >= 3"),
       '节点顶部有分组同色细条');
 
-    console.log('\n[2] 模型配置面板');
+    console.log('\n[2] 多个 AI 接入面板');
     await evaluate("document.querySelector('#btnModel').click()");
     await waitFor("!document.querySelector('#modelPanel').hidden", 10000, '模型面板打开');
     await shot('01-model-panel');
-    check(await evaluate("document.querySelectorAll('#setProvider option').length >= 4"),
+    check(await evaluate("document.querySelectorAll('#aiProvider option').length >= 4"),
       '服务商预设已填充');
-    await evaluate(`(() => {
-      const set = (id, v) => { document.querySelector(id).value = v; };
-      set('#setBaseUrl', '${fake.url}');
-      set('#setModel', 'ui-fake-model');
-      set('#setKey', 'sk-ui-test-abcdef123456');
-      document.querySelector('#tglUseLLM').checked = true;
-    })()`);
-    await evaluate("document.querySelector('#btnSaveSettings').click()");
-    await waitFor("app.settings && app.settings.active === true", 15000, '配置保存并激活');
-    check((await text('#btnModel')).indexOf('已配置') >= 0,
-      '入口切换为真实模型（' + (await text('#btnModel')) + '）');
-    const keyHint = await text('#setKeyHint');
-    check(keyHint.indexOf('sk-ui-test-abcdef123456') < 0 && keyHint.indexOf('…') >= 0,
-      '密钥提示只显示掩码（' + keyHint.trim() + '）');
+    check(await evaluate("!document.querySelector('#setProvider')"
+      + " && !document.querySelector('#setBaseUrl')"
+      + " && !document.querySelector('#setModel')"
+      + " && !document.querySelector('#setKey')"
+      + " && !document.querySelector('#btnSaveSettings')"),
+      '单模型配置表单已移除');
     check(await evaluate("app.settings.api_key === undefined"),
-      '前端 app.settings 里没有明文 api_key');
+      '前端 app.settings 里没有明文主密钥');
     check(await evaluate("document.querySelectorAll('#roleAiRows select').length === 5"),
       '多 AI 面板：5 个讨论角色都能分工');
     check(await evaluate("document.querySelectorAll('#partAiRows select').length === 8"),
       '多 AI 面板：8 个任务分组都能指派');
+    await evaluate(`(() => {
+      document.querySelector('#aiLabel').value = '默认模型';
+      document.querySelector('#aiBaseUrl').value = '${fake.url}';
+      document.querySelector('#aiModel').value = 'ui-fake-model';
+      document.querySelector('#aiKey').value = 'sk-ai-ui-666';
+      document.querySelector('.ai-form .btn.primary').click();
+    })()`);
+    await waitFor("app.ais && app.ais.length === 1 && app.settings.active === true",
+      15000, '新增 AI 出现在列表并自动启用');
+    const defaultAiId = await evaluate("app.ais[0].id");
+    check((await text('#btnModel')).indexOf('已配置') >= 0,
+      '仅添加多个 AI 接入即可启用 AI（' + (await text('#btnModel')) + '）');
+    const firstAiCard = await evaluate("document.querySelector('#aiList').textContent");
+    check(firstAiCard.indexOf('默认模型') >= 0 && firstAiCard.indexOf('sk-ai-ui-666') < 0,
+      '新增 AI 只显示名称与掩码，不回明文');
+    check(await evaluate("app.settings.ais.every(a => a.api_key === undefined)"),
+      '前端 app.settings.ais 里没有明文密钥');
     await evaluate(`(() => {
       document.querySelector('#aiLabel').value = '评审专用';
       document.querySelector('#aiBaseUrl').value = '${fake.url}';
@@ -319,54 +327,69 @@ async function main() {
       document.querySelector('#aiKey').value = 'sk-ai-ui-777';
       document.querySelector('.ai-form .btn.primary').click();
     })()`);
-    await waitFor("app.ais && app.ais.length === 1", 15000, '新增 AI 出现在列表');
+    await waitFor("app.ais && app.ais.length === 2", 15000, '第二个 AI 出现在列表');
+    const reviewAiId = await evaluate("app.ais[1].id");
     const aiCard = await evaluate("document.querySelector('#aiList').textContent");
+    await evaluate(`(() => {
+      document.querySelector('#aiLabel').value = '架构专用';
+      document.querySelector('#aiBaseUrl').value = '${fake.url}';
+      document.querySelector('#aiModel').value = 'architect-model';
+      document.querySelector('#aiKey').value = 'sk-ai-ui-888';
+      document.querySelector('.ai-form .btn.primary').click();
+    })()`);
+    await waitFor("app.ais && app.ais.length === 3", 15000, '第三个 AI 出现在列表');
+    const architectAiId = await evaluate("app.ais[2].id");
     check(aiCard.indexOf('评审专用') >= 0 && aiCard.indexOf('sk-ai-ui-777') < 0,
-      '新增 AI 只显示名称与掩码，不回明文');
-    const newAiId = await evaluate("app.ais[0].id");
-    await evaluate(`(() => { const sel = document.querySelectorAll('#roleAiRows select')[4];
-      sel.value = '${newAiId}'; sel.dispatchEvent(new Event('change')); })()`);
+      '各 AI 卡片隐藏密钥明文');
+    await evaluate(`(() => {
+      const pm = document.querySelectorAll('#roleAiRows select')[0];
+      pm.value = '${reviewAiId}'; pm.dispatchEvent(new Event('change'));
+    })()`);
     await waitFor(`app.settings && app.settings.role_ais
-      && app.settings.role_ais.reviewer === '${newAiId}'`, 10000, '角色分工已保存');
-    check(true, '评审角色已指派给新 AI（' + newAiId + '）');
-    await evaluate("document.querySelector('#btnProbe').click()");
-    await waitFor("(() => { const b = document.querySelector('#probeBox');"
-      + " return !b.hidden && (b.classList.contains('ok') || b.classList.contains('bad')); })()",
-      30000, '探测返回结果');
-    const probeText = await text('#probeBox');
-    check(!/失败|错误|E-/.test(probeText), '探测真的连上模型：'
-      + probeText.trim().split('\n')[0].slice(0, 60));
+      && app.settings.role_ais.pm === '${reviewAiId}'`, 10000, '产品经理角色指派已保存');
+    await evaluate(`(() => { const sel = document.querySelectorAll('#roleAiRows select')[4];
+      sel.value = '${reviewAiId}'; sel.dispatchEvent(new Event('change')); })()`);
+    await waitFor(`app.settings && app.settings.role_ais
+      && app.settings.role_ais.reviewer === '${reviewAiId}'`, 10000, '角色分工已保存');
+    check(true, '评审角色已指派给 AI（' + reviewAiId + '）');
+    await evaluate(`probeAI('${defaultAiId}')`);
+    await waitFor("(document.querySelector('#toast').textContent || '').indexOf('连接成功') >= 0",
+      30000, '接入点探测返回结果');
+    const probeText = await text('#toast');
+    check(!/失败|错误|E-/.test(probeText), '接入点单独探测成功：'
+      + probeText.trim().slice(-80));
     await shot('02-model-probe');
     await evaluate("closeModel(); document.querySelector('#tglDemo').checked = true;"
       + " fetch('/api/config', {method: 'POST', headers: {'Content-Type': 'application/json'},"
       + " body: JSON.stringify({agent: 'mock'}) });");
 
-    console.log('\n[3] 设计规格文档导入');
+    console.log('\n[3] 设计规格与需求转换入口');
     await evaluate("openSpec()");
     await waitFor("!document.querySelector('#specPanel').hidden", 10000, '规格面板打开');
-    await evaluate("toggleSpecPaste()");
+    check(await evaluate("!document.querySelector('#specFile')"
+      + " && !document.querySelector('#btnSpecPaste')"
+      + " && !document.querySelector('#specPaste')"),
+      '导入与粘贴按钮已替换为需求文档转换入口');
+    check(await evaluate("!!document.querySelector('#btnRequirementsToSpec')"
+      + " && document.querySelector('#btnRequirementsToSpec').disabled"),
+      '还没有讨论文档时转换按钮不可用');
     await evaluate(`(() => {
-      const t = document.querySelector('#specPaste');
-      t.value = ${JSON.stringify(MD)};
+      newSpec();
+      document.querySelector('#specName').value = '运维工单系统 v1';
+      document.querySelector('#specSummary').value = '为运维团队跟踪工单。';
+      document.querySelector('#specBody').value = '# 工单系统\\n支持登录与工单流转。';
+      document.querySelector('#specConstraints').value = '不新增第三方依赖\\n密码只存 hash';
+      app.specModules = [
+        { id: '', name: '账号登录', goal: '支持安全登录。', priority: 'P0',
+          acceptance: ['正确密码可以登录', '错误密码达到阈值后锁定'] },
+        { id: '', name: '工单流转', goal: '支持创建和关闭工单。', priority: 'P1',
+          acceptance: ['创建工单后有唯一编号', '未授权用户不能关闭工单'] },
+      ];
+      renderSpecModules(); syncConstraintCount();
     })()`);
-    await evaluate("parseSpecText()");
-    // 页面会把内置样例规格预填进表单，先等“导入完成”，避免断言读到样例数据
-    await waitFor("(document.querySelector('#importNote').textContent || '').indexOf('已读入') >= 0",
-      20000, '导入解析完成');
-    await waitFor("app.specModules.length >= 2", 20000, '解析出模块');
-    check((await evaluate("app.specModules.length")) >= 2,
-      '文档拆出 2 个模块（' + (await evaluate("app.specModules.length")) + '）');
-    check((await evaluate("app.specModules[0].name")).indexOf('登录') >= 0,
-      '模块名保留原文：' + (await evaluate("app.specModules[0].name")));
-    const acc0 = await evaluate("(app.specModules[0].acceptance || []).length");
-    check(acc0 >= 2, '第一模块抽到 ' + acc0 + ' 条验收条款');
-    const consVal = await evaluate("document.querySelector('#specConstraints').value");
-    check(consVal.indexOf('hash') >= 0, '全局约束进了表单：' + JSON.stringify(consVal));
-    const traceVal = await text('#specTrace');
-    check(traceVal.indexOf('模块') >= 0, '解析 trace 可见：' + JSON.stringify(traceVal.slice(0, 90)));
-    check((await text('#importNote')).indexOf('模块') >= 0,
-      '导入结果摘要：' + (await text('#importNote')).trim().slice(0, 40));
-    await shot('03-spec-import');
+    check(await evaluate("app.specModules.length === 2"),
+      '可编辑规格包含模块和验收条款');
+    await shot('03-spec-form');
 
     console.log('\n[4] 分层任务清单');
     await evaluate("document.querySelector('#specName').value = '运维工单系统 v1'");
@@ -419,12 +442,32 @@ async function main() {
     check((await text('#filesHint')).length > 0, '页签显示工作区提示');
     await shot('05-files-pane');
 
-    console.log('\n[6] 多智能体讨论 → 生成工作流');
+    console.log('\n[6] 多智能体讨论 → 生成需求文档');
     await evaluate("openSpec()");
     await waitFor("!document.querySelector('#specPanel').hidden", 10000, '规格面板重新打开');
+    check(await evaluate("document.querySelector('#discussMaxRounds').value === '3'"),
+      '讨论轮数默认 3 轮且可配置');
+    const staleApiMessage = await evaluate("(async () => { const oldFetch = window.fetch;"
+      + " window.fetch = async () => new Response(JSON.stringify({error:'not found'}),"
+      + " {status:404,headers:{'Content-Type':'application/json'}});"
+      + " try { return (await api('/api/specs/discuss', {})).message; }"
+      + " finally { window.fetch = oldFetch; } })()");
+    check(staleApiMessage.indexOf('后端进程版本较旧') >= 0,
+      '旧服务端接口 404 时给出重启提示');
+    await evaluate("document.querySelector('#discussMaxRounds').value = '2'");
+    await evaluate("document.querySelector('#ideaText').value = "
+      + "'为运维值班人员做一个工单系统，支持账号登录、创建工单、指派负责人、处理状态流转和完整审计。"
+      + "本期先不做支付和移动端，希望每条需求都能验收。'");
     check(await evaluate("!document.querySelector('#btnDiscuss').disabled"),
       '配好模型后「让 AI 讨论」按钮可用');
     await evaluate("document.querySelector('#btnDiscuss').click()");
+    await waitFor("app.discuss.session && app.discuss.session.max_rounds === 2", 15000,
+      '服务端收到可配置的讨论轮数上限');
+    check(await evaluate(`(() => { const a = app.discuss.session.role_ais || {};
+      return a.pm === '${reviewAiId}' && a.architect === '${reviewAiId}'
+        && a.coder === '${architectAiId}' && a.tester === '${defaultAiId}'
+        && a.reviewer === '${reviewAiId}'; })()`),
+      '讨论角色自动均衡，手动指派的产品经理和评审保持不变');
     try {
       await waitFor("document.querySelectorAll('#discussLog .dis-line').length >= 5", 45000,
         '讨论发言陆续出现');
@@ -445,6 +488,10 @@ async function main() {
       + " return e.textContent; })");
     check(['产品经理', '架构师', '开发者', '测试', '评审'].every(r => who.indexOf(r) >= 0),
       '五个角色都发了言：' + who.slice(0, 9).join(' / '));
+    const usedModels = await evaluate(
+      "Array.from(document.querySelectorAll('#discussLog .dis-ai')).map(e => e.textContent)");
+    check(usedModels.indexOf('评审专用') >= 0 && usedModels.indexOf('架构专用') >= 0,
+      '发言明确显示并实际使用多个 AI：' + Array.from(new Set(usedModels)).join(' / '));
     check(await evaluate("document.querySelectorAll('#discussLog .dis-points li').length >= 6"),
       '发言要点被结构化渲染');
     check(await evaluate("!document.querySelector('#discussSayRow').hidden"),
@@ -472,20 +519,45 @@ async function main() {
       + " return e.textContent; })");
     check(reasons.length >= 3, '每条发言都显示主持人选人理由（' + reasons.length + ' 条）');
     const doneText = await text('#discussLog .dis-done');
-    check(/\d+ 条任务/.test(doneText), '讨论完成并给出任务数：' + doneText.trim().slice(0, 40));
-    check(await evaluate("!!document.querySelector('.dis-apply')"),
-      '提供「就按这个编排生成工作流」');
+    check(/需求讨论完成/.test(doneText), '讨论完成并生成需求文档：' + doneText.trim().slice(0, 50));
+    const modelsCalled = fake.calls.map((call) => call.model);
+    check(modelsCalled.indexOf('review-model') >= 0
+      && modelsCalled.indexOf('architect-model') >= 0
+      && modelsCalled.indexOf('ui-fake-model') >= 0,
+      '模型服务端实际收到多个 AI 的调用及默认路由：'
+      + Array.from(new Set(modelsCalled)).join(' / '));
+    const summaryCall = fake.calls.filter((call) => call.system.indexOf('需求工程师') >= 0).slice(-1)[0];
+    check(!!summaryCall && summaryCall.model === 'review-model',
+      '需求文档汇总请求实际发往产品经理指派的模型');
+    check(/需求文档汇总模型：评审专用/.test(await text('#discussLog .dis-tail')),
+      '最终需求文档使用已指派的产品经理模型');
+    check(await evaluate("!!document.querySelector('#btnRequirementsToSpec')"
+      + " && !document.querySelector('#btnRequirementsToSpec').disabled"),
+      '需求文档生成后启用规格转换按钮');
+    check(await evaluate("(() => { const trace = document.querySelector('#discussLog .dis-tail > .trace-line');"
+      + " const preview = document.querySelector('#discussLog .requirements-preview');"
+      + " return !!trace && !!preview"
+      + " && getComputedStyle(trace).color === 'rgb(170, 184, 204)'"
+      + " && getComputedStyle(preview).color === 'rgb(209, 217, 230)'; })()"),
+      '讨论摘要和需求文档在深色面板中有足够对比度');
+    check(/越权指派返回 403/.test(await text('#discussLog .requirements-preview')),
+      '需求文档预览包含模块目标和验收条款');
     await shot('06-discussion');
-    await evaluate("document.querySelector('.dis-apply').click()");
-    await waitFor("document.querySelector('#specPanel').hidden && app.def && app.def.nodes"
-      + " && app.def.nodes.some(n => (n.name || '').indexOf('登录') >= 0)", 30000,
-      '按讨论结果生成并显示工作流');
-    check((await evaluate("app.def.nodes.length")) >= 8,
-      '画布上生成了 ' + (await evaluate("app.def.nodes.length")) + ' 个节点');
-    const valid = await evaluate(
-      "fetch('/api/workflow').then(r => r.json()).then(d => !!d.valid)");
-    check(valid, '生成的图通过 DAG 校验');
-    await shot('07-workflow-from-discussion');
+    await evaluate("document.querySelector('#btnRequirementsToSpec').click()");
+    await waitFor("!document.querySelector('#specPanel').hidden"
+      + " && document.querySelector('#specName').value === '运维工单系统需求规格'"
+      + " && document.querySelectorAll('#specModules .mod').length === 1", 10000,
+      '讨论产物由新入口转化为可编辑规格表单');
+    check((await evaluate("document.querySelector('#specBody').value"))
+      .indexOf('本期包含登录') >= 0, '完整需求正文已填入表单');
+    check((await evaluate("document.querySelector('#specConstraints').value"))
+      .indexOf('不新增第三方依赖') >= 0, '全局约束已填入表单');
+    check((await evaluate("document.querySelector('#specModules .mod [data-f=acceptance]').value"))
+      .indexOf('越权指派返回 403') >= 0, '模块验收标准已填入表单');
+    await evaluate("document.querySelector('#btnSpecSave').click()");
+    await waitFor("!!app.specId && document.querySelector('#specName').value === '运维工单系统需求规格'",
+      15000, '审核后保存为新规格');
+    await shot('07-requirements-spec');
 
     console.log('\n[7] 无脚本错误');
     check(runtimeErrors.length === 0,

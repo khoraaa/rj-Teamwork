@@ -966,8 +966,8 @@
     ],
     "constraints": [],
     "created_at": "2026-12-06T21:43:23",
-    "updated_at": "2026-12-06T21:51:14",
-    "revision": 2,
+    "updated_at": "2026-12-08T11:17:53",
+    "revision": 3,
     "content_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5"
   },
   "SP19": {
@@ -1055,5 +1055,1010 @@
     "updated_at": "2026-12-06T23:31:55",
     "revision": 1,
     "content_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5"
+  },
+  "SP21": {
+    "id": "SP21",
+    "name": "软件设计文档.md",
+    "summary": "<!-- Converted from 软件设计文档.pdf; original PDF retained. -->",
+    "body": "<!-- Converted from 软件设计文档.pdf; original PDF retained. -->\n\n<!-- PDF page 01 -->\n![PDF page 1 image](软件设计文档_assets/page-001-image-01.jpeg)\n\n# 《高级实践》软件设计说明书\n\n## 核酸检测管理系统\n\n![PDF page 1 image](软件设计文档_assets/page-001-image-02.jpeg)\n\n学 院\n\n智能与计算学部\n\n专 业\n\n软件工程\n\n年 级\n\n2019 级\n\n组 长\n\n林剑泓\n\n组 员 唐涛、杜宇轩、董自硕\n\n2022 年 4 月 26 日\n\n<!-- PDF page 02 -->\n目录\n\n第一章 软件架构设计 ....................................................... - 1 -\n\n- 1.1 技术栈说明 ....................................................................... - 1 -\n\n- 1.2 部署架构图 ....................................................................... - 1 -\n\n第二章 软件分层和接口说明 ........................................... - 2 -\n\n- 2.1 软件分层 .......................................................................... - 2 -\n\n- 2.2 接口说明 .......................................................................... - 2 -\n\n- 2.2.1 用户信息管理模块 .................................................................... - 2 -\n\n- 2.2.2 信息传输模块 ........................................................................... - 10 -\n\n- 2.2.3 申请模块 .................................................................................... - 17 -\n\n- 2.2.4 公告模块 .................................................................................... - 27 -\n\n第三章 业务对象及相互关系 ......................................... - 39 -\n\n- 3.1 用户信息管理模块类图 ................................................. - 39 -\n\n- 3.2 信息传输模块类图 ......................................................... - 40 -\n\n- 3.3 申请模块类图 ................................................................. - 40 -\n\n- 3.4 公告类图 ......................................................................... - 41 -\n\n第四章 设计模式 ............................................................. - 42 -\n\n- 4.1 面向接口而非实现进行编程 ......................................... - 42 -\n\n- 4.2 多用接口、组合和委托代替继承 ................................. - 42 -\n\n- 4.3 单一职责原则 ................................................................. - 42 -\n\n- 4.4 接口隔离原则 ................................................................. - 43 -\n\n<!-- PDF page 03 -->\n- 4.5 迪米特法则 ..................................................................... - 43 -\n\n- 4.6 责任链模式 ..................................................................... - 43 -\n\n- 4.7 享元模式 ......................................................................... - 44 -\n\n第五章 数据库设计 ......................................................... - 44 -\n\n第六章 原型设计 .............................................................. - 45 -\n\n- 6.1 普通用户部分 ................................................................ - 45 -\n\n- 6.1.1 首页 ............................................................................................ - 45 -\n\n- 6.1.2 切换用户页面 .......................................................................... - 46 -\n\n- 6.1.3 修改密码 ................................................................................... - 46 -\n\n- 6.1.4 查看个人信息 .......................................................................... - 46 -\n\n- 6.1.5 修改个人信息 .......................................................................... - 47 -\n\n- 6.1.6 核酸结果查看 .......................................................................... - 47 -\n\n- 6.1.7 核酸检测预约 .......................................................................... - 48 -\n\n- 6.1.8 志愿者申请 .............................................................................. - 48 -\n\n- 6.2 医护人员部分 ................................................................ - 49 -\n\n- 6.2.1 上传核酸检测结果 ................................................................. - 49 -\n\n- 6.3 志愿者部分 .................................................................... - 49 -\n\n- 6.3.1 志愿者主页 .............................................................................. - 49 -\n\n- 6.4 审批员部分 .................................................................... - 50 -\n\n- 6.4.1 审批志愿者申请 ..................................................................... - 50 -\n\n- 6.4.2 发布公告主页 ........................................................................... - 50 -\n\n- 6.4.3 新增公告 ................................................................................... - 51 -\n\n<!-- PDF page 04 -->\n|  | 6.4.4 修改公告 ................................................................................... - 51 - |\n| --- | --- |\n| 6.5 | 管理员部分 .................................................................... - 52 - |\n|  | 6.5.1 管理用户 ................................................................................... - 52 - |\n|  | 6.5.2 管理核酸检测结果 ................................................................. - 52 - |\n|  | 6.5.3 发布公告主页 .......................................................................... - 53 - |\n|  | 6.5.4 新增公告 ................................................................................... - 53 - |\n|  | 6.5.5 修改公告 ................................................................................... - 54 - |\n|  | 6.5.6 查看日志 ................................................................................... - 54 - |\n\n<!-- PDF page 05 -->\n# 第一章 软件架构设计\n\n## 1.1 技术栈说明\n\n前端技术栈：vue axios vuex vue-router mockjs element-ui\n\n后端技术栈：springcloudAlibaba、nacos、sentinel、openfeign, gateway、springsecurity、\n\nmybatis mockmvc MySQL Redis\n\n微信小程序技术栈：小程序框架、小程序组件、小程序API、db-json\n\n## 1.2 部署架构图\n\n![PDF page 5 image](软件设计文档_assets/page-005-image-01.jpeg)\n\n<!-- PDF page 06 -->\n# 第二章 软件分层和接口说明\n\n## 2.1 软件分层\n\n![PDF page 6 image](软件设计文档_assets/page-006-image-01.jpeg)\n\n## 2.2 接口说明\n\n### 2.2.1 用户信息管理模块\n\n#### 1. 用户注册：\n\n要求：\n\n- 请求url ：/user/register\n\n<!-- PDF page 07 -->\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| userId | 身份证号 | 无 | 是 |\n| password | 秘密 | 无 | 是 |\n| type | 用户类型 | 无 | 是 |\n| name | 姓名 | 无 | 是 |\n| defaultRegion | 默认地区 | 无 | 是 |\n| phoneNumber | 手机号 | 无 | 否 |\n| address | 详细地址 | 无 | 否 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n#### 2. 手机号登录：\n\n要求：\n\n- 请求url ：/user/loginByPhone\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| phoneNumber | 手机号 | 无 | 是 |\n| password | 秘密 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 返回数据<br>{token, name, | 无 | 是 |\n\n<!-- PDF page 08 -->\ntype, userId}\n\n#### 3. 身份证号登录：\n\n要求：\n\n- 请求url ：/user/loginByCardId\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| userId | 身份证号 | 无 | 是 |\n| password | 秘密 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 返回数据<br>{token, name,<br>type, userId} | 无 | 是 |\n\n#### 4. 修改个人信息：\n\n要求：\n\n- 请求url ：/user/updateInfo\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| defaultRegion | 默认地区 | 无 | 是 |\n| phoneNumber | 手机号 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n\n<!-- PDF page 09 -->\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n| --- | --- | --- | --- |\n\n#### 5. 获取个人信息：\n\n要求：\n\n- 请求url ：/user/getInfo\n\n- 请求方式：get\n\n- 参数类型：json\n\n请求参数：\n\n无\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中返回<br>的个人信息，<br>包括：{name,<br>defaultRegion,<br>phoneNumber,<br>Type,address} | 无 | 是 |\n\n#### 6. 修改密码：\n\n要求：\n\n- 请求url ：/user/updatePwd\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| oldPwd | 旧密码 | 无 | 是 |\n| newPwd | 新密码 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n|  |  | - 5 - |  |\n\n<!-- PDF page 10 -->\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| --- | --- | --- | --- |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n#### 7. 管理员删除某个用户账户：\n\n要求：\n\n- 请求url ：/user/delete\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| userId | Id{已加密} | 无 | 是 |\n| phoneNumber | 身份证号 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n#### 8.地区获取：\n\n要求：\n\n- 请求url ：/region/allInfo\n\n- 请求方式：get\n\n- 参数类型：json\n\n请求参数：\n\n无\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n\n<!-- PDF page 11 -->\n| msg | 接口信息 | 无 | 是 |\n| --- | --- | --- | --- |\n| data | 数据库中返回<br>的个人信息，<br>包括：<br>{regionId,<br>province, area,<br>,testLocation} | 无 | 是 |\n\n#### 9.日志查询：\n\n要求：\n\n- 请求url ：/user/LogCheck\n\n- 请求方式：get\n\n- 参数类型：json\n\n请求参数：\n\n无\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中返回<br>的个人信息，<br>包括：{id,<br>userId,<br>userAction,<br>createTime} | 无 | 是 |\n\nService 接口：\n\npublic boolean register(UserInfo userInfo)：\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| userInfo | 注册对象 | UserInfo | 无 | 是 |\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| true/false | 数据库操作结<br>果 | boolean | 无 | 是 |\n\n<!-- PDF page 12 -->\npublic Map<String, String> loginByCardId(Map<String,String> map)：\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| map | 登录对象 | Map<String,String> | 无 | 是 |\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 返回登录结果 | 数据库操作结<br>果 | Map<String,<br>String> | 无 | 是 |\n\npublic Map<String, String> loginByPhoneNumber(Map<String,String> map)：\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| map | 登录对象 | Map<String,String> | 无 | 是 |\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 返回登录结果 | 数据库操作结<br>果 | Map<String,<br>String> | 无 | 是 |\n\npublic boolean updateUserInfo(Map<String,String> map)：\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| map | 更新用户数据 | Map<String,String> | 无 | 是 |\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| True/false | 数据库操作结<br>果 | boolean | 无 | 是 |\n\npublic boolean updateUserType(Map<String,String> map)：\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| map | 更新用户类型 | Map<String,String> | 无 | 是 |\n\n返回参数：\n\n数据\n\n说明\n\n类型\n\n备注\n\n是否必填\n\n<!-- PDF page 13 -->\n| True/false | 数据库操作结<br>果 | boolean | 无 | 是 |\n| --- | --- | --- | --- | --- |\n\npublic Map<String, String> getInfo()：\n\n请求参数\n\n无\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 返回搜寻结果<br>数据 | 数据库操作结<br>果 | Map<String,<br>String> | 无 | 是 |\n\npublic boolean updatePwd(Map<String,String> map)：\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| map | 更新密码 | Map<String,String> | 无 | 是 |\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| True/false | 数据库操作结<br>果 | boolean | 无 | 是 |\n\npublic List<UserInfo> getAllUserInfo();\n\n请求参数\n\n无\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 拿到用户数据 | 数据库操作结<br>果 | List<UserInfo> | 无 | 是 |\n\npublic boolean deleteUserInfo(Map<String,String> map)：\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| map | 删除用户 | Map<String,String> | 无 | 是 |\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| True/false | 数据库操作结 | boolean | 无 | 是 |\n\n<!-- PDF page 14 -->\n果\n\n### 2.2.2 信息传输模块\n\n#### 1. 提交试剂瓶信息 及对应 志愿者Id：\n\n要求：\n\n- 请求url ：/reagent/Info\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| volunteerId | 志愿者id | 无 | 是 |\n| samplingTime | 样本时间 | 无 | 是 |\n| samplingPlace | 样本检测地 | 无 | 是 |\n| reagentBottleId | 试剂瓶id | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n#### 2. 提交试剂瓶对应的核酸检测用户信息：\n\n要求：\n\n- 请求url ：/reagent/UserInfo\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| reagentBottleId | 试剂瓶id | 该两个字段可<br>上传多个 | 是 |\n| userId | 用户id | 该两个字段可<br>上传多个 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n|  |  | - 10 - |  |\n\n<!-- PDF page 15 -->\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| --- | --- | --- | --- |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数： | 无 | 是 |\n\n#### 3.用户对于检测结果的查询\n\n要求：\n\n- 请求url ：/result/check\n\n- 请求方式：get\n\n- 参数类型：json\n\n请求参数：\n\n无\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中返回的<br>个人信息，包<br>括：<br>{reagentBottleId,<br>samplingTime,<br>institution,<br>result} | 无 | 是 |\n\n#### 4. 医护人员进行检测结果的单个上传：\n\n要求：\n\n- 请求url ：/result/doctorSend/one\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| reagentBottleId | 试剂瓶Id | 无 | 是 |\n| samplingTime | 样本时间 | 无 | 是 |\n| institution | 检测机构 | 无 | 是 |\n| result | 结果 | 无 | 是 |\n\n返回参数：\n\n<!-- PDF page 16 -->\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n#### 5.管理员进行检测结果的修改：\n\n要求：\n\n- 请求url ：/result/managerUpdate\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| reagentBottleId | 试剂瓶Id | 无 | 是 |\n| samplingTime | 样本时间 | 无 | 是 |\n| institution | 检测机构 | 无 | 是 |\n| result | 结果 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n#### 6.管理员查询某个人的检测结果：\n\n要求：\n\n- 请求url ：/reagent/ManagerGetResult\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| userId | Id(已加密) | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200 | 是 |\n\n<!-- PDF page 17 -->\n|  |  | 失败：其他 |  |\n| --- | --- | --- | --- |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中返回的<br>个人信息，包<br>括：<br>{reagentBottleId,<br>samplingTime,<br>institution,<br>result} | 无 | 是 |\n\n#### 7.管理员查看核酸检测结果：\n\n要求：\n\n- 请求url ：/reagent/Allresult\n\n- 请求方式：get\n\n- 参数类型：json\n\n请求参数：\n\n无\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中返回的<br>个人信息，包<br>括：<br>{reagentBottleId,<br>samplingTime,<br>institution,<br>result} | 无 | 是 |\n\n#### 8.管理员查看核酸检测结果：\n\n要求：\n\n- 请求url ：/reagent/Allresult\n\n- 请求方式：get\n\n- 参数类型：json\n\n请求参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n|  |  | - 13 - |  |\n\n<!-- PDF page 18 -->\nreagenBottleId\n\n试剂瓶id\n\n无\n\n是\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库修改行<br>数 | 无 | 是 |\n\nService:\n\n--ReagentResultService:\n\n/* 用户对于检测结果的查询 */\n\npublic List<ReagentResult> checkTestResultById():\n\n请求参数\n\n无\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 返回检测结果 | 数据库操作结<br>果 | List<ReagentResult> | 无 | 是 |\n\n/* 医护人员进行检测结果的单个上传 */\n\npublic boolean saveTestResultOnce(ReagentResult reagentResult);\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| reagentResult | 保存核酸检测<br>结果 | ReagentResult | 无 | 是 |\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| True/false | 数据库操作结<br>果 | boolean | 无 | 是 |\n\n/* 医护人员进行检测结果的批量上传 */\n\npublic boolean saveTestResultBatch(List<ReagentResult> reagentResultList)：\n\n请求参数\n\n<!-- PDF page 19 -->\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| reagentResultList | 保存核酸检<br>测结果 | List<ReagentResult> | 无 | 是 |\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| True/false | 数据库操作结<br>果 | boolean | 无 | 是 |\n\n/* 管理员进行检测结果的修改 */\n\npublic boolean resultManage(ReagentResult reagentResult);\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| reagentResult | 结果修改 | ReagentResult | 无 | 是 |\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| True/false | 数据库操作结<br>果 | boolean | 无 | 是 |\n\npublic List<ReagentResult> getResultByIdForManager(Map<String,String> map);\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| map | 管理员获得结<br>果 | Map<String,String> | 无 | 是 |\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 返回核酸结果 | 数据库操作结<br>果 | List<ReagentResult> | 无 | 是 |\n\npublic List<ReagentResult> getAllResult()：\n\n请求参数\n\n无\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 返回所有核酸<br>结果 | 拿到所有结果 | List<ReagentResult> | 无 | 是 |\n\n<!-- PDF page 20 -->\npublic boolean deleteResult(String bottleId);\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| bottleId | 删除结果 | String | 无 | 是 |\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| True/false | 数据库操作结<br>果 | boolean | 无 | 是 |\n\nReagentUserService ：\n\n/* 提交试剂瓶对应的核酸检测用户信息 */\n\npublic boolean saveReagentUserInfo(List<ReagentUser> map);\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| map | 保存用户信息 | List<ReagentUser> | 无 | 是 |\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| True/false | 数据库操作结<br>果 | boolean | 无 | 是 |\n\n// 地区信息\n\npublic List<Region> getAllRegionInfo();\n\n请求参数\n\n无\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| True/false | 数据库操作结<br>果 | List<Region> | 无 | 是 |\n\nSamplingInfoService\n\n/* 提交试剂瓶信息 及对应 志愿者Id */\n\npublic boolean saveSampleInfo(SamplingInfo samplingInfo)：\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| samplingInfo | 保存用户信息 | SamplingInfo | 无 | 是 |\n\n<!-- PDF page 21 -->\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| True/false | 数据库操作结<br>果 | boolean | 无 | 是 |\n\n### 2.2.3 申请模块\n\n前后端接口\n\n用户申请核酸检测\n\n要求：\n\n- 请求url ：/apply/test/create\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| userId | 身份证号 | 无 | 是 |\n| testLocation | 检测地点 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n用户查看核酸检测申请\n\n要求：\n\n- 请求url：/apply/test/retrieve\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| userId | 身份证号 | 无 | 是 |\n\n<!-- PDF page 22 -->\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data |  | 无 | 是 |\n\ndata：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| testLocation | 检测地点 | 无 | 是 |\n| QrCode | 二维码 | 无 | 是 |\n\n用户提出志愿者申请\n\n要求：\n\n- 请求url：/apply/volunteer/create\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| userId | 身份证号 | 无 | 是 |\n| volunteerLocation | 志愿地点 | 无 | 是 |\n| volunteerTime | 志愿时间 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n用户修改志愿者申请\n\n要求：\n\n- 请求url:：/apply/volunteer/update\n\n- 请求方式：post\n\n- 参数类型：json\n\n<!-- PDF page 23 -->\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| id | 志愿信息唯一<br>id | 无 | 是 |\n| volunteerLocation | 志愿地点 | 无 | 是 |\n| volunteerTime | 志愿时间 | 格 式 为 \"yyyy-<br>MM-dd\" | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n用户撤回志愿者申请\n\n要求：\n\n- 请求url：/apply/volunteer/delete\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| id | 志愿信息唯一<br>id | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n用户查看志愿者申请\n\n要求：\n\n- 请求url：/apply/volunteer/retrieve\n\n- 请求方式：post\n\n<!-- PDF page 24 -->\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| userId | 身份证号 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data |  | 无 | 是 |\n\ndata：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| id | 志愿信息唯一<br>id | 无 | 是 |\n| name | 用户姓名 | 无 | 是 |\n| volunteerLocation | 志愿地点 | 无 | 是 |\n| volunteerTime | 志愿时间 | 格 式 为 \"yyyy-<br>MM-dd\" | 是 |\n| state | 申请状态 | 待定，同意，拒<br>绝 | 是 |\n\n审批员查看志愿者申请\n\n要求：\n\n- 请求url：/approval/volunteerApply/retrieve\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| approvalId | 身份证号 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data |  | 无 | 是 |\n\n<!-- PDF page 25 -->\ndata：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| id | 志愿信息唯一<br>id | 无 | 是 |\n| name | 用户姓名 | 无 | 是 |\n| volunteerLocation | 志愿地点 | 无 | 是 |\n| volunteerTime | 志愿时间 | 格 式 为 \"yyyy-<br>MM-dd\" | 是 |\n| state | 申请状态 | 待定，同意，拒<br>绝 | 是 |\n\n审批员处理志愿者申请\n\n要求：\n\n- 请求url：/approval/volunteerApply/handle\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| approvalId | 身份证号 | 无 | 是 |\n| state | 申请状态 | 同意，拒绝 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\nService 层中接口类\n\nApplyTestService\n\nint create(String userId, String testLocation)\n\n请求参数\n\n<!-- PDF page 26 -->\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| userId | 身份证号 | String | 无 | 是 |\n| testLocation | 检测地点 | String | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nList<UserApplyTest> retrieve(String userId)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| userId | 身份证号 | String | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 无 | UserApplyTest | 无 | 是 |\n\nApplyVolunteerService\n\nint create(String userId, String volunteerLocation, String volunteerTime)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| userId | 身份证号 | String | 无 | 是 |\n| volunteerLocation | 志愿地点 | String | 无 | 是 |\n| volunteerTime | 志愿时间 | String | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nint delete(int id)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| id | 志愿信息唯一<br>id | Int | 无 | 是 |\n\n<!-- PDF page 27 -->\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nList<UserApplyVolunteer> userRetrieve(String userId)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| userId | 身份证号 | String | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 无 | UserApplyVolunteer | 无 | 是 |\n\nint userUpdate(int id, String volunteerLocation, String volunteerTime)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| id | 志愿信息唯一<br>id | Int | 无 | 是 |\n| volunteerLocation | 志愿地点 | String | 无 | 是 |\n| volunteerTime | 志愿时间 | String | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nList<UserApplyVolunteer> approvalRetrieve(String approvalId)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| approvalId | 审核员id | Int | 无 | 是 |\n| volunteerLocation | 志愿地点 | String | 无 | 是 |\n| volunteerTime | 志愿时间 | String | 无 | 是 |\n\n返回参数：\n\n<!-- PDF page 28 -->\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 无 | UserApplyVolunteer | 无 | 是 |\n\nint approvalUpdate(int id, String state)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| id | 志愿信息唯一<br>id | Int | 无 | 是 |\n| State | 志愿状态 | String | 同意或者拒绝 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 无 | UserApplyVolunteer | 无 | 是 |\n\nDao 层中接口类\n\nApplyVolunteerDao\n\nint create(ApplyVolunteer applyVolunteer)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| applyVolunteer | 无 | ApplyVolunteer | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nList<UserApplyTest> retrieve(String userId)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| userId | 身份证号 | String | 无 | 是 |\n| 返回参数： |  |  |  |  |\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n|  |  | - 24 - |  |  |\n\n<!-- PDF page 29 -->\n无\n\n无\n\nUserApplyTest\n\n无\n\n是\n\nApplyVolunteerDao\n\nint create(String userId, String volunteerLocation, String volunteerTime)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| userId | 身份证号 | String | 无 | 是 |\n| volunteerLocation | 志愿地点 | String | 无 | 是 |\n| volunteerTime | 志愿时间 | String | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nint delete(int id)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| id | 志愿信息唯一<br>id | Int | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nList<UserApplyVolunteer> userRetrieve(String userId)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| userId | 身份证号 | String | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 无 | UserApplyVolunteer | 无 | 是 |\n\n<!-- PDF page 30 -->\nint userUpdate(int id, String volunteerLocation, String volunteerTime)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| id | 志愿信息唯一<br>id | Int | 无 | 是 |\n| volunteerLocation | 志愿地点 | String | 无 | 是 |\n| volunteerTime | 志愿时间 | String | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nint selectApprovalRegion(String userId)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| userId | 用户id | String | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 用户默认地区<br>编号 | Int | 无 | 是 |\n\nList<UserApplyVolunteer> approvalRetrieve(Integer defaultRegion)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| defaultRegion | 用户默认id | Int | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 无 | UserApplyVolunteer | 无 | 是 |\n\nint approvalUpdate(int id, String state)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| id | 志愿信息唯一 | Int | 无 | 是 |\n\n<!-- PDF page 31 -->\n|  | id |  |  |  |\n| --- | --- | --- | --- | --- |\n| State | 志愿状态 | String | 同意或者拒绝 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 无 | UserApplyVolunteer | 无 | 是 |\n\n### 2.2.4 公告模块\n\n前后端接口\n\n用户查看管理员发布的公告\n\n要求：\n\n- 请求url ：/user/notice/manager\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数：无\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data |  | 无 | 是 |\n\ndata：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| title | 公告标题 | 无 | 是 |\n| notice | 公告内容 | 无 | 是 |\n| publishTime | 发布时间 | 格 式 为 \"yyyy-<br>mm-dd<br>hh:mm:ss\" | 是 |\n\n用户查看审核员发布的公告\n\n要求：\n\n<!-- PDF page 32 -->\n- 请求url ：/user/notice/approvalr\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| userId | 身份证号 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data |  | 无 | 是 |\n\ndata：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| title | 公告标题 | 无 | 是 |\n| notice | 公告内容 | 无 | 是 |\n| publishTime | 发布时间 | 格 式 为 \"yyyy-<br>mm-dd<br>hh:mm:ss\" | 是 |\n\n志愿者查看审核员发布的公告\n\n要求：\n\n- 请求url ：/volunteer/notice/approval\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| userId | 身份证号 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data |  | 无 | 是 |\n\ndata：\n\n<!-- PDF page 33 -->\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| title | 公告标题 | 无 | 是 |\n| notice | 公告内容 | 无 | 是 |\n| publishTime | 发布时间 | 格 式 为 \"yyyy-<br>mm-dd<br>hh:mm:ss\" | 是 |\n\n审核员创建公告\n\n要求：\n\n- 请求url ：/approval/notice/create\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| approvalId | 身份证号 | 无 | 是 |\n| title | 公告标题 | 无 | 是 |\n| notice | 公告内容 | 无 | 是 |\n| onlyForVolunteer | 是否为志愿者 | 是（只能给志愿<br>者看）或者否<br>（给所有人看） | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n审核员修改公告\n\n要求：\n\n- 请求url ：/approval/notice/update\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n|  |  | - 29 - |  |\n\n<!-- PDF page 34 -->\n| Id | 公告唯一ID | 无 | 是 |\n| --- | --- | --- | --- |\n| title | 公告标题 | 无 | 是 |\n| notice | 公告内容 | 无 | 是 |\n| onlyForVolunteer | 是否为志愿者 | 是（只能给志愿<br>者看）或者否<br>（给所有人看） | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n审核员删除公告\n\n要求：\n\n- 请求url ：/approval/notice/delete\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| Id | 公告唯一ID | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n审核员查看自己发布的公告\n\n要求：\n\n- 请求url ：/approval/notice/retrieve\n\n- 请求方式：post\n\n- 参数类型：json\n\n<!-- PDF page 35 -->\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| approvalId | 身份证号 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data |  | 无 | 是 |\n\ndata：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| Id | 公告唯一ID | 无 | 是 |\n| title | 公告标题 | 无 | 是 |\n| notice | 公告内容 | 无 | 是 |\n| publishTime | 发布时间 | 格 式 为 \"yyyy-<br>mm-dd<br>hh:mm:ss\" | 是 |\n| onlyForVolunteer | 是否为志愿者 | 是（只能给志愿<br>者看）或者否<br>（给所有人看） | 是 |\n\n管理员创建公告\n\n要求：\n\n- 请求url ：/manager/notice/create\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| managerId | 身份证号 | 无 | 是 |\n| title | 公告标题 | 无 | 是 |\n| notice | 公告内容 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n\n<!-- PDF page 36 -->\n| msg | 接口信息 | 无 | 是 |\n| --- | --- | --- | --- |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n管理员修改公告\n\n要求：\n\n- 请求url ：/manager/notice/update\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| Id | 公告唯一ID | 无 | 是 |\n| title | 公告标题 | 无 | 是 |\n| notice | 公告内容 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n管理员删除公告\n\n要求：\n\n- 请求url ：/manager/notice/delete\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| Id | 公告唯一ID | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n\n<!-- PDF page 37 -->\n| msg | 接口信息 | 无 | 是 |\n| --- | --- | --- | --- |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n管理员查看自己发布的公告\n\n要求：\n\n- 请求url ：/approval/notice/retrieve\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| approvalId | 身份证号 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data |  | 无 | 是 |\n\ndata：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| Id | 公告唯一ID | 无 | 是 |\n| title | 公告标题 | 无 | 是 |\n| notice | 公告内容 | 无 | 是 |\n| publishTime | 发布时间 | 格 式 为 \"yyyy-<br>mm-dd<br>hh:mm:ss\" | 是 |\n\nService 层中接口类\n\nUserNoticeService\n\nList<NoticeForUser> fromManager()\n\n请求参数：无\n\n<!-- PDF page 38 -->\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 公告相关信息 | NoticeForUser | 无 | 是 |\n\nList<NoticeForUser> fromApproval(String userId, String isVolunteer)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| userId | 身份证号 | String | 无 | 是 |\n| isVolunteer | 是否为志愿者 | String | “0”或者“1” | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 公告相关信息 | NoticeForUser | 无 | 是 |\n\nApprovalNoticeService\n\nint create(String approvalId, String title, String notice, String onlyForVolunteer);\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| approvalId | 身份证号 | String | 无 | 是 |\n| title | 公告标题 | String | 无 | 是 |\n| notice | 公告内容 | String | 无 | 是 |\n| onlyForVolunteer | 是否只提供给<br>志愿者 | String | “0”或者“1” | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nint update(int id, String title, String notice, String onlyForVolunteer);\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| id | 公告唯一id | Int | 无 | 是 |\n| title | 公告标题 | String | 无 | 是 |\n\n<!-- PDF page 39 -->\n| notice | 公告内容 | String | 无 | 是 |\n| --- | --- | --- | --- | --- |\n| onlyForVolunteer | 是否只提供给<br>志愿者 | String | “0”或者“1” | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nint delete(int id)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| id | 公告唯一id | Int | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nList<ApprovalNoticeForApproval> retrieve(String approvalId)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| approvalId | 审核员id | String | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 无 | ApprovalNoticeForApproval | 无 | 是 |\n\nManagerNoticeService\n\nint create(String approvalId, String title, String notice)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| approvalId | 身份证号 | String | 无 | 是 |\n| title | 公告标题 | String | 无 | 是 |\n| notice | 公告内容 | String | 无 | 是 |\n\n<!-- PDF page 40 -->\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nint update(int id, String title, String notice)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| id | 公告唯一id | Int | 无 | 是 |\n| title | 公告标题 | String | 无 | 是 |\n| notice | 公告内容 | String | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nint delete(int id)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| id | 公告唯一id | Int | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nList< ManagerNoticeForManager> retrieve(String managerId)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| managerId | 管理员id | String | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 无 | ManagerNoticeForManager | 无 | 是 |\n\n<!-- PDF page 41 -->\nDao 层中接口类\n\nUserNoticeDao\n\nList<NoticeForUser> fromManager()\n\n请求参数：无\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 公告相关信息 | NoticeForUser | 无 | 是 |\n\nint selectUserRegion(String userId)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| userId | 用户id | String | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 公告相关信息 | NoticeForUser | 无 | 是 |\n\nList<NoticeForUser> fromApproval(int defaultRegion, String isVolunteer)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| defaultRegion | 用户默认地区 | Int | 无 | 是 |\n| isVolunteer | 是否为志愿者 | String | “0”或者“1” | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 公告相关信息 | NoticeForUser | 无 | 是 |\n\n<!-- PDF page 42 -->\nApprovalNoticeDao\n\nint create(ApprovalNotice approvalNotice)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| approvalNotice | 无 | ApprovalNotice | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nint update(int id, String title, String notice, Date publishTime, String\n\nonlyForVolunteer);\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| id | 公告唯一id | Int | 无 | 是 |\n| title | 公告标题 | String | 无 | 是 |\n| notice | 公告内容 | String | 无 | 是 |\n| publishTime | 发布时间 | Date | 格式为\" yyyy-<br>MM-dd<br>HH:mm:ss \" | 是 |\n| onlyForVolunteer | 是否只提供给<br>志愿者 | String | “0”或者“1” | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nint delete(int id)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| id | 公告唯一id | Int | 无 | 是 |\n\n返回参数：\n\n<!-- PDF page 43 -->\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nList< ManagerNoticeForManager > retrieve(String managerId)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| managerId | 管理员id | String | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 无 | ManagerNoticeForManager | 无 | 是 |\n\n# 第三章 业务对象及相互关系\n\n## 3.1 用户信息管理模块类图\n\n![PDF page 43 image](软件设计文档_assets/page-043-image-01.png)\n\n<!-- PDF page 44 -->\n## 3.2 信息传输模块类图\n\n![PDF page 44 image](软件设计文档_assets/page-044-image-01.png)\n\n![PDF page 44 image](软件设计文档_assets/page-044-image-02.jpeg)\n\n## 3.3 申请模块类图\n\n![PDF page 44 image](软件设计文档_assets/page-044-image-03.png)\n\n<!-- PDF page 45 -->\n![PDF page 45 image](软件设计文档_assets/page-045-image-01.jpeg)\n\n## 3.4 公告类图\n\n![PDF page 45 image](软件设计文档_assets/page-045-image-02.jpeg)\n\n![PDF page 45 image](软件设计文档_assets/page-045-image-03.jpeg)\n\n<!-- PDF page 46 -->\n![PDF page 46 image](软件设计文档_assets/page-046-image-01.png)\n\n# 第四章 设计模式\n\n## 4.1 面向接口而非实现进行编程\n\n![PDF page 46 image](软件设计文档_assets/page-046-image-02.png)\n\nController 层调用的是service 层的接口而非实现，将接口和实现相分离，封装不稳定的\n\n实现，暴露稳定的接口。上游系统面向接口而非实现编程，不依赖不稳定的实现细节，这样\n\n当实现发生变化的时候，上游系统的代码基本不需要改动，以此来降低耦合性，提高扩展性。\n\n## 4.2 多用接口、组合和委托代替继承\n\nService 层的实现类需要使用到dao 层的类，因此使用组合代替继承，加强类的扩展性，\n\n实现高内聚低耦合。\n\n## 4.3 单一职责原则\n\n将整体的业务逻辑拆分成四个模块，各个模块又根据具体业务的不同，拆分成若干个\n\ncontroller 及其对应的service，确保一个类只干一件事或者一类事，降低类的复杂度，提高\n\n<!-- PDF page 47 -->\n类的可读性，提高系统的可维护性，降低变更引起的风险。\n\n## 4.4 接口隔离原则\n\nController 层中每一个类中的每一个接口只负责一件事情，将臃肿庞大的接口分解为多\n\n个粒度小的接口，可以预防外来变更的扩散，提高系统的灵活性和可维护性。接口隔离提高\n\n了系统的内聚性，减少了对外交互，降低了系统的耦合性。\n\n## 4.5 迪米特法则\n\nController 层最终的目的就是实现对数据库的增删改查操作，也就是调用dao 层中与数\n\n据库交互的类，但为了降低类之间的耦合度，引入了service 层，增加了中介类，将调用dao\n\n层的操作统统交给service 层，而提高了类的可复用率和系统的扩展性。\n\n## 4.6 责任链模式\n\n![PDF page 47 image](软件设计文档_assets/page-047-image-01.jpeg)\n\nSecurity 中的认证过滤器使用了责任链模式，为了避免请求发送者与多个请求处理者耦\n\n合在一起，于是将所有请求的过滤者通过前一对象记住其下一个对象的引用而连成一条链；\n\n当有请求发生时，就沿着这条过滤链传递，直到有对象处理它为止。责任链降低了对象之间\n\n的耦合度，增强了系统的可扩展性，增强了给对象指派职责的灵活性，简化了对象之间的连\n\n接。\n\n<!-- PDF page 48 -->\n## 4.7 享元模式\n\n![PDF page 48 image](软件设计文档_assets/page-048-image-01.png)\n\n此次项目中，我们接口返回的实体是commonResult, 其中如果每一个接口都要new 的\n\n话，会导致内存的爆满，因为如果大量的访问进入的话，会导致大量新的对象，而这些对象\n\n基本相同。整理使用享元模式，构建享元池，防止常用的公共的对象重复创建。此设计模式\n\n在访问量少的情况下表现不是明显。如果在大量的访问量进来后对有很好的反应。并且会随\n\n着访问量的增大与之前相比效果的差异越来愈大。\n\n# 第五章 数据库设计\n\n使用的是MySQL 数据库，新建数据库名为NATMS，在数据库中一共建立了十张表格，\n\n分别为用户信息表、核酸检测申请表、志愿服务申请表、地区编号表、审核员公告表、管理\n\n员公告表、用户接种信息表、试剂瓶对应用户表、试剂瓶检测结果表、采样信息表\n\n<!-- PDF page 49 -->\n![PDF page 49 image](软件设计文档_assets/page-049-image-01.png)\n\n# 第六章 原型设计\n\n## 6.1 普通用户部分\n\n### 6.1.1 首页\n\n![PDF page 49 image](软件设计文档_assets/page-049-image-02.jpeg)\n\n<!-- PDF page 50 -->\n### 6.1.2 切换用户页面\n\n![PDF page 50 image](软件设计文档_assets/page-050-image-01.jpeg)\n\n### 6.1.3 修改密码\n\n![PDF page 50 image](软件设计文档_assets/page-050-image-02.png)\n\n### 6.1.4 查看个人信息\n\n<!-- PDF page 51 -->\n![PDF page 51 image](软件设计文档_assets/page-051-image-01.png)\n\n### 6.1.5 修改个人信息\n\n![PDF page 51 image](软件设计文档_assets/page-051-image-02.png)\n\n### 6.1.6 核酸结果查看\n\n<!-- PDF page 52 -->\n![PDF page 52 image](软件设计文档_assets/page-052-image-01.png)\n\n### 6.1.7 核酸检测预约\n\n![PDF page 52 image](软件设计文档_assets/page-052-image-02.jpeg)\n\n### 6.1.8 志愿者申请\n\n<!-- PDF page 53 -->\n![PDF page 53 image](软件设计文档_assets/page-053-image-01.png)\n\n## 6.2 医护人员部分\n\n### 6.2.1 上传核酸检测结果\n\n![PDF page 53 image](软件设计文档_assets/page-053-image-02.png)\n\n## 6.3 志愿者部分\n\n### 6.3.1 志愿者主页\n\n<!-- PDF page 54 -->\n![PDF page 54 image](软件设计文档_assets/page-054-image-01.jpeg)\n\n## 6.4 审批员部分\n\n### 6.4.1 审批志愿者申请\n\n![PDF page 54 image](软件设计文档_assets/page-054-image-02.png)\n\n### 6.4.2 发布公告主页\n\n<!-- PDF page 55 -->\n![PDF page 55 image](软件设计文档_assets/page-055-image-01.png)\n\n### 6.4.3 新增公告\n\n![PDF page 55 image](软件设计文档_assets/page-055-image-02.png)\n\n### 6.4.4 修改公告\n\n<!-- PDF page 56 -->\n![PDF page 56 image](软件设计文档_assets/page-056-image-01.png)\n\n## 6.5 管理员部分\n\n### 6.5.1 管理用户\n\n![PDF page 56 image](软件设计文档_assets/page-056-image-02.png)\n\n### 6.5.2 管理核酸检测结果\n\n<!-- PDF page 57 -->\n![PDF page 57 image](软件设计文档_assets/page-057-image-01.png)\n\n### 6.5.3 发布公告主页\n\n![PDF page 57 image](软件设计文档_assets/page-057-image-02.png)\n\n### 6.5.4 新增公告\n\n<!-- PDF page 58 -->\n![PDF page 58 image](软件设计文档_assets/page-058-image-01.png)\n\n### 6.5.5 修改公告\n\n![PDF page 58",
+    "modules": [
+      {
+        "id": "M1",
+        "name": "用户信息管理模块类图",
+        "goal": "![PDF page 43 image](软件设计文档_assets/page-043-image-01.png)",
+        "priority": "P1",
+        "acceptance": [
+          "满足「用户信息管理模块类图」职责：![PDF page 43 image](软件设计文档_assets/page-043-image-01.png)"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M2",
+        "name": "信息传输模块类图",
+        "goal": "![PDF page 44 image](软件设计文档_assets/page-044-image-01.png)",
+        "priority": "P1",
+        "acceptance": [
+          "满足「信息传输模块类图」职责：![PDF page 44 image](软件设计文档_assets/page-044-image-01.png)"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M3",
+        "name": "申请模块类图",
+        "goal": "![PDF page 44 image](软件设计文档_assets/page-044-image-03.png)",
+        "priority": "P1",
+        "acceptance": [
+          "满足「申请模块类图」职责：![PDF page 44 image](软件设计文档_assets/page-044-image-03.png)"
+        ],
+        "deps": []
+      }
+    ],
+    "constraints": [],
+    "created_at": "2026-12-08T08:33:03",
+    "updated_at": "2026-12-08T11:17:24",
+    "revision": 3,
+    "content_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5"
+  },
+  "SP22": {
+    "id": "SP22",
+    "name": "软件设计文档.md",
+    "summary": "<!-- Converted from 软件设计文档.pdf; original PDF retained. -->",
+    "body": "<!-- Converted from 软件设计文档.pdf; original PDF retained. -->\n\n<!-- PDF page 01 -->\n![PDF page 1 image](软件设计文档_assets/page-001-image-01.jpeg)\n\n# 《高级实践》软件设计说明书\n\n## 核酸检测管理系统\n\n![PDF page 1 image](软件设计文档_assets/page-001-image-02.jpeg)\n\n学 院\n\n智能与计算学部\n\n专 业\n\n软件工程\n\n年 级\n\n2019 级\n\n组 长\n\n林剑泓\n\n组 员 唐涛、杜宇轩、董自硕\n\n2022 年 4 月 26 日\n\n<!-- PDF page 02 -->\n目录\n\n第一章 软件架构设计 ....................................................... - 1 -\n\n- 1.1 技术栈说明 ....................................................................... - 1 -\n\n- 1.2 部署架构图 ....................................................................... - 1 -\n\n第二章 软件分层和接口说明 ........................................... - 2 -\n\n- 2.1 软件分层 .......................................................................... - 2 -\n\n- 2.2 接口说明 .......................................................................... - 2 -\n\n- 2.2.1 用户信息管理模块 .................................................................... - 2 -\n\n- 2.2.2 信息传输模块 ........................................................................... - 10 -\n\n- 2.2.3 申请模块 .................................................................................... - 17 -\n\n- 2.2.4 公告模块 .................................................................................... - 27 -\n\n第三章 业务对象及相互关系 ......................................... - 39 -\n\n- 3.1 用户信息管理模块类图 ................................................. - 39 -\n\n- 3.2 信息传输模块类图 ......................................................... - 40 -\n\n- 3.3 申请模块类图 ................................................................. - 40 -\n\n- 3.4 公告类图 ......................................................................... - 41 -\n\n第四章 设计模式 ............................................................. - 42 -\n\n- 4.1 面向接口而非实现进行编程 ......................................... - 42 -\n\n- 4.2 多用接口、组合和委托代替继承 ................................. - 42 -\n\n- 4.3 单一职责原则 ................................................................. - 42 -\n\n- 4.4 接口隔离原则 ................................................................. - 43 -\n\n<!-- PDF page 03 -->\n- 4.5 迪米特法则 ..................................................................... - 43 -\n\n- 4.6 责任链模式 ..................................................................... - 43 -\n\n- 4.7 享元模式 ......................................................................... - 44 -\n\n第五章 数据库设计 ......................................................... - 44 -\n\n第六章 原型设计 .............................................................. - 45 -\n\n- 6.1 普通用户部分 ................................................................ - 45 -\n\n- 6.1.1 首页 ............................................................................................ - 45 -\n\n- 6.1.2 切换用户页面 .......................................................................... - 46 -\n\n- 6.1.3 修改密码 ................................................................................... - 46 -\n\n- 6.1.4 查看个人信息 .......................................................................... - 46 -\n\n- 6.1.5 修改个人信息 .......................................................................... - 47 -\n\n- 6.1.6 核酸结果查看 .......................................................................... - 47 -\n\n- 6.1.7 核酸检测预约 .......................................................................... - 48 -\n\n- 6.1.8 志愿者申请 .............................................................................. - 48 -\n\n- 6.2 医护人员部分 ................................................................ - 49 -\n\n- 6.2.1 上传核酸检测结果 ................................................................. - 49 -\n\n- 6.3 志愿者部分 .................................................................... - 49 -\n\n- 6.3.1 志愿者主页 .............................................................................. - 49 -\n\n- 6.4 审批员部分 .................................................................... - 50 -\n\n- 6.4.1 审批志愿者申请 ..................................................................... - 50 -\n\n- 6.4.2 发布公告主页 ........................................................................... - 50 -\n\n- 6.4.3 新增公告 ................................................................................... - 51 -\n\n<!-- PDF page 04 -->\n|  | 6.4.4 修改公告 ................................................................................... - 51 - |\n| --- | --- |\n| 6.5 | 管理员部分 .................................................................... - 52 - |\n|  | 6.5.1 管理用户 ................................................................................... - 52 - |\n|  | 6.5.2 管理核酸检测结果 ................................................................. - 52 - |\n|  | 6.5.3 发布公告主页 .......................................................................... - 53 - |\n|  | 6.5.4 新增公告 ................................................................................... - 53 - |\n|  | 6.5.5 修改公告 ................................................................................... - 54 - |\n|  | 6.5.6 查看日志 ................................................................................... - 54 - |\n\n<!-- PDF page 05 -->\n# 第一章 软件架构设计\n\n## 1.1 技术栈说明\n\n前端技术栈：vue axios vuex vue-router mockjs element-ui\n\n后端技术栈：springcloudAlibaba、nacos、sentinel、openfeign, gateway、springsecurity、\n\nmybatis mockmvc MySQL Redis\n\n微信小程序技术栈：小程序框架、小程序组件、小程序API、db-json\n\n## 1.2 部署架构图\n\n![PDF page 5 image](软件设计文档_assets/page-005-image-01.jpeg)\n\n<!-- PDF page 06 -->\n# 第二章 软件分层和接口说明\n\n## 2.1 软件分层\n\n![PDF page 6 image](软件设计文档_assets/page-006-image-01.jpeg)\n\n## 2.2 接口说明\n\n### 2.2.1 用户信息管理模块\n\n#### 1. 用户注册：\n\n要求：\n\n- 请求url ：/user/register\n\n<!-- PDF page 07 -->\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| userId | 身份证号 | 无 | 是 |\n| password | 秘密 | 无 | 是 |\n| type | 用户类型 | 无 | 是 |\n| name | 姓名 | 无 | 是 |\n| defaultRegion | 默认地区 | 无 | 是 |\n| phoneNumber | 手机号 | 无 | 否 |\n| address | 详细地址 | 无 | 否 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n#### 2. 手机号登录：\n\n要求：\n\n- 请求url ：/user/loginByPhone\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| phoneNumber | 手机号 | 无 | 是 |\n| password | 秘密 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 返回数据<br>{token, name, | 无 | 是 |\n\n<!-- PDF page 08 -->\ntype, userId}\n\n#### 3. 身份证号登录：\n\n要求：\n\n- 请求url ：/user/loginByCardId\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| userId | 身份证号 | 无 | 是 |\n| password | 秘密 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 返回数据<br>{token, name,<br>type, userId} | 无 | 是 |\n\n#### 4. 修改个人信息：\n\n要求：\n\n- 请求url ：/user/updateInfo\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| defaultRegion | 默认地区 | 无 | 是 |\n| phoneNumber | 手机号 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n\n<!-- PDF page 09 -->\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n| --- | --- | --- | --- |\n\n#### 5. 获取个人信息：\n\n要求：\n\n- 请求url ：/user/getInfo\n\n- 请求方式：get\n\n- 参数类型：json\n\n请求参数：\n\n无\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中返回<br>的个人信息，<br>包括：{name,<br>defaultRegion,<br>phoneNumber,<br>Type,address} | 无 | 是 |\n\n#### 6. 修改密码：\n\n要求：\n\n- 请求url ：/user/updatePwd\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| oldPwd | 旧密码 | 无 | 是 |\n| newPwd | 新密码 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n|  |  | - 5 - |  |\n\n<!-- PDF page 10 -->\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| --- | --- | --- | --- |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n#### 7. 管理员删除某个用户账户：\n\n要求：\n\n- 请求url ：/user/delete\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| userId | Id{已加密} | 无 | 是 |\n| phoneNumber | 身份证号 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n#### 8.地区获取：\n\n要求：\n\n- 请求url ：/region/allInfo\n\n- 请求方式：get\n\n- 参数类型：json\n\n请求参数：\n\n无\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n\n<!-- PDF page 11 -->\n| msg | 接口信息 | 无 | 是 |\n| --- | --- | --- | --- |\n| data | 数据库中返回<br>的个人信息，<br>包括：<br>{regionId,<br>province, area,<br>,testLocation} | 无 | 是 |\n\n#### 9.日志查询：\n\n要求：\n\n- 请求url ：/user/LogCheck\n\n- 请求方式：get\n\n- 参数类型：json\n\n请求参数：\n\n无\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中返回<br>的个人信息，<br>包括：{id,<br>userId,<br>userAction,<br>createTime} | 无 | 是 |\n\nService 接口：\n\npublic boolean register(UserInfo userInfo)：\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| userInfo | 注册对象 | UserInfo | 无 | 是 |\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| true/false | 数据库操作结<br>果 | boolean | 无 | 是 |\n\n<!-- PDF page 12 -->\npublic Map<String, String> loginByCardId(Map<String,String> map)：\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| map | 登录对象 | Map<String,String> | 无 | 是 |\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 返回登录结果 | 数据库操作结<br>果 | Map<String,<br>String> | 无 | 是 |\n\npublic Map<String, String> loginByPhoneNumber(Map<String,String> map)：\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| map | 登录对象 | Map<String,String> | 无 | 是 |\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 返回登录结果 | 数据库操作结<br>果 | Map<String,<br>String> | 无 | 是 |\n\npublic boolean updateUserInfo(Map<String,String> map)：\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| map | 更新用户数据 | Map<String,String> | 无 | 是 |\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| True/false | 数据库操作结<br>果 | boolean | 无 | 是 |\n\npublic boolean updateUserType(Map<String,String> map)：\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| map | 更新用户类型 | Map<String,String> | 无 | 是 |\n\n返回参数：\n\n数据\n\n说明\n\n类型\n\n备注\n\n是否必填\n\n<!-- PDF page 13 -->\n| True/false | 数据库操作结<br>果 | boolean | 无 | 是 |\n| --- | --- | --- | --- | --- |\n\npublic Map<String, String> getInfo()：\n\n请求参数\n\n无\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 返回搜寻结果<br>数据 | 数据库操作结<br>果 | Map<String,<br>String> | 无 | 是 |\n\npublic boolean updatePwd(Map<String,String> map)：\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| map | 更新密码 | Map<String,String> | 无 | 是 |\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| True/false | 数据库操作结<br>果 | boolean | 无 | 是 |\n\npublic List<UserInfo> getAllUserInfo();\n\n请求参数\n\n无\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 拿到用户数据 | 数据库操作结<br>果 | List<UserInfo> | 无 | 是 |\n\npublic boolean deleteUserInfo(Map<String,String> map)：\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| map | 删除用户 | Map<String,String> | 无 | 是 |\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| True/false | 数据库操作结 | boolean | 无 | 是 |\n\n<!-- PDF page 14 -->\n果\n\n### 2.2.2 信息传输模块\n\n#### 1. 提交试剂瓶信息 及对应 志愿者Id：\n\n要求：\n\n- 请求url ：/reagent/Info\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| volunteerId | 志愿者id | 无 | 是 |\n| samplingTime | 样本时间 | 无 | 是 |\n| samplingPlace | 样本检测地 | 无 | 是 |\n| reagentBottleId | 试剂瓶id | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n#### 2. 提交试剂瓶对应的核酸检测用户信息：\n\n要求：\n\n- 请求url ：/reagent/UserInfo\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| reagentBottleId | 试剂瓶id | 该两个字段可<br>上传多个 | 是 |\n| userId | 用户id | 该两个字段可<br>上传多个 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n|  |  | - 10 - |  |\n\n<!-- PDF page 15 -->\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| --- | --- | --- | --- |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数： | 无 | 是 |\n\n#### 3.用户对于检测结果的查询\n\n要求：\n\n- 请求url ：/result/check\n\n- 请求方式：get\n\n- 参数类型：json\n\n请求参数：\n\n无\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中返回的<br>个人信息，包<br>括：<br>{reagentBottleId,<br>samplingTime,<br>institution,<br>result} | 无 | 是 |\n\n#### 4. 医护人员进行检测结果的单个上传：\n\n要求：\n\n- 请求url ：/result/doctorSend/one\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| reagentBottleId | 试剂瓶Id | 无 | 是 |\n| samplingTime | 样本时间 | 无 | 是 |\n| institution | 检测机构 | 无 | 是 |\n| result | 结果 | 无 | 是 |\n\n返回参数：\n\n<!-- PDF page 16 -->\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n#### 5.管理员进行检测结果的修改：\n\n要求：\n\n- 请求url ：/result/managerUpdate\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| reagentBottleId | 试剂瓶Id | 无 | 是 |\n| samplingTime | 样本时间 | 无 | 是 |\n| institution | 检测机构 | 无 | 是 |\n| result | 结果 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n#### 6.管理员查询某个人的检测结果：\n\n要求：\n\n- 请求url ：/reagent/ManagerGetResult\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| userId | Id(已加密) | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200 | 是 |\n\n<!-- PDF page 17 -->\n|  |  | 失败：其他 |  |\n| --- | --- | --- | --- |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中返回的<br>个人信息，包<br>括：<br>{reagentBottleId,<br>samplingTime,<br>institution,<br>result} | 无 | 是 |\n\n#### 7.管理员查看核酸检测结果：\n\n要求：\n\n- 请求url ：/reagent/Allresult\n\n- 请求方式：get\n\n- 参数类型：json\n\n请求参数：\n\n无\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中返回的<br>个人信息，包<br>括：<br>{reagentBottleId,<br>samplingTime,<br>institution,<br>result} | 无 | 是 |\n\n#### 8.管理员查看核酸检测结果：\n\n要求：\n\n- 请求url ：/reagent/Allresult\n\n- 请求方式：get\n\n- 参数类型：json\n\n请求参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n|  |  | - 13 - |  |\n\n<!-- PDF page 18 -->\nreagenBottleId\n\n试剂瓶id\n\n无\n\n是\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库修改行<br>数 | 无 | 是 |\n\nService:\n\n--ReagentResultService:\n\n/* 用户对于检测结果的查询 */\n\npublic List<ReagentResult> checkTestResultById():\n\n请求参数\n\n无\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 返回检测结果 | 数据库操作结<br>果 | List<ReagentResult> | 无 | 是 |\n\n/* 医护人员进行检测结果的单个上传 */\n\npublic boolean saveTestResultOnce(ReagentResult reagentResult);\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| reagentResult | 保存核酸检测<br>结果 | ReagentResult | 无 | 是 |\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| True/false | 数据库操作结<br>果 | boolean | 无 | 是 |\n\n/* 医护人员进行检测结果的批量上传 */\n\npublic boolean saveTestResultBatch(List<ReagentResult> reagentResultList)：\n\n请求参数\n\n<!-- PDF page 19 -->\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| reagentResultList | 保存核酸检<br>测结果 | List<ReagentResult> | 无 | 是 |\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| True/false | 数据库操作结<br>果 | boolean | 无 | 是 |\n\n/* 管理员进行检测结果的修改 */\n\npublic boolean resultManage(ReagentResult reagentResult);\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| reagentResult | 结果修改 | ReagentResult | 无 | 是 |\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| True/false | 数据库操作结<br>果 | boolean | 无 | 是 |\n\npublic List<ReagentResult> getResultByIdForManager(Map<String,String> map);\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| map | 管理员获得结<br>果 | Map<String,String> | 无 | 是 |\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 返回核酸结果 | 数据库操作结<br>果 | List<ReagentResult> | 无 | 是 |\n\npublic List<ReagentResult> getAllResult()：\n\n请求参数\n\n无\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 返回所有核酸<br>结果 | 拿到所有结果 | List<ReagentResult> | 无 | 是 |\n\n<!-- PDF page 20 -->\npublic boolean deleteResult(String bottleId);\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| bottleId | 删除结果 | String | 无 | 是 |\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| True/false | 数据库操作结<br>果 | boolean | 无 | 是 |\n\nReagentUserService ：\n\n/* 提交试剂瓶对应的核酸检测用户信息 */\n\npublic boolean saveReagentUserInfo(List<ReagentUser> map);\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| map | 保存用户信息 | List<ReagentUser> | 无 | 是 |\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| True/false | 数据库操作结<br>果 | boolean | 无 | 是 |\n\n// 地区信息\n\npublic List<Region> getAllRegionInfo();\n\n请求参数\n\n无\n\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| True/false | 数据库操作结<br>果 | List<Region> | 无 | 是 |\n\nSamplingInfoService\n\n/* 提交试剂瓶信息 及对应 志愿者Id */\n\npublic boolean saveSampleInfo(SamplingInfo samplingInfo)：\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| samplingInfo | 保存用户信息 | SamplingInfo | 无 | 是 |\n\n<!-- PDF page 21 -->\n返回参数：\n\n| 数据 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| True/false | 数据库操作结<br>果 | boolean | 无 | 是 |\n\n### 2.2.3 申请模块\n\n前后端接口\n\n用户申请核酸检测\n\n要求：\n\n- 请求url ：/apply/test/create\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| userId | 身份证号 | 无 | 是 |\n| testLocation | 检测地点 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n用户查看核酸检测申请\n\n要求：\n\n- 请求url：/apply/test/retrieve\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| userId | 身份证号 | 无 | 是 |\n\n<!-- PDF page 22 -->\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data |  | 无 | 是 |\n\ndata：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| testLocation | 检测地点 | 无 | 是 |\n| QrCode | 二维码 | 无 | 是 |\n\n用户提出志愿者申请\n\n要求：\n\n- 请求url：/apply/volunteer/create\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| userId | 身份证号 | 无 | 是 |\n| volunteerLocation | 志愿地点 | 无 | 是 |\n| volunteerTime | 志愿时间 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n用户修改志愿者申请\n\n要求：\n\n- 请求url:：/apply/volunteer/update\n\n- 请求方式：post\n\n- 参数类型：json\n\n<!-- PDF page 23 -->\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| id | 志愿信息唯一<br>id | 无 | 是 |\n| volunteerLocation | 志愿地点 | 无 | 是 |\n| volunteerTime | 志愿时间 | 格 式 为 \"yyyy-<br>MM-dd\" | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n用户撤回志愿者申请\n\n要求：\n\n- 请求url：/apply/volunteer/delete\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| id | 志愿信息唯一<br>id | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n用户查看志愿者申请\n\n要求：\n\n- 请求url：/apply/volunteer/retrieve\n\n- 请求方式：post\n\n<!-- PDF page 24 -->\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| userId | 身份证号 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data |  | 无 | 是 |\n\ndata：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| id | 志愿信息唯一<br>id | 无 | 是 |\n| name | 用户姓名 | 无 | 是 |\n| volunteerLocation | 志愿地点 | 无 | 是 |\n| volunteerTime | 志愿时间 | 格 式 为 \"yyyy-<br>MM-dd\" | 是 |\n| state | 申请状态 | 待定，同意，拒<br>绝 | 是 |\n\n审批员查看志愿者申请\n\n要求：\n\n- 请求url：/approval/volunteerApply/retrieve\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| approvalId | 身份证号 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data |  | 无 | 是 |\n\n<!-- PDF page 25 -->\ndata：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| id | 志愿信息唯一<br>id | 无 | 是 |\n| name | 用户姓名 | 无 | 是 |\n| volunteerLocation | 志愿地点 | 无 | 是 |\n| volunteerTime | 志愿时间 | 格 式 为 \"yyyy-<br>MM-dd\" | 是 |\n| state | 申请状态 | 待定，同意，拒<br>绝 | 是 |\n\n审批员处理志愿者申请\n\n要求：\n\n- 请求url：/approval/volunteerApply/handle\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| approvalId | 身份证号 | 无 | 是 |\n| state | 申请状态 | 同意，拒绝 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\nService 层中接口类\n\nApplyTestService\n\nint create(String userId, String testLocation)\n\n请求参数\n\n<!-- PDF page 26 -->\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| userId | 身份证号 | String | 无 | 是 |\n| testLocation | 检测地点 | String | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nList<UserApplyTest> retrieve(String userId)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| userId | 身份证号 | String | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 无 | UserApplyTest | 无 | 是 |\n\nApplyVolunteerService\n\nint create(String userId, String volunteerLocation, String volunteerTime)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| userId | 身份证号 | String | 无 | 是 |\n| volunteerLocation | 志愿地点 | String | 无 | 是 |\n| volunteerTime | 志愿时间 | String | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nint delete(int id)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| id | 志愿信息唯一<br>id | Int | 无 | 是 |\n\n<!-- PDF page 27 -->\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nList<UserApplyVolunteer> userRetrieve(String userId)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| userId | 身份证号 | String | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 无 | UserApplyVolunteer | 无 | 是 |\n\nint userUpdate(int id, String volunteerLocation, String volunteerTime)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| id | 志愿信息唯一<br>id | Int | 无 | 是 |\n| volunteerLocation | 志愿地点 | String | 无 | 是 |\n| volunteerTime | 志愿时间 | String | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nList<UserApplyVolunteer> approvalRetrieve(String approvalId)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| approvalId | 审核员id | Int | 无 | 是 |\n| volunteerLocation | 志愿地点 | String | 无 | 是 |\n| volunteerTime | 志愿时间 | String | 无 | 是 |\n\n返回参数：\n\n<!-- PDF page 28 -->\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 无 | UserApplyVolunteer | 无 | 是 |\n\nint approvalUpdate(int id, String state)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| id | 志愿信息唯一<br>id | Int | 无 | 是 |\n| State | 志愿状态 | String | 同意或者拒绝 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 无 | UserApplyVolunteer | 无 | 是 |\n\nDao 层中接口类\n\nApplyVolunteerDao\n\nint create(ApplyVolunteer applyVolunteer)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| applyVolunteer | 无 | ApplyVolunteer | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nList<UserApplyTest> retrieve(String userId)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| userId | 身份证号 | String | 无 | 是 |\n| 返回参数： |  |  |  |  |\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n|  |  | - 24 - |  |  |\n\n<!-- PDF page 29 -->\n无\n\n无\n\nUserApplyTest\n\n无\n\n是\n\nApplyVolunteerDao\n\nint create(String userId, String volunteerLocation, String volunteerTime)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| userId | 身份证号 | String | 无 | 是 |\n| volunteerLocation | 志愿地点 | String | 无 | 是 |\n| volunteerTime | 志愿时间 | String | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nint delete(int id)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| id | 志愿信息唯一<br>id | Int | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nList<UserApplyVolunteer> userRetrieve(String userId)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| userId | 身份证号 | String | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 无 | UserApplyVolunteer | 无 | 是 |\n\n<!-- PDF page 30 -->\nint userUpdate(int id, String volunteerLocation, String volunteerTime)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| id | 志愿信息唯一<br>id | Int | 无 | 是 |\n| volunteerLocation | 志愿地点 | String | 无 | 是 |\n| volunteerTime | 志愿时间 | String | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nint selectApprovalRegion(String userId)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| userId | 用户id | String | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 用户默认地区<br>编号 | Int | 无 | 是 |\n\nList<UserApplyVolunteer> approvalRetrieve(Integer defaultRegion)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| defaultRegion | 用户默认id | Int | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 无 | UserApplyVolunteer | 无 | 是 |\n\nint approvalUpdate(int id, String state)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| id | 志愿信息唯一 | Int | 无 | 是 |\n\n<!-- PDF page 31 -->\n|  | id |  |  |  |\n| --- | --- | --- | --- | --- |\n| State | 志愿状态 | String | 同意或者拒绝 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 无 | UserApplyVolunteer | 无 | 是 |\n\n### 2.2.4 公告模块\n\n前后端接口\n\n用户查看管理员发布的公告\n\n要求：\n\n- 请求url ：/user/notice/manager\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数：无\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data |  | 无 | 是 |\n\ndata：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| title | 公告标题 | 无 | 是 |\n| notice | 公告内容 | 无 | 是 |\n| publishTime | 发布时间 | 格 式 为 \"yyyy-<br>mm-dd<br>hh:mm:ss\" | 是 |\n\n用户查看审核员发布的公告\n\n要求：\n\n<!-- PDF page 32 -->\n- 请求url ：/user/notice/approvalr\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| userId | 身份证号 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data |  | 无 | 是 |\n\ndata：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| title | 公告标题 | 无 | 是 |\n| notice | 公告内容 | 无 | 是 |\n| publishTime | 发布时间 | 格 式 为 \"yyyy-<br>mm-dd<br>hh:mm:ss\" | 是 |\n\n志愿者查看审核员发布的公告\n\n要求：\n\n- 请求url ：/volunteer/notice/approval\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| userId | 身份证号 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data |  | 无 | 是 |\n\ndata：\n\n<!-- PDF page 33 -->\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| title | 公告标题 | 无 | 是 |\n| notice | 公告内容 | 无 | 是 |\n| publishTime | 发布时间 | 格 式 为 \"yyyy-<br>mm-dd<br>hh:mm:ss\" | 是 |\n\n审核员创建公告\n\n要求：\n\n- 请求url ：/approval/notice/create\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| approvalId | 身份证号 | 无 | 是 |\n| title | 公告标题 | 无 | 是 |\n| notice | 公告内容 | 无 | 是 |\n| onlyForVolunteer | 是否为志愿者 | 是（只能给志愿<br>者看）或者否<br>（给所有人看） | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n审核员修改公告\n\n要求：\n\n- 请求url ：/approval/notice/update\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n|  |  | - 29 - |  |\n\n<!-- PDF page 34 -->\n| Id | 公告唯一ID | 无 | 是 |\n| --- | --- | --- | --- |\n| title | 公告标题 | 无 | 是 |\n| notice | 公告内容 | 无 | 是 |\n| onlyForVolunteer | 是否为志愿者 | 是（只能给志愿<br>者看）或者否<br>（给所有人看） | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n审核员删除公告\n\n要求：\n\n- 请求url ：/approval/notice/delete\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| Id | 公告唯一ID | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n审核员查看自己发布的公告\n\n要求：\n\n- 请求url ：/approval/notice/retrieve\n\n- 请求方式：post\n\n- 参数类型：json\n\n<!-- PDF page 35 -->\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| approvalId | 身份证号 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data |  | 无 | 是 |\n\ndata：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| Id | 公告唯一ID | 无 | 是 |\n| title | 公告标题 | 无 | 是 |\n| notice | 公告内容 | 无 | 是 |\n| publishTime | 发布时间 | 格 式 为 \"yyyy-<br>mm-dd<br>hh:mm:ss\" | 是 |\n| onlyForVolunteer | 是否为志愿者 | 是（只能给志愿<br>者看）或者否<br>（给所有人看） | 是 |\n\n管理员创建公告\n\n要求：\n\n- 请求url ：/manager/notice/create\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| managerId | 身份证号 | 无 | 是 |\n| title | 公告标题 | 无 | 是 |\n| notice | 公告内容 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n\n<!-- PDF page 36 -->\n| msg | 接口信息 | 无 | 是 |\n| --- | --- | --- | --- |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n管理员修改公告\n\n要求：\n\n- 请求url ：/manager/notice/update\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| Id | 公告唯一ID | 无 | 是 |\n| title | 公告标题 | 无 | 是 |\n| notice | 公告内容 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n管理员删除公告\n\n要求：\n\n- 请求url ：/manager/notice/delete\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| Id | 公告唯一ID | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n\n<!-- PDF page 37 -->\n| msg | 接口信息 | 无 | 是 |\n| --- | --- | --- | --- |\n| data | 数据库中被影<br>响行数 | 无 | 是 |\n\n管理员查看自己发布的公告\n\n要求：\n\n- 请求url ：/approval/notice/retrieve\n\n- 请求方式：post\n\n- 参数类型：json\n\n请求参数\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| approvalId | 身份证号 | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| code | 接口状态码 | 成功：200<br>失败：其他 | 是 |\n| msg | 接口信息 | 无 | 是 |\n| data |  | 无 | 是 |\n\ndata：\n\n| 字段 | 说明 | 备注 | 是否必填 |\n| --- | --- | --- | --- |\n| Id | 公告唯一ID | 无 | 是 |\n| title | 公告标题 | 无 | 是 |\n| notice | 公告内容 | 无 | 是 |\n| publishTime | 发布时间 | 格 式 为 \"yyyy-<br>mm-dd<br>hh:mm:ss\" | 是 |\n\nService 层中接口类\n\nUserNoticeService\n\nList<NoticeForUser> fromManager()\n\n请求参数：无\n\n<!-- PDF page 38 -->\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 公告相关信息 | NoticeForUser | 无 | 是 |\n\nList<NoticeForUser> fromApproval(String userId, String isVolunteer)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| userId | 身份证号 | String | 无 | 是 |\n| isVolunteer | 是否为志愿者 | String | “0”或者“1” | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 公告相关信息 | NoticeForUser | 无 | 是 |\n\nApprovalNoticeService\n\nint create(String approvalId, String title, String notice, String onlyForVolunteer);\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| approvalId | 身份证号 | String | 无 | 是 |\n| title | 公告标题 | String | 无 | 是 |\n| notice | 公告内容 | String | 无 | 是 |\n| onlyForVolunteer | 是否只提供给<br>志愿者 | String | “0”或者“1” | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nint update(int id, String title, String notice, String onlyForVolunteer);\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| id | 公告唯一id | Int | 无 | 是 |\n| title | 公告标题 | String | 无 | 是 |\n\n<!-- PDF page 39 -->\n| notice | 公告内容 | String | 无 | 是 |\n| --- | --- | --- | --- | --- |\n| onlyForVolunteer | 是否只提供给<br>志愿者 | String | “0”或者“1” | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nint delete(int id)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| id | 公告唯一id | Int | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nList<ApprovalNoticeForApproval> retrieve(String approvalId)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| approvalId | 审核员id | String | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 无 | ApprovalNoticeForApproval | 无 | 是 |\n\nManagerNoticeService\n\nint create(String approvalId, String title, String notice)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| approvalId | 身份证号 | String | 无 | 是 |\n| title | 公告标题 | String | 无 | 是 |\n| notice | 公告内容 | String | 无 | 是 |\n\n<!-- PDF page 40 -->\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nint update(int id, String title, String notice)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| id | 公告唯一id | Int | 无 | 是 |\n| title | 公告标题 | String | 无 | 是 |\n| notice | 公告内容 | String | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nint delete(int id)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| id | 公告唯一id | Int | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nList< ManagerNoticeForManager> retrieve(String managerId)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| managerId | 管理员id | String | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 无 | ManagerNoticeForManager | 无 | 是 |\n\n<!-- PDF page 41 -->\nDao 层中接口类\n\nUserNoticeDao\n\nList<NoticeForUser> fromManager()\n\n请求参数：无\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 公告相关信息 | NoticeForUser | 无 | 是 |\n\nint selectUserRegion(String userId)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| userId | 用户id | String | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 公告相关信息 | NoticeForUser | 无 | 是 |\n\nList<NoticeForUser> fromApproval(int defaultRegion, String isVolunteer)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| defaultRegion | 用户默认地区 | Int | 无 | 是 |\n| isVolunteer | 是否为志愿者 | String | “0”或者“1” | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 公告相关信息 | NoticeForUser | 无 | 是 |\n\n<!-- PDF page 42 -->\nApprovalNoticeDao\n\nint create(ApprovalNotice approvalNotice)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| approvalNotice | 无 | ApprovalNotice | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nint update(int id, String title, String notice, Date publishTime, String\n\nonlyForVolunteer);\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| id | 公告唯一id | Int | 无 | 是 |\n| title | 公告标题 | String | 无 | 是 |\n| notice | 公告内容 | String | 无 | 是 |\n| publishTime | 发布时间 | Date | 格式为\" yyyy-<br>MM-dd<br>HH:mm:ss \" | 是 |\n| onlyForVolunteer | 是否只提供给<br>志愿者 | String | “0”或者“1” | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nint delete(int id)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| id | 公告唯一id | Int | 无 | 是 |\n\n返回参数：\n\n<!-- PDF page 43 -->\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 数据库中被影<br>响行数 | Int | 无 | 是 |\n\nList< ManagerNoticeForManager > retrieve(String managerId)\n\n请求参数\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| managerId | 管理员id | String | 无 | 是 |\n\n返回参数：\n\n| 字段 | 说明 | 类型 | 备注 | 是否必填 |\n| --- | --- | --- | --- | --- |\n| 无 | 无 | ManagerNoticeForManager | 无 | 是 |\n\n# 第三章 业务对象及相互关系\n\n## 3.1 用户信息管理模块类图\n\n![PDF page 43 image](软件设计文档_assets/page-043-image-01.png)\n\n<!-- PDF page 44 -->\n## 3.2 信息传输模块类图\n\n![PDF page 44 image](软件设计文档_assets/page-044-image-01.png)\n\n![PDF page 44 image](软件设计文档_assets/page-044-image-02.jpeg)\n\n## 3.3 申请模块类图\n\n![PDF page 44 image](软件设计文档_assets/page-044-image-03.png)\n\n<!-- PDF page 45 -->\n![PDF page 45 image](软件设计文档_assets/page-045-image-01.jpeg)\n\n## 3.4 公告类图\n\n![PDF page 45 image](软件设计文档_assets/page-045-image-02.jpeg)\n\n![PDF page 45 image](软件设计文档_assets/page-045-image-03.jpeg)\n\n<!-- PDF page 46 -->\n![PDF page 46 image](软件设计文档_assets/page-046-image-01.png)\n\n# 第四章 设计模式\n\n## 4.1 面向接口而非实现进行编程\n\n![PDF page 46 image](软件设计文档_assets/page-046-image-02.png)\n\nController 层调用的是service 层的接口而非实现，将接口和实现相分离，封装不稳定的\n\n实现，暴露稳定的接口。上游系统面向接口而非实现编程，不依赖不稳定的实现细节，这样\n\n当实现发生变化的时候，上游系统的代码基本不需要改动，以此来降低耦合性，提高扩展性。\n\n## 4.2 多用接口、组合和委托代替继承\n\nService 层的实现类需要使用到dao 层的类，因此使用组合代替继承，加强类的扩展性，\n\n实现高内聚低耦合。\n\n## 4.3 单一职责原则\n\n将整体的业务逻辑拆分成四个模块，各个模块又根据具体业务的不同，拆分成若干个\n\ncontroller 及其对应的service，确保一个类只干一件事或者一类事，降低类的复杂度，提高\n\n<!-- PDF page 47 -->\n类的可读性，提高系统的可维护性，降低变更引起的风险。\n\n## 4.4 接口隔离原则\n\nController 层中每一个类中的每一个接口只负责一件事情，将臃肿庞大的接口分解为多\n\n个粒度小的接口，可以预防外来变更的扩散，提高系统的灵活性和可维护性。接口隔离提高\n\n了系统的内聚性，减少了对外交互，降低了系统的耦合性。\n\n## 4.5 迪米特法则\n\nController 层最终的目的就是实现对数据库的增删改查操作，也就是调用dao 层中与数\n\n据库交互的类，但为了降低类之间的耦合度，引入了service 层，增加了中介类，将调用dao\n\n层的操作统统交给service 层，而提高了类的可复用率和系统的扩展性。\n\n## 4.6 责任链模式\n\n![PDF page 47 image](软件设计文档_assets/page-047-image-01.jpeg)\n\nSecurity 中的认证过滤器使用了责任链模式，为了避免请求发送者与多个请求处理者耦\n\n合在一起，于是将所有请求的过滤者通过前一对象记住其下一个对象的引用而连成一条链；\n\n当有请求发生时，就沿着这条过滤链传递，直到有对象处理它为止。责任链降低了对象之间\n\n的耦合度，增强了系统的可扩展性，增强了给对象指派职责的灵活性，简化了对象之间的连\n\n接。\n\n<!-- PDF page 48 -->\n## 4.7 享元模式\n\n![PDF page 48 image](软件设计文档_assets/page-048-image-01.png)\n\n此次项目中，我们接口返回的实体是commonResult, 其中如果每一个接口都要new 的\n\n话，会导致内存的爆满，因为如果大量的访问进入的话，会导致大量新的对象，而这些对象\n\n基本相同。整理使用享元模式，构建享元池，防止常用的公共的对象重复创建。此设计模式\n\n在访问量少的情况下表现不是明显。如果在大量的访问量进来后对有很好的反应。并且会随\n\n着访问量的增大与之前相比效果的差异越来愈大。\n\n# 第五章 数据库设计\n\n使用的是MySQL 数据库，新建数据库名为NATMS，在数据库中一共建立了十张表格，\n\n分别为用户信息表、核酸检测申请表、志愿服务申请表、地区编号表、审核员公告表、管理\n\n员公告表、用户接种信息表、试剂瓶对应用户表、试剂瓶检测结果表、采样信息表\n\n<!-- PDF page 49 -->\n![PDF page 49 image](软件设计文档_assets/page-049-image-01.png)\n\n# 第六章 原型设计\n\n## 6.1 普通用户部分\n\n### 6.1.1 首页\n\n![PDF page 49 image](软件设计文档_assets/page-049-image-02.jpeg)\n\n<!-- PDF page 50 -->\n### 6.1.2 切换用户页面\n\n![PDF page 50 image](软件设计文档_assets/page-050-image-01.jpeg)\n\n### 6.1.3 修改密码\n\n![PDF page 50 image](软件设计文档_assets/page-050-image-02.png)\n\n### 6.1.4 查看个人信息\n\n<!-- PDF page 51 -->\n![PDF page 51 image](软件设计文档_assets/page-051-image-01.png)\n\n### 6.1.5 修改个人信息\n\n![PDF page 51 image](软件设计文档_assets/page-051-image-02.png)\n\n### 6.1.6 核酸结果查看\n\n<!-- PDF page 52 -->\n![PDF page 52 image](软件设计文档_assets/page-052-image-01.png)\n\n### 6.1.7 核酸检测预约\n\n![PDF page 52 image](软件设计文档_assets/page-052-image-02.jpeg)\n\n### 6.1.8 志愿者申请\n\n<!-- PDF page 53 -->\n![PDF page 53 image](软件设计文档_assets/page-053-image-01.png)\n\n## 6.2 医护人员部分\n\n### 6.2.1 上传核酸检测结果\n\n![PDF page 53 image](软件设计文档_assets/page-053-image-02.png)\n\n## 6.3 志愿者部分\n\n### 6.3.1 志愿者主页\n\n<!-- PDF page 54 -->\n![PDF page 54 image](软件设计文档_assets/page-054-image-01.jpeg)\n\n## 6.4 审批员部分\n\n### 6.4.1 审批志愿者申请\n\n![PDF page 54 image](软件设计文档_assets/page-054-image-02.png)\n\n### 6.4.2 发布公告主页\n\n<!-- PDF page 55 -->\n![PDF page 55 image](软件设计文档_assets/page-055-image-01.png)\n\n### 6.4.3 新增公告\n\n![PDF page 55 image](软件设计文档_assets/page-055-image-02.png)\n\n### 6.4.4 修改公告\n\n<!-- PDF page 56 -->\n![PDF page 56 image](软件设计文档_assets/page-056-image-01.png)\n\n## 6.5 管理员部分\n\n### 6.5.1 管理用户\n\n![PDF page 56 image](软件设计文档_assets/page-056-image-02.png)\n\n### 6.5.2 管理核酸检测结果\n\n<!-- PDF page 57 -->\n![PDF page 57 image](软件设计文档_assets/page-057-image-01.png)\n\n### 6.5.3 发布公告主页\n\n![PDF page 57 image](软件设计文档_assets/page-057-image-02.png)\n\n### 6.5.4 新增公告\n\n<!-- PDF page 58 -->\n![PDF page 58 image](软件设计文档_assets/page-058-image-01.png)\n\n### 6.5.5 修改公告\n\n![PDF page 58",
+    "modules": [
+      {
+        "id": "M1",
+        "name": "用户信息管理模块类图",
+        "goal": "![PDF page 43 image](软件设计文档_assets/page-043-image-01.png)",
+        "priority": "P1",
+        "acceptance": [
+          "满足「用户信息管理模块类图」职责：![PDF page 43 image](软件设计文档_assets/page-043-image-01.png)"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M2",
+        "name": "信息传输模块类图",
+        "goal": "![PDF page 44 image](软件设计文档_assets/page-044-image-01.png)",
+        "priority": "P1",
+        "acceptance": [
+          "满足「信息传输模块类图」职责：![PDF page 44 image](软件设计文档_assets/page-044-image-01.png)"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M3",
+        "name": "申请模块类图",
+        "goal": "![PDF page 44 image](软件设计文档_assets/page-044-image-03.png)",
+        "priority": "P1",
+        "acceptance": [
+          "满足「申请模块类图」职责：![PDF page 44 image](软件设计文档_assets/page-044-image-03.png)"
+        ],
+        "deps": []
+      }
+    ],
+    "constraints": [],
+    "created_at": "2026-12-08T09:02:03",
+    "updated_at": "2026-12-08T11:14:51",
+    "revision": 3,
+    "content_hash": "d6a035f362310d4cd48f23223f3cf832ede99fbe13d69d1488ea86331d74bed5"
+  },
+  "SP23": {
+    "id": "SP23",
+    "name": "软件设计文档.md",
+    "summary": "核酸检测管理系统 软件设计规格 学院：智能与计算学部　专业：软件工程　年级：2019 级 组长：林剑泓　组员：唐涛、杜宇轩、董自硕　日期：2022-04-26",
+    "body": "核酸检测管理系统 软件设计规格\n学院：智能与计算学部　专业：软件工程　年级：2019 级\n组长：林剑泓　组员：唐涛、杜宇轩、董自硕　日期：2022-04-26\n\n第一章 软件架构设计\n1.1 技术栈\n前端：vue、axios、vuex、vue-router、mockjs、element-ui\n\n后端：springcloudAlibaba、nacos、sentinel、openfeign、gateway、springsecurity、mybatis、mockmvc、MySQL、Redis\n\n微信小程序：小程序框架、小程序组件、小程序 API、db-json\n\n1.2 部署架构\n采用微服务部署：gateway 统一入口，nacos 作注册/配置中心，sentinel 做流控，openfeign 做服务间调用，springsecurity 做认证鉴权，MySQL 持久化，Redis 缓存。\n\n第二章 软件分层与接口说明\n2.1 软件分层\nController 层 → Service 层（接口 + 实现）→ Dao 层 → MySQL。Controller 调用 Service 接口而非实现，Service 实现类通过组合使用 Dao。\n\n2.2 接口说明\n统一返回结构：{ code, msg, data }，code 成功为 200，失败为其他；data 通常为受影响行数或查询结果。\n\n2.2.1 用户信息管理模块\n#\t功能\tURL\t方法\t请求参数\t返回 data\n1\t用户注册\t/user/register\tPOST\tuserId(身份证,必)、password(必)、type(必)、name(必)、defaultRegion(必)、phoneNumber(否)、address(否)\t受影响行数\n2\t手机号登录\t/user/loginByPhone\tPOST\tphoneNumber、password\t{token, name, type, userId}\n3\t身份证号登录\t/user/loginByCardId\tPOST\tuserId、password\t{token, name, type, userId}\n4\t修改个人信息\t/user/updateInfo\tPOST\tdefaultRegion、phoneNumber\t受影响行数\n5\t获取个人信息\t/user/getInfo\tGET\t无\t{name, defaultRegion, phoneNumber, type, address}\n6\t修改密码\t/user/updatePwd\tPOST\toldPwd、newPwd\t受影响行数\n7\t管理员删除用户\t/user/delete\tPOST\tuserId(已加密)、phoneNumber\t受影响行数\n8\t地区获取\t/region/allInfo\tGET\t无\t{regionId, province, area, testLocation}\n9\t日志查询\t/user/LogCheck\tGET\t无\t{id, userId, userAction, createTime}\nService 接口\n\nboolean register(UserInfo userInfo)\n\nMap<String,String> loginByCardId(Map<String,String> map)\n\nMap<String,String> loginByPhoneNumber(Map<String,String> map)\n\nboolean updateUserInfo(Map<String,String> map)\n\nboolean updateUserType(Map<String,String> map)\n\nMap<String,String> getInfo()\n\nboolean updatePwd(Map<String,String> map)\n\nList<UserInfo> getAllUserInfo()\n\nboolean deleteUserInfo(Map<String,String> map)\n\n2.2.2 信息传输模块\n#\t功能\tURL\t方法\t请求参数\t返回 data\n1\t提交试剂瓶信息及志愿者 Id\t/reagent/Info\tPOST\tvolunteerId、samplingTime、samplingPlace、reagentBottleId\t受影响行数\n2\t提交试剂瓶对应用户信息\t/reagent/UserInfo\tPOST\treagentBottleId、userId（均可多个）\t受影响行数\n3\t用户查询检测结果\t/result/check\tGET\t无\t{reagentBottleId, samplingTime, institution, result}\n4\t医护单个上传结果\t/result/doctorSend/one\tPOST\treagentBottleId、samplingTime、institution、result\t受影响行数\n5\t管理员修改结果\t/result/managerUpdate\tPOST\treagentBottleId、samplingTime、institution、result\t受影响行数\n6\t管理员查询某人结果\t/reagent/ManagerGetResult\tPOST\tuserId(已加密)\t{reagentBottleId, samplingTime, institution, result}\n7\t管理员查看全部结果\t/reagent/Allresult\tGET\t无\t{reagentBottleId, samplingTime, institution, result}\n8\t管理员按试剂瓶查看结果\t/reagent/Allresult\tGET\treagentBottleId\t受影响行数\n注：第 7、8 项文档中 URL 重复，按语义第 8 项应为按试剂瓶 Id 查询，建议实现时区分 URL（如 /reagent/resultByBottle）。\n\nService 接口\n\nReagentResultService：List<ReagentResult> checkTestResultById()、boolean saveTestResultOnce(ReagentResult)、boolean saveTestResultBatch(List<ReagentResult>)、boolean resultManage(ReagentResult)、List<ReagentResult> getResultByIdForManager(Map<String,String>)、List<ReagentResult> getAllResult()、boolean deleteResult(String bottleId)\n\nReagentUserService：boolean saveReagentUserInfo(List<ReagentUser>)、List<Region> getAllRegionInfo()\n\nSamplingInfoService：boolean saveSampleInfo(SamplingInfo)\n\n2.2.3 申请模块\n前后端接口\n\n功能\tURL\t方法\t请求参数\t返回 data\n用户申请核酸检测\t/apply/test/create\tPOST\tuserId、testLocation\t受影响行数\n用户查看检测申请\t/apply/test/retrieve\tPOST\tuserId\t{testLocation, QrCode}\n用户提出志愿者申请\t/apply/volunteer/create\tPOST\tuserId、volunteerLocation、volunteerTime\t受影响行数\n用户修改志愿者申请\t/apply/volunteer/update\tPOST\tid、volunteerLocation、volunteerTime(yyyy-MM-dd)\t受影响行数\n用户撤回志愿者申请\t/apply/volunteer/delete\tPOST\tid\t受影响行数\n用户查看志愿者申请\t/apply/volunteer/retrieve\tPOST\tuserId\t{id, name, volunteerLocation, volunteerTime, state}\n审批员查看志愿者申请\t/approval/volunteerApply/retrieve\tPOST\tapprovalId\t{id, name, volunteerLocation, volunteerTime, state}\n审批员处理志愿者申请\t/approval/volunteerApply/handle\tPOST\tapprovalId、state(同意/拒绝)\t受影响行数\nstate 取值：待定、同意、拒绝。\n\nService 层\n\nApplyTestService：int create(String userId, String testLocation)、List<UserApplyTest> retrieve(String userId)\n\nApplyVolunteerService：int create(String userId, String volunteerLocation, String volunteerTime)、int delete(int id)、List<UserApplyVolunteer> userRetrieve(String userId)、int userUpdate(int id, String volunteerLocation, String volunteerTime)、List<UserApplyVolunteer> approvalRetrieve(String approvalId)、int approvalUpdate(int id, String state)\n\nDao 层\n\nApplyVolunteerDao：int create(ApplyVolunteer)、int create(String userId, String volunteerLocation, String volunteerTime)、int delete(int id)、List<UserApplyVolunteer> userRetrieve(String userId)、int userUpdate(int id, String volunteerLocation, String volunteerTime)、int selectApprovalRegion(String userId)、List<UserApplyVolunteer> approvalRetrieve(Integer defaultRegion)、int approvalUpdate(int id, String state)\n\n2.2.4 公告模块\n功能\tURL\t方法\t请求参数\t返回 data\n用户查看管理员公告\t/user/notice/manager\tPOST\t无\t{title, notice, publishTime}\n用户查看审核员公告\t/user/notice/approvalr\tPOST\tuserId\t{title, notice, publishTime}\n志愿者查看审核员公告\t/volunteer/notice/approval\tPOST\tuserId\t{title, notice, publishTime}\n审核员创建公告\t/approval/notice/create\tPOST\tapprovalId、title、notice、onlyForVolunteer\t受影响行数\n审核员修改公告\t/approval/notice/update\tPOST\tid、title、notice、onlyForVolunteer\t受影响行数\n审核员删除公告\t/approval/notice/delete\tPOST\tid\t受影响行数\n审核员查看自己公告\t/approval/notice/retrieve\tPOST\tapprovalId\t{id, title, notice, publishTime, onlyForVolunteer}\n管理员创建公告\t/manager/notice/create\tPOST\tmanagerId、title、notice\t受影响行数\n管理员修改公告\t/manager/notice/update\tPOST\tid、title、notice\t受影响行数\n管理员删除公告\t/manager/notice/delete\tPOST\tid\t受影响行数\n管理员查看自己公告\t/approval/notice/retrieve\tPOST\tapprovalId\t{id, title, notice, publishTime}\n注：文档中“管理员查看自己发布的公告”URL 沿用了 /approval/notice/retrieve，建议实现时改为 /manager/notice/retrieve 以区分角色。publishTime 格式为 yyyy-MM-dd HH:mm:ss；onlyForVolunteer 取 “0/1”。\n\nService 层\n\nUserNoticeService：List<NoticeForUser> fromManager()、List<NoticeForUser> fromApproval(String userId, String isVolunteer)\n\nApprovalNoticeService：int create(String approvalId, String title, String notice, String onlyForVolunteer)、int update(int id, String title, String notice, String onlyForVolunteer)、int delete(int id)、List<ApprovalNoticeForApproval> retrieve(String approvalId)\n\nManagerNoticeService：int create(String approvalId, String title, String notice)、int update(int id, String title, String notice)、int delete(int id)、List<ManagerNoticeForManager> retrieve(String managerId)\n\nDao 层\n\nUserNoticeDao：List<NoticeForUser> fromManager()、int selectUserRegion(String userId)、List<NoticeForUser> fromApproval(int defaultRegion, String isVolunteer)\n\nApprovalNoticeDao：int create(ApprovalNotice)、int update(int id, String title, String notice, Date publishTime, String onlyForVolunteer)、int delete(int id)、List<ManagerNoticeForManager> retrieve(String managerId)\n\n第三章 业务对象及相互关系\n四个模块各有一张类图（原文为图片）：用户信息管理模块类图、信息传输模块类图、申请模块类图、公告类图。核心实体包括：UserInfo、ReagentResult、ReagentUser、SamplingInfo、Region、UserApplyTest、UserApplyVolunteer、ApprovalNotice、ManagerNotice、NoticeForUser 等。\n\n第四章 设计模式\n面向接口而非实现编程：Controller 调用 Service 接口而非实现，隔离不稳定实现，降低耦合、提高扩展性。\n\n多用接口、组合和委托代替继承：Service 实现类通过组合使用 Dao 类，实现高内聚低耦合。\n\n单一职责原则：按四大模块拆分，每模块再按业务拆成若干 Controller 及对应 Service，一个类只干一件事。\n\n接口隔离原则：每个 Controller 的每个接口只负责一件事，拆细粒度接口，防止变更扩散。\n\n迪米特法则：引入 Service 层作为中介，Controller 不直接调 Dao，降低类间耦合、提高复用与扩展性。\n\n责任链模式：Spring Security 认证过滤器链，请求沿过滤链传递直至被处理，降低耦合、增强扩展性与职责指派灵活性。\n\n享元模式：统一返回实体 CommonResult 使用享元池，避免大量访问时重复创建相同对象，访问量大时效果显著。\n\n第五章 数据库设计\nMySQL，数据库名 NATMS，共 10 张表：用户信息表、核酸检测申请表、志愿服务申请表、地区编号表、审核员公告表、管理员公告表、用户接种信息表、试剂瓶对应用户表、试剂瓶检测结果表、采样信息表。\n\n第六章 原型设计\n普通用户：首页、切换用户、修改密码、查看个人信息、修改个人信息、核酸结果查看、核酸检测预约、志愿者申请\n\n医护人员：上传核酸检测结果\n\n志愿者：志愿者主页\n\n审批员：审批志愿者申请、发布公告主页、新增公告、修改公告\n\n管理员：管理用户、管理核酸检测结果、发布公告主页、新增公告、修改公告、查看日志",
+    "modules": [
+      {
+        "id": "M1",
+        "name": "功能\tURL\t方法\t请求参数\t返回 data",
+        "goal": "1\t用户注册\t/user/register\tPOST\tuserId(身份证,必)、password(必)、type(必)、name(必)、defaultRegion(必)、phoneNumber(否)、address(否)\t受影响行数 2\t手机号登录\t/user/loginByPhone\tPOST\tphoneNumber、password\t{token, name, type, userId} 3",
+        "priority": "P1",
+        "acceptance": [
+          "满足「功能\tURL\t方法\t请求参数\t返回 data」职责：1\t用户注册\t/user/register\tPOST\tuserId(身份证,必)、password(必)、type(必)"
+        ],
+        "deps": []
+      }
+    ],
+    "constraints": [],
+    "created_at": "2026-12-08T09:30:14",
+    "updated_at": "2026-12-08T09:30:14",
+    "revision": 1,
+    "content_hash": "b0535708483efa303ed632e3f8f3d73bfacc9e95c466dc66fd81dc9e937eb3f2"
+  },
+  "SP24": {
+    "id": "SP24",
+    "name": "核酸检测管理系统 软件设计规格",
+    "summary": "一、基础信息 学院：智能与计算学部 专业：软件工程 年级：2019级 组长：林剑泓 组员：唐涛、杜宇轩、董自硕 日期：2022年4月26日",
+    "body": "# 核酸检测管理系统 软件设计规格\n\n一、基础信息\n学院：智能与计算学部\n专业：软件工程\n年级：2019级\n组长：林剑泓\n组员：唐涛、杜宇轩、董自硕\n日期：2022年4月26日\n\n二、软件架构设计\n1. 技术栈：\n前端：vue, axios, vuex, vue-router, mockjs, element-ui\n后端：springcloudAlibaba, nacos, sentinel, openfeign, gateway, springsecurity, mybatis, mockmvc, MySQL, Redis\n微信小程序：小程序框架, 小程序组件, 小程序API, db-json\n\n2. 部署架构与分层：\n部署：采用微服务，前端和小程序通过Gateway网关访问Nacos和Sentinel，后端分为多个微服务（如用户管理、信息传输、公告等），统一由Nacos管理。\n分层：用户界面层 -> 服务层(网关/API) -> 业务逻辑层(用户/传输/申请/公告) -> 数据访问层 -> 数据存储(数据库)。\n\n三、接口说明 (前后端交互接口)\n统一返回格式：{ code: 状态码(200为成功), msg: 信息, data: 数据或受影响行数 }\n\n【2.2.1 用户信息管理模块】\n1. 用户注册\n   URL: /user/register\n   方法: POST (JSON)\n   请求参数: userId(身份证,必填), password(密码,必填), type(用户类型,必填), name(姓名,必填), defaultRegion(默认地区,必填), phoneNumber(手机号,选填), address(详细地址,选填)\n   返回数据: 数据库中被影响行数\n\n2. 手机号登录\n   URL: /user/loginByPhone\n   方法: POST (JSON)\n   请求参数: phoneNumber(必填), password(必填)\n   返回数据: {token, name, type, userId}\n\n3. 身份证号登录\n   URL: /user/loginByCardId\n   方法: POST (JSON)\n   请求参数: userId(必填), password(必填)\n   返回数据: {token, name, type, userId}\n\n4. 修改个人信息\n   URL: /user/updateInfo\n   方法: POST (JSON)\n   请求参数: defaultRegion(必填), phoneNumber(必填)\n   返回数据: 数据库中被影响行数\n\n5. 获取个人信息\n   URL: /user/getInfo\n   方法: GET (JSON)\n   请求参数: 无\n   返回数据: {name, defaultRegion, phoneNumber, Type, address}\n\n6. 修改密码\n   URL: /user/updatePwd\n   方法: POST (JSON)\n   请求参数: oldPwd(必填), newPwd(必填)\n   返回数据: 数据库中被影响行数\n\n7. 管理员删除用户账户\n   URL: /user/delete\n   方法: POST (JSON)\n   请求参数: userId(已加密,必填), phoneNumber(必填)\n   返回数据: 数据库中被影响行数\n\n8. 地区获取\n   URL: /region/allInfo\n   方法: GET (JSON)\n   请求参数: 无\n   返回数据: {regionId, province, area, testLocation}\n\n9. 日志查询\n   URL: /user/LogCheck\n   方法: GET (JSON)\n   请求参数: 无\n   返回数据: {id, userId, userAction, createTime}\n\n【2.2.2 信息传输模块】\n1. 提交试剂瓶信息及志愿者Id\n   URL: /reagent/Info\n   方法: POST (JSON)\n   请求参数: volunteerId(必填), samplingTime(必填), samplingPlace(必填), reagentBottleId(必填)\n   返回数据: 数据库中被影响行数\n\n2. 提交试剂瓶对应的核酸检测用户信息\n   URL: /reagent/UserInfo\n   方法: POST (JSON)\n   请求参数: reagentBottleId(必填,可多个), userId(必填,可多个)\n   返回数据: 数据库中被影响行数\n\n3. 用户对于检测结果的查询\n   URL: /result/check\n   方法: GET (JSON)\n   请求参数: 无\n   返回数据: {reagentBottleId, samplingTime, institution, result}\n\n4. 医护人员进行检测结果的单个上传\n   URL: /result/doctorSend/one\n   方法: POST (JSON)\n   请求参数: reagentBottleId(必填), samplingTime(必填), institution(必填), result(必填)\n   返回数据: 数据库中被影响行数\n\n5. 管理员进行检测结果的修改\n   URL: /result/managerUpdate\n   方法: POST (JSON)\n   请求参数: reagentBottleId(必填), samplingTime(必填), institution(必填), result(必填)\n   返回数据: 数据库中被影响行数\n\n6. 管理员查询某个人的检测结果\n   URL: /reagent/ManagerGetResult\n   方法: POST (JSON)\n   请求参数: userId(已加密,必填)\n   返回数据: {reagentBottleId, samplingTime, institution, result}\n\n7. 管理员查看所有核酸检测结果\n   URL: /reagent/Allresult\n   方法: GET (JSON)\n   请求参数: 无\n   返回数据: {reagentBottleId, samplingTime, institution, result}\n\n8. 管理员按试剂瓶查看检测结果\n   URL: /reagent/Allresult\n   方法: GET (JSON)\n   请求参数: reagentBottleId(必填)\n   返回数据: 数据库修改行数\n\n【2.2.3 申请模块】\n1. 用户申请核酸检测\n   URL: /apply/test/create\n   方法: POST (JSON)\n   请求参数: userId(必填), testLocation(必填)\n   返回数据: 数据库中被影响行数\n\n2. 用户查看核酸检测申请\n   URL: /apply/test/retrieve\n   方法: POST (JSON)\n   请求参数: userId(必填)\n   返回数据: {testLocation, QrCode}\n\n3. 用户提出志愿者申请\n   URL: /apply/volunteer/create\n   方法: POST (JSON)\n   请求参数: userId(必填), volunteerLocation(必填), volunteerTime(必填)\n   返回数据: 数据库中被影响行数\n\n4. 用户修改志愿者申请\n   URL: /apply/volunteer/update\n   方法: POST (JSON)\n   请求参数: id(必填), volunteerLocation(必填), volunteerTime(必填,格式yyyy-MM-dd)\n   返回数据: 数据库中被影响行数\n\n5. 用户撤回志愿者申请\n   URL: /apply/volunteer/delete\n   方法: POST (JSON)\n   请求参数: id(必填)\n   返回数据: 数据库中被影响行数\n\n6. 用户查看志愿者申请\n   URL: /apply/volunteer/retrieve\n   方法: POST (JSON)\n   请求参数: userId(必填)\n   返回数据: {id, name, volunteerLocation, volunteerTime, state(待定/同意/拒绝)}\n\n7. 审批员查看志愿者申请\n   URL: /approval/volunteerApply/retrieve\n   方法: POST (JSON)\n   请求参数: approvalId(必填)\n   返回数据: {id, name, volunteerLocation, volunteerTime, state}\n\n8. 审批员处理志愿者申请\n   URL: /approval/volunteerApply/handle\n   方法: POST (JSON)\n   请求参数: approvalId(必填), state(同意或拒绝,必填)\n   返回数据: 数据库中被影响行数\n\n【2.2.4 公告模块】\n1. 用户查看管理员公告\n   URL: /user/notice/manager\n   方法: POST (JSON)\n   请求参数: 无\n   返回数据: {title, notice, publishTime(格式yyyy-mm-dd hh:mm:ss)}\n\n2. 用户查看审核员公告\n   URL: /user/notice/approvalr\n   方法: POST (JSON)\n   请求参数: userId(必填)\n   返回数据: {title, notice, publishTime}\n\n3. 志愿者查看审核员公告\n   URL: /volunteer/notice/approval\n   方法: POST (JSON)\n   请求参数: userId(必填)\n   返回数据: {title, notice, publishTime}\n\n4. 审核员创建公告\n   URL: /approval/notice/create\n   方法: POST (JSON)\n   请求参数: approvalId(必填), title(必填), notice(必填), onlyForVolunteer(必填,是/否)\n   返回数据: 数据库中被影响行数\n\n5. 审核员修改公告\n   URL: /approval/notice/update\n   方法: POST (JSON)\n   请求参数: id(必填), title(必填), notice(必填), onlyForVolunteer(必填)\n   返回数据: 数据库中被影响行数\n\n6. 审核员删除公告\n   URL: /approval/notice/delete\n   方法: POST (JSON)\n   请求参数: id(必填)\n   返回数据: 数据库中被影响行数\n\n7. 审核员查看自己发布的公告\n   URL: /approval/notice/retrieve\n   方法: POST (JSON)\n   请求参数: approvalId(必填)\n   返回数据: {id, title, notice, publishTime, onlyForVolunteer}\n\n8. 管理员创建公告\n   URL: /manager/notice/create\n   方法: POST (JSON)\n   请求参数: managerId(必填), title(必填), notice(必填)\n   返回数据: 数据库中被影响行数\n\n9. 管理员修改公告\n   URL: /manager/notice/update\n   方法: POST (JSON)\n   请求参数: id(必填), title(必填), notice(必填)\n   返回数据: 数据库中被影响行数\n\n10. 管理员删除公告\n    URL: /manager/notice/delete\n   方法: POST (JSON)\n   请求参数: id(必填)\n   返回数据: 数据库中被影响行数\n\n11. 管理员查看自己发布的公告\n    URL: /manager/notice/retrieve (注:原文档此处误写为/approval/notice/retrieve，已修正)\n    方法: POST (JSON)\n    请求参数: managerId(必填)\n    返回数据: {id, title, notice, publishTime}\n\n四、业务对象与设计模式\n业务模块包含用户信息管理、信息传输、申请、公告四大模块。\n使用了以下设计模式：面向接口编程、多用组合少用继承、单一职责原则、接口隔离原则、迪米特法则（引入Service层）、责任链模式（Spring Security认证）、享元模式（CommonResult复用）。\n\n五、数据库设计\n使用MySQL，数据库名NATMS，共10张表：用户信息表、核酸检测申请表、志愿服务申请表、地区编号表、审核员公告表、管理员公告表、用户接种信息表、试剂瓶对应用户表、试剂瓶检测结果表、采样信息表。\n\n六、原型设计\n包含：普通用户(首页、切换用户、修改密码、个人信息、结果查看、预约、志愿者申请)、医护人员(上传结果)、志愿者(主页)、审批员(审批申请、发布/新增/修改公告)、管理员(管理用户/结果/公告、查看日志)。",
+    "modules": [
+      {
+        "id": "M1",
+        "name": "技术栈",
+        "goal": "技术栈：",
+        "priority": "P1",
+        "acceptance": [
+          "满足「技术栈」职责：技术栈："
+        ],
+        "deps": []
+      },
+      {
+        "id": "M2",
+        "name": "部署架构与分层",
+        "goal": "部署架构与分层：",
+        "priority": "P1",
+        "acceptance": [
+          "满足「部署架构与分层」职责：部署架构与分层："
+        ],
+        "deps": []
+      },
+      {
+        "id": "M3",
+        "name": "用户注册",
+        "goal": "用户注册",
+        "priority": "P1",
+        "acceptance": [
+          "满足「用户注册」职责：用户注册"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M4",
+        "name": "手机号登录",
+        "goal": "手机号登录",
+        "priority": "P1",
+        "acceptance": [
+          "满足「手机号登录」职责：手机号登录"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M5",
+        "name": "身份证号登录",
+        "goal": "身份证号登录",
+        "priority": "P1",
+        "acceptance": [
+          "满足「身份证号登录」职责：身份证号登录"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M6",
+        "name": "修改个人信息",
+        "goal": "修改个人信息",
+        "priority": "P1",
+        "acceptance": [
+          "满足「修改个人信息」职责：修改个人信息"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M7",
+        "name": "获取个人信息",
+        "goal": "获取个人信息",
+        "priority": "P1",
+        "acceptance": [
+          "满足「获取个人信息」职责：获取个人信息"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M8",
+        "name": "修改密码",
+        "goal": "修改密码",
+        "priority": "P1",
+        "acceptance": [
+          "满足「修改密码」职责：修改密码"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M9",
+        "name": "管理员删除用户账户",
+        "goal": "管理员删除用户账户",
+        "priority": "P1",
+        "acceptance": [
+          "满足「管理员删除用户账户」职责：管理员删除用户账户"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M10",
+        "name": "地区获取",
+        "goal": "地区获取",
+        "priority": "P1",
+        "acceptance": [
+          "满足「地区获取」职责：地区获取"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M11",
+        "name": "日志查询",
+        "goal": "日志查询",
+        "priority": "P1",
+        "acceptance": [
+          "满足「日志查询」职责：日志查询"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M12",
+        "name": "提交试剂瓶信息及志愿者Id",
+        "goal": "提交试剂瓶信息及志愿者Id",
+        "priority": "P1",
+        "acceptance": [
+          "满足「提交试剂瓶信息及志愿者Id」职责：提交试剂瓶信息及志愿者Id"
+        ],
+        "deps": []
+      }
+    ],
+    "constraints": [],
+    "created_at": "2026-12-08T09:33:57",
+    "updated_at": "2026-12-08T09:46:47",
+    "revision": 3,
+    "content_hash": "f97132a21e1eb2b01fb30aecd98a8f6ff278a4e0bc6c4b65c6d8061f805ed66e"
+  },
+  "SP25": {
+    "id": "SP25",
+    "name": "软件设计文档.md",
+    "summary": "核酸检测管理系统 软件设计规格 学院：智能与计算学部　专业：软件工程　年级：2019 级 组长：林剑泓　组员：唐涛、杜宇轩、董自硕　日期：2022-04-26",
+    "body": "核酸检测管理系统 软件设计规格\n学院：智能与计算学部　专业：软件工程　年级：2019 级\n组长：林剑泓　组员：唐涛、杜宇轩、董自硕　日期：2022-04-26\n\n第一章 软件架构设计\n1.1 技术栈\n前端：vue、axios、vuex、vue-router、mockjs、element-ui\n\n后端：springcloudAlibaba、nacos、sentinel、openfeign、gateway、springsecurity、mybatis、mockmvc、MySQL、Redis\n\n微信小程序：小程序框架、小程序组件、小程序 API、db-json\n\n1.2 部署架构\n采用微服务部署：gateway 统一入口，nacos 作注册/配置中心，sentinel 做流控，openfeign 做服务间调用，springsecurity 做认证鉴权，MySQL 持久化，Redis 缓存。\n\n第二章 软件分层与接口说明\n2.1 软件分层\nController 层 → Service 层（接口 + 实现）→ Dao 层 → MySQL。Controller 调用 Service 接口而非实现，Service 实现类通过组合使用 Dao。\n\n2.2 接口说明\n统一返回结构：{ code, msg, data }，code 成功为 200，失败为其他；data 通常为受影响行数或查询结果。\n\n2.2.1 用户信息管理模块\n#\t功能\tURL\t方法\t请求参数\t返回 data\n1\t用户注册\t/user/register\tPOST\tuserId(身份证,必)、password(必)、type(必)、name(必)、defaultRegion(必)、phoneNumber(否)、address(否)\t受影响行数\n2\t手机号登录\t/user/loginByPhone\tPOST\tphoneNumber、password\t{token, name, type, userId}\n3\t身份证号登录\t/user/loginByCardId\tPOST\tuserId、password\t{token, name, type, userId}\n4\t修改个人信息\t/user/updateInfo\tPOST\tdefaultRegion、phoneNumber\t受影响行数\n5\t获取个人信息\t/user/getInfo\tGET\t无\t{name, defaultRegion, phoneNumber, type, address}\n6\t修改密码\t/user/updatePwd\tPOST\toldPwd、newPwd\t受影响行数\n7\t管理员删除用户\t/user/delete\tPOST\tuserId(已加密)、phoneNumber\t受影响行数\n8\t地区获取\t/region/allInfo\tGET\t无\t{regionId, province, area, testLocation}\n9\t日志查询\t/user/LogCheck\tGET\t无\t{id, userId, userAction, createTime}\nService 接口\n\nboolean register(UserInfo userInfo)\n\nMap<String,String> loginByCardId(Map<String,String> map)\n\nMap<String,String> loginByPhoneNumber(Map<String,String> map)\n\nboolean updateUserInfo(Map<String,String> map)\n\nboolean updateUserType(Map<String,String> map)\n\nMap<String,String> getInfo()\n\nboolean updatePwd(Map<String,String> map)\n\nList<UserInfo> getAllUserInfo()\n\nboolean deleteUserInfo(Map<String,String> map)\n\n2.2.2 信息传输模块\n#\t功能\tURL\t方法\t请求参数\t返回 data\n1\t提交试剂瓶信息及志愿者 Id\t/reagent/Info\tPOST\tvolunteerId、samplingTime、samplingPlace、reagentBottleId\t受影响行数\n2\t提交试剂瓶对应用户信息\t/reagent/UserInfo\tPOST\treagentBottleId、userId（均可多个）\t受影响行数\n3\t用户查询检测结果\t/result/check\tGET\t无\t{reagentBottleId, samplingTime, institution, result}\n4\t医护单个上传结果\t/result/doctorSend/one\tPOST\treagentBottleId、samplingTime、institution、result\t受影响行数\n5\t管理员修改结果\t/result/managerUpdate\tPOST\treagentBottleId、samplingTime、institution、result\t受影响行数\n6\t管理员查询某人结果\t/reagent/ManagerGetResult\tPOST\tuserId(已加密)\t{reagentBottleId, samplingTime, institution, result}\n7\t管理员查看全部结果\t/reagent/Allresult\tGET\t无\t{reagentBottleId, samplingTime, institution, result}\n8\t管理员按试剂瓶查看结果\t/reagent/Allresult\tGET\treagentBottleId\t受影响行数\n注：第 7、8 项文档中 URL 重复，按语义第 8 项应为按试剂瓶 Id 查询，建议实现时区分 URL（如 /reagent/resultByBottle）。\n\nService 接口\n\nReagentResultService：List<ReagentResult> checkTestResultById()、boolean saveTestResultOnce(ReagentResult)、boolean saveTestResultBatch(List<ReagentResult>)、boolean resultManage(ReagentResult)、List<ReagentResult> getResultByIdForManager(Map<String,String>)、List<ReagentResult> getAllResult()、boolean deleteResult(String bottleId)\n\nReagentUserService：boolean saveReagentUserInfo(List<ReagentUser>)、List<Region> getAllRegionInfo()\n\nSamplingInfoService：boolean saveSampleInfo(SamplingInfo)\n\n2.2.3 申请模块\n前后端接口\n\n功能\tURL\t方法\t请求参数\t返回 data\n用户申请核酸检测\t/apply/test/create\tPOST\tuserId、testLocation\t受影响行数\n用户查看检测申请\t/apply/test/retrieve\tPOST\tuserId\t{testLocation, QrCode}\n用户提出志愿者申请\t/apply/volunteer/create\tPOST\tuserId、volunteerLocation、volunteerTime\t受影响行数\n用户修改志愿者申请\t/apply/volunteer/update\tPOST\tid、volunteerLocation、volunteerTime(yyyy-MM-dd)\t受影响行数\n用户撤回志愿者申请\t/apply/volunteer/delete\tPOST\tid\t受影响行数\n用户查看志愿者申请\t/apply/volunteer/retrieve\tPOST\tuserId\t{id, name, volunteerLocation, volunteerTime, state}\n审批员查看志愿者申请\t/approval/volunteerApply/retrieve\tPOST\tapprovalId\t{id, name, volunteerLocation, volunteerTime, state}\n审批员处理志愿者申请\t/approval/volunteerApply/handle\tPOST\tapprovalId、state(同意/拒绝)\t受影响行数\nstate 取值：待定、同意、拒绝。\n\nService 层\n\nApplyTestService：int create(String userId, String testLocation)、List<UserApplyTest> retrieve(String userId)\n\nApplyVolunteerService：int create(String userId, String volunteerLocation, String volunteerTime)、int delete(int id)、List<UserApplyVolunteer> userRetrieve(String userId)、int userUpdate(int id, String volunteerLocation, String volunteerTime)、List<UserApplyVolunteer> approvalRetrieve(String approvalId)、int approvalUpdate(int id, String state)\n\nDao 层\n\nApplyVolunteerDao：int create(ApplyVolunteer)、int create(String userId, String volunteerLocation, String volunteerTime)、int delete(int id)、List<UserApplyVolunteer> userRetrieve(String userId)、int userUpdate(int id, String volunteerLocation, String volunteerTime)、int selectApprovalRegion(String userId)、List<UserApplyVolunteer> approvalRetrieve(Integer defaultRegion)、int approvalUpdate(int id, String state)\n\n2.2.4 公告模块\n功能\tURL\t方法\t请求参数\t返回 data\n用户查看管理员公告\t/user/notice/manager\tPOST\t无\t{title, notice, publishTime}\n用户查看审核员公告\t/user/notice/approvalr\tPOST\tuserId\t{title, notice, publishTime}\n志愿者查看审核员公告\t/volunteer/notice/approval\tPOST\tuserId\t{title, notice, publishTime}\n审核员创建公告\t/approval/notice/create\tPOST\tapprovalId、title、notice、onlyForVolunteer\t受影响行数\n审核员修改公告\t/approval/notice/update\tPOST\tid、title、notice、onlyForVolunteer\t受影响行数\n审核员删除公告\t/approval/notice/delete\tPOST\tid\t受影响行数\n审核员查看自己公告\t/approval/notice/retrieve\tPOST\tapprovalId\t{id, title, notice, publishTime, onlyForVolunteer}\n管理员创建公告\t/manager/notice/create\tPOST\tmanagerId、title、notice\t受影响行数\n管理员修改公告\t/manager/notice/update\tPOST\tid、title、notice\t受影响行数\n管理员删除公告\t/manager/notice/delete\tPOST\tid\t受影响行数\n管理员查看自己公告\t/approval/notice/retrieve\tPOST\tapprovalId\t{id, title, notice, publishTime}\n注：文档中“管理员查看自己发布的公告”URL 沿用了 /approval/notice/retrieve，建议实现时改为 /manager/notice/retrieve 以区分角色。publishTime 格式为 yyyy-MM-dd HH:mm:ss；onlyForVolunteer 取 “0/1”。\n\nService 层\n\nUserNoticeService：List<NoticeForUser> fromManager()、List<NoticeForUser> fromApproval(String userId, String isVolunteer)\n\nApprovalNoticeService：int create(String approvalId, String title, String notice, String onlyForVolunteer)、int update(int id, String title, String notice, String onlyForVolunteer)、int delete(int id)、List<ApprovalNoticeForApproval> retrieve(String approvalId)\n\nManagerNoticeService：int create(String approvalId, String title, String notice)、int update(int id, String title, String notice)、int delete(int id)、List<ManagerNoticeForManager> retrieve(String managerId)\n\nDao 层\n\nUserNoticeDao：List<NoticeForUser> fromManager()、int selectUserRegion(String userId)、List<NoticeForUser> fromApproval(int defaultRegion, String isVolunteer)\n\nApprovalNoticeDao：int create(ApprovalNotice)、int update(int id, String title, String notice, Date publishTime, String onlyForVolunteer)、int delete(int id)、List<ManagerNoticeForManager> retrieve(String managerId)\n\n第三章 业务对象及相互关系\n四个模块各有一张类图（原文为图片）：用户信息管理模块类图、信息传输模块类图、申请模块类图、公告类图。核心实体包括：UserInfo、ReagentResult、ReagentUser、SamplingInfo、Region、UserApplyTest、UserApplyVolunteer、ApprovalNotice、ManagerNotice、NoticeForUser 等。\n\n第四章 设计模式\n面向接口而非实现编程：Controller 调用 Service 接口而非实现，隔离不稳定实现，降低耦合、提高扩展性。\n\n多用接口、组合和委托代替继承：Service 实现类通过组合使用 Dao 类，实现高内聚低耦合。\n\n单一职责原则：按四大模块拆分，每模块再按业务拆成若干 Controller 及对应 Service，一个类只干一件事。\n\n接口隔离原则：每个 Controller 的每个接口只负责一件事，拆细粒度接口，防止变更扩散。\n\n迪米特法则：引入 Service 层作为中介，Controller 不直接调 Dao，降低类间耦合、提高复用与扩展性。\n\n责任链模式：Spring Security 认证过滤器链，请求沿过滤链传递直至被处理，降低耦合、增强扩展性与职责指派灵活性。\n\n享元模式：统一返回实体 CommonResult 使用享元池，避免大量访问时重复创建相同对象，访问量大时效果显著。\n\n第五章 数据库设计\nMySQL，数据库名 NATMS，共 10 张表：用户信息表、核酸检测申请表、志愿服务申请表、地区编号表、审核员公告表、管理员公告表、用户接种信息表、试剂瓶对应用户表、试剂瓶检测结果表、采样信息表。\n\n第六章 原型设计\n普通用户：首页、切换用户、修改密码、查看个人信息、修改个人信息、核酸结果查看、核酸检测预约、志愿者申请\n\n医护人员：上传核酸检测结果\n\n志愿者：志愿者主页\n\n审批员：审批志愿者申请、发布公告主页、新增公告、修改公告\n\n管理员：管理用户、管理核酸检测结果、发布公告主页、新增公告、修改公告、查看日志",
+    "modules": [
+      {
+        "id": "M1",
+        "name": "功能\tURL\t方法\t请求参数\t返回 data",
+        "goal": "1\t用户注册\t/user/register\tPOST\tuserId(身份证,必)、password(必)、type(必)、name(必)、defaultRegion(必)、phoneNumber(否)、address(否)\t受影响行数 2\t手机号登录\t/user/loginByPhone\tPOST\tphoneNumber、password\t{token, name, type, userId} 3",
+        "priority": "P1",
+        "acceptance": [
+          "满足「功能\tURL\t方法\t请求参数\t返回 data」职责：1\t用户注册\t/user/register\tPOST\tuserId(身份证,必)、password(必)、type(必)"
+        ],
+        "deps": []
+      }
+    ],
+    "constraints": [],
+    "created_at": "2026-12-08T10:23:21",
+    "updated_at": "2026-12-08T10:23:21",
+    "revision": 1,
+    "content_hash": "b0535708483efa303ed632e3f8f3d73bfacc9e95c466dc66fd81dc9e937eb3f2"
+  },
+  "SP26": {
+    "id": "SP26",
+    "name": "核酸检测管理系统 软件设计规格",
+    "summary": "一、基础信息 学院：智能与计算学部 专业：软件工程 年级：2019级 组长：林剑泓 组员：唐涛、杜宇轩、董自硕 日期：2022年4月26日",
+    "body": "# 核酸检测管理系统 软件设计规格\n\n一、基础信息\n学院：智能与计算学部\n专业：软件工程\n年级：2019级\n组长：林剑泓\n组员：唐涛、杜宇轩、董自硕\n日期：2022年4月26日\n\n二、软件架构设计\n1. 技术栈：\n前端：vue, axios, vuex, vue-router, mockjs, element-ui\n后端：springcloudAlibaba, nacos, sentinel, openfeign, gateway, springsecurity, mybatis, mockmvc, MySQL, Redis\n微信小程序：小程序框架, 小程序组件, 小程序API, db-json\n\n2. 部署架构与分层：\n部署：采用微服务，前端和小程序通过Gateway网关访问Nacos和Sentinel，后端分为多个微服务（如用户管理、信息传输、公告等），统一由Nacos管理。\n分层：用户界面层 -> 服务层(网关/API) -> 业务逻辑层(用户/传输/申请/公告) -> 数据访问层 -> 数据存储(数据库)。\n\n三、接口说明 (前后端交互接口)\n统一返回格式：{ code: 状态码(200为成功), msg: 信息, data: 数据或受影响行数 }\n\n【2.2.1 用户信息管理模块】\n1. 用户注册\n   URL: /user/register\n   方法: POST (JSON)\n   请求参数: userId(身份证,必填), password(密码,必填), type(用户类型,必填), name(姓名,必填), defaultRegion(默认地区,必填), phoneNumber(手机号,选填), address(详细地址,选填)\n   返回数据: 数据库中被影响行数\n\n2. 手机号登录\n   URL: /user/loginByPhone\n   方法: POST (JSON)\n   请求参数: phoneNumber(必填), password(必填)\n   返回数据: {token, name, type, userId}\n\n3. 身份证号登录\n   URL: /user/loginByCardId\n   方法: POST (JSON)\n   请求参数: userId(必填), password(必填)\n   返回数据: {token, name, type, userId}\n\n4. 修改个人信息\n   URL: /user/updateInfo\n   方法: POST (JSON)\n   请求参数: defaultRegion(必填), phoneNumber(必填)\n   返回数据: 数据库中被影响行数\n\n5. 获取个人信息\n   URL: /user/getInfo\n   方法: GET (JSON)\n   请求参数: 无\n   返回数据: {name, defaultRegion, phoneNumber, Type, address}\n\n6. 修改密码\n   URL: /user/updatePwd\n   方法: POST (JSON)\n   请求参数: oldPwd(必填), newPwd(必填)\n   返回数据: 数据库中被影响行数\n\n7. 管理员删除用户账户\n   URL: /user/delete\n   方法: POST (JSON)\n   请求参数: userId(已加密,必填), phoneNumber(必填)\n   返回数据: 数据库中被影响行数\n\n8. 地区获取\n   URL: /region/allInfo\n   方法: GET (JSON)\n   请求参数: 无\n   返回数据: {regionId, province, area, testLocation}\n\n9. 日志查询\n   URL: /user/LogCheck\n   方法: GET (JSON)\n   请求参数: 无\n   返回数据: {id, userId, userAction, createTime}\n\n【2.2.2 信息传输模块】\n1. 提交试剂瓶信息及志愿者Id\n   URL: /reagent/Info\n   方法: POST (JSON)\n   请求参数: volunteerId(必填), samplingTime(必填), samplingPlace(必填), reagentBottleId(必填)\n   返回数据: 数据库中被影响行数\n\n2. 提交试剂瓶对应的核酸检测用户信息\n   URL: /reagent/UserInfo\n   方法: POST (JSON)\n   请求参数: reagentBottleId(必填,可多个), userId(必填,可多个)\n   返回数据: 数据库中被影响行数\n\n3. 用户对于检测结果的查询\n   URL: /result/check\n   方法: GET (JSON)\n   请求参数: 无\n   返回数据: {reagentBottleId, samplingTime, institution, result}\n\n4. 医护人员进行检测结果的单个上传\n   URL: /result/doctorSend/one\n   方法: POST (JSON)\n   请求参数: reagentBottleId(必填), samplingTime(必填), institution(必填), result(必填)\n   返回数据: 数据库中被影响行数\n\n5. 管理员进行检测结果的修改\n   URL: /result/managerUpdate\n   方法: POST (JSON)\n   请求参数: reagentBottleId(必填), samplingTime(必填), institution(必填), result(必填)\n   返回数据: 数据库中被影响行数\n\n6. 管理员查询某个人的检测结果\n   URL: /reagent/ManagerGetResult\n   方法: POST (JSON)\n   请求参数: userId(已加密,必填)\n   返回数据: {reagentBottleId, samplingTime, institution, result}\n\n7. 管理员查看所有核酸检测结果\n   URL: /reagent/Allresult\n   方法: GET (JSON)\n   请求参数: 无\n   返回数据: {reagentBottleId, samplingTime, institution, result}\n\n8. 管理员按试剂瓶查看检测结果\n   URL: /reagent/Allresult\n   方法: GET (JSON)\n   请求参数: reagentBottleId(必填)\n   返回数据: 数据库修改行数\n\n【2.2.3 申请模块】\n1. 用户申请核酸检测\n   URL: /apply/test/create\n   方法: POST (JSON)\n   请求参数: userId(必填), testLocation(必填)\n   返回数据: 数据库中被影响行数\n\n2. 用户查看核酸检测申请\n   URL: /apply/test/retrieve\n   方法: POST (JSON)\n   请求参数: userId(必填)\n   返回数据: {testLocation, QrCode}\n\n3. 用户提出志愿者申请\n   URL: /apply/volunteer/create\n   方法: POST (JSON)\n   请求参数: userId(必填), volunteerLocation(必填), volunteerTime(必填)\n   返回数据: 数据库中被影响行数\n\n4. 用户修改志愿者申请\n   URL: /apply/volunteer/update\n   方法: POST (JSON)\n   请求参数: id(必填), volunteerLocation(必填), volunteerTime(必填,格式yyyy-MM-dd)\n   返回数据: 数据库中被影响行数\n\n5. 用户撤回志愿者申请\n   URL: /apply/volunteer/delete\n   方法: POST (JSON)\n   请求参数: id(必填)\n   返回数据: 数据库中被影响行数\n\n6. 用户查看志愿者申请\n   URL: /apply/volunteer/retrieve\n   方法: POST (JSON)\n   请求参数: userId(必填)\n   返回数据: {id, name, volunteerLocation, volunteerTime, state(待定/同意/拒绝)}\n\n7. 审批员查看志愿者申请\n   URL: /approval/volunteerApply/retrieve\n   方法: POST (JSON)\n   请求参数: approvalId(必填)\n   返回数据: {id, name, volunteerLocation, volunteerTime, state}\n\n8. 审批员处理志愿者申请\n   URL: /approval/volunteerApply/handle\n   方法: POST (JSON)\n   请求参数: approvalId(必填), state(同意或拒绝,必填)\n   返回数据: 数据库中被影响行数\n\n【2.2.4 公告模块】\n1. 用户查看管理员公告\n   URL: /user/notice/manager\n   方法: POST (JSON)\n   请求参数: 无\n   返回数据: {title, notice, publishTime(格式yyyy-mm-dd hh:mm:ss)}\n\n2. 用户查看审核员公告\n   URL: /user/notice/approvalr\n   方法: POST (JSON)\n   请求参数: userId(必填)\n   返回数据: {title, notice, publishTime}\n\n3. 志愿者查看审核员公告\n   URL: /volunteer/notice/approval\n   方法: POST (JSON)\n   请求参数: userId(必填)\n   返回数据: {title, notice, publishTime}\n\n4. 审核员创建公告\n   URL: /approval/notice/create\n   方法: POST (JSON)\n   请求参数: approvalId(必填), title(必填), notice(必填), onlyForVolunteer(必填,是/否)\n   返回数据: 数据库中被影响行数\n\n5. 审核员修改公告\n   URL: /approval/notice/update\n   方法: POST (JSON)\n   请求参数: id(必填), title(必填), notice(必填), onlyForVolunteer(必填)\n   返回数据: 数据库中被影响行数\n\n6. 审核员删除公告\n   URL: /approval/notice/delete\n   方法: POST (JSON)\n   请求参数: id(必填)\n   返回数据: 数据库中被影响行数\n\n7. 审核员查看自己发布的公告\n   URL: /approval/notice/retrieve\n   方法: POST (JSON)\n   请求参数: approvalId(必填)\n   返回数据: {id, title, notice, publishTime, onlyForVolunteer}\n\n8. 管理员创建公告\n   URL: /manager/notice/create\n   方法: POST (JSON)\n   请求参数: managerId(必填), title(必填), notice(必填)\n   返回数据: 数据库中被影响行数\n\n9. 管理员修改公告\n   URL: /manager/notice/update\n   方法: POST (JSON)\n   请求参数: id(必填), title(必填), notice(必填)\n   返回数据: 数据库中被影响行数\n\n10. 管理员删除公告\n    URL: /manager/notice/delete\n   方法: POST (JSON)\n   请求参数: id(必填)\n   返回数据: 数据库中被影响行数\n\n11. 管理员查看自己发布的公告\n    URL: /manager/notice/retrieve (注:原文档此处误写为/approval/notice/retrieve，已修正)\n    方法: POST (JSON)\n    请求参数: managerId(必填)\n    返回数据: {id, title, notice, publishTime}\n\n四、业务对象与设计模式\n业务模块包含用户信息管理、信息传输、申请、公告四大模块。\n使用了以下设计模式：面向接口编程、多用组合少用继承、单一职责原则、接口隔离原则、迪米特法则（引入Service层）、责任链模式（Spring Security认证）、享元模式（CommonResult复用）。\n\n五、数据库设计\n使用MySQL，数据库名NATMS，共10张表：用户信息表、核酸检测申请表、志愿服务申请表、地区编号表、审核员公告表、管理员公告表、用户接种信息表、试剂瓶对应用户表、试剂瓶检测结果表、采样信息表。\n\n六、原型设计\n包含：普通用户(首页、切换用户、修改密码、个人信息、结果查看、预约、志愿者申请)、医护人员(上传结果)、志愿者(主页)、审批员(审批申请、发布/新增/修改公告)、管理员(管理用户/结果/公告、查看日志)。",
+    "modules": [
+      {
+        "id": "M1",
+        "name": "技术栈",
+        "goal": "技术栈：",
+        "priority": "P1",
+        "acceptance": [
+          "满足「技术栈」职责：技术栈："
+        ],
+        "deps": []
+      },
+      {
+        "id": "M2",
+        "name": "部署架构与分层",
+        "goal": "部署架构与分层：",
+        "priority": "P1",
+        "acceptance": [
+          "满足「部署架构与分层」职责：部署架构与分层："
+        ],
+        "deps": []
+      },
+      {
+        "id": "M3",
+        "name": "用户注册",
+        "goal": "用户注册",
+        "priority": "P1",
+        "acceptance": [
+          "满足「用户注册」职责：用户注册"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M4",
+        "name": "手机号登录",
+        "goal": "手机号登录",
+        "priority": "P1",
+        "acceptance": [
+          "满足「手机号登录」职责：手机号登录"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M5",
+        "name": "身份证号登录",
+        "goal": "身份证号登录",
+        "priority": "P1",
+        "acceptance": [
+          "满足「身份证号登录」职责：身份证号登录"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M6",
+        "name": "修改个人信息",
+        "goal": "修改个人信息",
+        "priority": "P1",
+        "acceptance": [
+          "满足「修改个人信息」职责：修改个人信息"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M7",
+        "name": "获取个人信息",
+        "goal": "获取个人信息",
+        "priority": "P1",
+        "acceptance": [
+          "满足「获取个人信息」职责：获取个人信息"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M8",
+        "name": "修改密码",
+        "goal": "修改密码",
+        "priority": "P1",
+        "acceptance": [
+          "满足「修改密码」职责：修改密码"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M9",
+        "name": "管理员删除用户账户",
+        "goal": "管理员删除用户账户",
+        "priority": "P1",
+        "acceptance": [
+          "满足「管理员删除用户账户」职责：管理员删除用户账户"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M10",
+        "name": "地区获取",
+        "goal": "地区获取",
+        "priority": "P1",
+        "acceptance": [
+          "满足「地区获取」职责：地区获取"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M11",
+        "name": "日志查询",
+        "goal": "日志查询",
+        "priority": "P1",
+        "acceptance": [
+          "满足「日志查询」职责：日志查询"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M12",
+        "name": "提交试剂瓶信息及志愿者Id",
+        "goal": "提交试剂瓶信息及志愿者Id",
+        "priority": "P1",
+        "acceptance": [
+          "满足「提交试剂瓶信息及志愿者Id」职责：提交试剂瓶信息及志愿者Id"
+        ],
+        "deps": []
+      }
+    ],
+    "constraints": [],
+    "created_at": "2026-12-08T10:24:13",
+    "updated_at": "2026-12-08T10:24:13",
+    "revision": 1,
+    "content_hash": "f97132a21e1eb2b01fb30aecd98a8f6ff278a4e0bc6c4b65c6d8061f805ed66e"
+  },
+  "SP27": {
+    "id": "SP27",
+    "name": "图片本地批量压缩工具需求规格",
+    "summary": "面向运营与办公用户的纯前端批量图片压缩工具规格，覆盖拖拽输入、20张/50MB 校验、三档质量、Web Worker 本地压缩、进度反馈、单图失败隔离与 ZIP 全部下载；档位参数、成功口径、输出格式与接口契约列为待确认。",
+    "body": "# 图片本地批量压缩工具需求规格\n\n## 1. 背景与目标\n运营人员在上传网页或发送邮件时，常因图片体积过大导致上传失败或加载缓慢。本工具的目标是在浏览器本地完成多张图片的批量压缩，减少图片体积，同时保证图片不上传服务器，满足隐私要求。\n\n核心目标：\n- 支持一次拖入多张图片并批量压缩。\n- 单次最多 20 张，总大小不超过 50MB（MB 换算口径待确认）。\n- 提供高、中、低三档压缩质量选择。\n- 压缩过程完全在浏览器本地完成，不向服务器上传图片。\n- 压缩完成后可一次下载全部成功结果。\n\n## 2. 用户与使用场景\n目标用户：新媒体运营、前端开发、日常需要处理图片的白领。\n\n典型场景：\n1. 用户将多张图片拖拽到网页拖拽区。\n2. 用户选择高、中、低中的一档压缩质量。\n3. 用户点击「开始压缩」，页面展示压缩进度。\n4. 压缩完成后，用户点击「全部下载」获取压缩结果。\n\n## 3. 范围与不做事项\n### 3.1 本期范围\n- 多图片拖拽输入与文件清单展示。\n- 图片数量与总大小校验。\n- 高、中、低三档质量选择。\n- 浏览器本地批量压缩与进度展示。\n- 单张图片成功、失败、超时状态展示。\n- 成功结果打包为 ZIP 并提供全部下载。\n- 不依赖服务器、不要求登录、不保存历史记录。\n\n### 3.2 明确不做\n- 不支持视频压缩。\n- 不提供在线图片裁剪、加滤镜功能。\n- 不需要登录注册。\n- 不保存用户的历史压缩记录。\n- 不将图片上传至服务器或云端存储。\n\n## 4. 核心业务流程\n1. 用户拖拽图片到网页拖拽区。\n2. 页面接收文件并展示文件清单，同时校验数量、总大小与可处理性。\n3. 用户选择高、中、低质量档位。\n4. 用户点击「开始压缩」。\n5. 页面将压缩任务交给本地压缩引擎处理，引擎在 Web Worker 中执行。\n6. 页面持续展示总进度与已完成数量。\n7. 每张图片进入成功、失败或超时终态；单张失败不阻塞其他图片。\n8. 全部图片进入终态后，页面展示结果列表，并提供「全部下载」。\n9. 用户点击「全部下载」，浏览器在本地生成 ZIP 并触发下载。\n\n异常流程：\n- 数量或总大小超限时，不创建压缩任务，并显示可识别的超限提示。\n- 不可解码图片、压缩失败或超时图片进入对应终态，不影响同批其他图片。\n- 压缩与下载过程不发起图片上传请求。\n\n## 5. 功能需求\n### 5.1 拖拽输入与文件清单\n提供拖拽区域接收本地图片文件；接收后展示文件名、字节大小等清单信息。拖入非文件内容不产生清单记录。\n\n### 5.2 输入约束校验\n对单批文件数量和总字节数执行校验。达到上限内可进入压缩；超限时不创建压缩任务并提示超限原因。不可解码文件最迟在压缩阶段被标记为失败。\n\n### 5.3 压缩质量档位选择\n提供高、中、低三个互斥选项。开始压缩时，提交给压缩引擎的档位必须与界面选中档位一致。默认档位与未选择时的行为待确认。\n\n### 5.4 压缩参数契约与任务传递\n规格冻结时应附「档位→编码质量/最大边长」参数表。运行时的编码参数必须与该参数表对应档位一致；档位标识在任务记录中可观测。\n\n### 5.5 Web Worker 本地压缩引擎\n压缩引擎在 Web Worker 中运行，按输入校验—压缩引擎—结果打包三层解耦。压缩结果应可被浏览器再次解码；压缩过程不得将图片二进制上传服务器。\n\n### 5.6 压缩进度反馈\n展示 0–100 的总进度和「已完成/总数」计数。进度只增不减；所有图片进入终态后进度为 100%。成功、失败、超时均计入已完成数量。\n\n### 5.7 单图终态与失败隔离\n每张输入图片有且仅有一个终态：成功、失败、超时。单张失败或超时不阻塞其他图片。超时阈值、重试策略与错误码待确认。\n\n### 5.8 结果展示与体积对比\n结果列表展示每张图片的原字节数、压缩后字节数（失败或超时项可为空或占位）与终态。成功项展示的压缩后字节数必须与实际下载文件字节数一致。\n\n### 5.9 全部下载与 ZIP 打包\n点击「全部下载」后生成一个 ZIP。ZIP 内文件数量应等于界面标记为可下载的成功项数量；ZIP 可被标准解压工具正常解压；文件字节数与结果列表一致。重名文件处理策略待确认，但不得因覆盖导致文件数减少。\n\n### 5.10 隐私与离线可用\n页面加载完成后断网，仍可完成压缩与下载。全流程不得将图片二进制发送至服务器；不提供登录、账号或云端存储入口。\n\n### 5.11 边界负载与稳定性\n在 20 张、总大小接近 50MB 的边界批次下，页面不崩溃、无未捕获异常，所有图片进入终态；压缩期间进度仍可更新，不出现整页无响应至任务结束。\n\n### 5.12 会话无持久化\n刷新页面后，文件清单、进度、结果与下载入口清空；localStorage、sessionStorage、IndexedDB 不新增图片二进制或压缩结果记录；不提供历史记录入口。\n\n## 6. 非功能要求\n- 隐私：图片不得上传服务器；压缩与打包均在浏览器本地完成。\n- 资源边界：单批最多 20 张、总大小不超过 50MB；需避免主线程被编码阻塞，并控制内存峰值。\n- 可靠性：单张失败或超时不得导致整批任务不可用；所有输入图片必须进入明确终态。\n- 可测试性：档位参数表、输出格式与元数据策略、Worker 消息结构、错误码、ZIP 打包接口与文件命名规则应在规格冻结前明确。\n- 兼容性：目标浏览器与设备范围待确认；至少需支持 File API、Web Worker、Blob 下载等能力。\n\n## 7. 依赖与风险\n- 浏览器对 HEIC、HEIF、SVG、GIF 等格式的解码能力差异，可能导致部分文件无法处理。\n- 20 张、50MB 边界下，大图解码与编码可能造成内存峰值过高或页面崩溃，需要并发控制与资源释放策略。\n- 透明通道、EXIF 方向与元数据保留策略未确认，可能导致输出结果与用户预期不一致。\n- 压缩后体积可能未减小甚至变大，若无成功口径，验收与用户预期均不可判定。\n- ZIP 打包库的选型、体积与兼容性需确认。\n- 档位参数表与接口契约未冻结前，开发联调与测试阈值断言无法基线化。\n\n## 8. 假设\n- 用户使用支持 File API、Web Worker 与 Blob 下载的现代浏览器，具体范围待确认。\n- 输入图片为浏览器可解码的位图文件；不可解码文件按失败处理。\n- 50MB 指单批次所有输入文件字节数之和，具体换算口径待确认。\n- 压缩结果通过浏览器下载保存，不依赖服务器。\n- 不要求跨会话恢复任务或保存历史。\n\n## 9. 待确认问题\n1. 高、中、低档位分别对应的 JPEG/WebP 编码质量数值与最大边长是多少；是否按输入格式分别映射。\n2. 输出格式策略是什么：统一 JPEG、统一 WebP，还是保持原格式；透明通道如何处理；EXIF 方向与元数据是保留还是剥离。\n3. 「压缩成功」的可验收口径是什么：是否要求体积下降比例下限；压缩后体积未减小或变大时算成功、失败，还是保留原图。\n4. 单图压缩超时阈值、重试次数与重试责任方如何定义。\n5. Web Worker 消息结构、进度粒度、错误码与是否支持取消任务如何定义。\n6. ZIP 打包接口、压缩级别、文件命名与重名处理策略、失败项是否进入下载包如何定义。\n7. 支持格式白名单如何确定；HEIC、HEIF、SVG、GIF 动图等如何处理；不支持格式在输入阶段还是压缩阶段拒绝。\n8. 数量超过 20 张或总大小超过 50MB 时，是整批拒绝、提示后截断，还是仅禁用开始按钮。\n9. 默认质量档位是什么；未选择档位时是否允许开始压缩。\n10. 50MB 的换算口径是 1024×1024 还是 1000×1000，校验发生在拖入时还是点击开始时。\n11. 并发压缩数量与内存控制策略是什么；采用逐张串行还是有限并发。\n12. 目标浏览器与设备范围是什么，是否要求移动端、Safari 或特定 Worker 能力。\n13. 压缩过程中是否允许取消、删除单张图片或追加图片；用户构想未提及，需确认是否纳入。\n14. 同名输入文件在文件清单与下载包中如何标识与区分。\n- 「压缩成功」的可验收口径是什么：是否要求压缩后体积下降比例下限；压缩后体积未减小或变大时算成功、失败，还是保留原图。\n- 单图压缩超时阈值、重试次数与重试责任方（引擎自动重试或用户手动重试）如何定义。\n- 数量超过 20 张或总大小超过 50MB 时，是整批拒绝、提示后截断至限制内，还是仅禁用开始按钮。\n- 产品经理：方向可行，但规格仍未补齐模块切分、“高/中/低”质量量化阈值及压缩成功的可验收口径，需先确认架构师提出的三项决策再冻结。\n- 架构师：三层解耦+Web Worker 的方向可行，但必须先把「档位→编码质量/最大边长参数表、输出格式与EXIF/透明通道处理策略、单图失败与超时的结果状态契约（含 Worker 消息结构与 zip 打包接口）」写进规格再冻结接口，否则 20张/50MB 下的主线程内存峰值与「压缩成功」不可判定会直接变成返工型技术债。\n- 开发者：纯前端方案可行且无阻塞，但规格仍未补齐质量档位量化、输入校验边界和压缩引擎文件/接口契约，需先落规格再冻结。\n- 测试：方向认可（契约先行+Worker引擎可分层做单元/接口/E2E回归），但高/中/低档位仍未落成可断言的参数表——需明确各档JPEG/WebP quality数值与输出格式、单图压缩后体积或降幅的合格下限、以及20张/50MB超限与不可解码图片的拒绝/失败口径，否则我的阈值断言和回归基线无法固定。\n- 评审：方向可做，但规格仍未冻结压缩档位的量化阈值、引擎与打包层接口以及失败重试责任，且存在验收盲区：压缩后体积可能反而变大或无收益，还需明确不支持格式（如 HEIC）与文件名重复的处理。",
+    "modules": [
+      {
+        "id": "M1",
+        "name": "拖拽输入与文件清单",
+        "goal": "接收用户拖入的本地图片并形成可核对的文件清单。",
+        "priority": "P0",
+        "acceptance": [
+          "将 3 个本地图片文件（如 2 张 JPEG、1 张 PNG）拖入拖拽区后，文件清单出现 3 条记录，每条显示文件名与字节大小，字节数与文件系统属性一致。",
+          "将一段纯文本拖入拖拽区后，文件清单不新增记录，页面不进入压缩流程。",
+          "文件清单总条数等于实际接收的文件数量，界面显示的单项字节数之和等于总大小展示值。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M2",
+        "name": "输入约束校验",
+        "goal": "确保单批图片数量和总大小符合 20 张、50MB 的限制，并给出可识别提示。",
+        "priority": "P0",
+        "acceptance": [
+          "当文件数为 20 且总大小在 50MB 限额内（MB 换算口径按规格确认值）时，允许创建压缩任务并进入压缩流程。",
+          "当文件数为 21 时，点击「开始压缩」不会创建压缩任务，并出现可识别的数量超限提示。",
+          "当总字节数超过 50MB 限额时，点击「开始压缩」不会创建压缩任务，并出现可识别的大小超限提示；界面显示的总大小等于各文件字节数之和。",
+          "对扩展名为 .jpg 但内容为纯文本的不可解码文件，最迟在压缩阶段被标记为失败，不被静默当作成功。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M3",
+        "name": "压缩质量档位选择",
+        "goal": "让用户选择高、中、低三档压缩质量，并将选中档位准确传递给压缩任务。",
+        "priority": "P0",
+        "acceptance": [
+          "界面提供高、中、低三个质量选项；点击任一选项后，仅该选项处于选中态。",
+          "点击「开始压缩」后，压缩任务记录中可观测到的档位标识与界面当前选中项一致。",
+          "默认档位与未选择档位时是否允许开始压缩按待确认口径执行；在未确认前不得由实现自行改变界面选中值而不提示。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M4",
+        "name": "压缩参数契约与任务传递",
+        "goal": "以档位参数表约束编码参数，确保开发实现与测试断言使用同一契约。",
+        "priority": "P0",
+        "acceptance": [
+          "规格冻结时附有「档位→编码质量/最大边长」参数表；对任一档位发起压缩，实际使用的编码参数与该表对应行一致，可通过测试桩或任务记录断言。",
+          "压缩任务记录中包含档位标识与对应参数表版本标识；档位无对应参数表行时不得静默使用其他档位参数。",
+          "同一档位下，界面选中项、任务记录档位标识与参数表行三者一致。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M5",
+        "name": "Web Worker 本地压缩引擎",
+        "goal": "在浏览器本地完成图片压缩，避免阻塞主线程，并保证不上传图片。",
+        "priority": "P0",
+        "acceptance": [
+          "启动压缩后，浏览器开发者工具 Network 面板中不出现携带图片内容的请求；除页面静态资源外无上传请求。",
+          "压缩执行期间可通过浏览器线程面板或 Worker 消息记录观测到压缩任务在 Web Worker 中执行，主线程仍能更新进度。",
+          "对一张可解码图片，成功项的输出文件可被浏览器再次解码打开。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M6",
+        "name": "压缩进度反馈",
+        "goal": "向用户展示可核对的总进度和已完成数量。",
+        "priority": "P0",
+        "acceptance": [
+          "压缩期间进度百分比取值在 0–100 之间且只增不减；全部图片进入终态后显示 100%。",
+          "进度计数中的已完成数等于已进入终态的图片数，总数等于输入文件清单条数。",
+          "成功、失败、超时三种终态均计入已完成数，完成计数不会因单张失败而停在未完成状态。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M7",
+        "name": "单图终态与失败隔离",
+        "goal": "保证每张图片都有明确结果，单张失败或超时不阻塞整批任务。",
+        "priority": "P0",
+        "acceptance": [
+          "每张输入图片最终有且仅有一个终态：成功、失败或超时；所有终态数量之和等于输入图片数。",
+          "一批 3 张图片中混入 1 张不可解码文件时，其余 2 张仍完成压缩，不可解码文件被标记为失败并显示可识别的原因类别。",
+          "对超过已确认超时阈值的单图任务标记为超时，且后续图片继续处理；阈值数值按待确认口径执行。",
+          "失败与超时项在结果列表中可被识别，不与成功项混淆。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M8",
+        "name": "结果展示与体积对比",
+        "goal": "展示每张图片的压缩前后体积与终态，支持用户判断结果。",
+        "priority": "P0",
+        "acceptance": [
+          "结果列表对每张图片显示原字节数、压缩后字节数（失败或超时项为空或占位）与终态。",
+          "成功项显示的压缩后字节数与实际下载文件字节数一致。",
+          "结果列表同时展示原大小与压缩后大小，使测试可判定是否出现压缩后体积未减小的情况；该情况是否计为成功按待确认口径执行。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M9",
+        "name": "全部下载与 ZIP 打包",
+        "goal": "将成功压缩的图片打包为一个 ZIP 并提供本地下载。",
+        "priority": "P0",
+        "acceptance": [
+          "点击「全部下载」后生成 1 个 ZIP 文件；ZIP 内图片文件数量等于界面标记为可下载的成功项数量。",
+          "ZIP 可被标准解压工具正常解压，解压出的每个文件字节数与结果列表对应项一致。",
+          "ZIP 内文件名非空且互不重复；同名源文件的命名策略按待确认口径执行，但不得因重名覆盖导致文件数减少。",
+          "下载通过本地 Blob 或对象 URL 完成，Network 面板不出现图片上传请求。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M10",
+        "name": "隐私与离线可用",
+        "goal": "确保图片不离开浏览器，并验证本地处理链路可离线完成。",
+        "priority": "P0",
+        "acceptance": [
+          "页面加载完成后断开网络，执行 3 张图片的压缩与全部下载，流程可完成且下载文件可打开。",
+          "全流程 Network 面板无任何请求将图片二进制发送至服务器；页面静态资源请求除外。",
+          "页面不提供登录、账号或云端存储入口。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M11",
+        "name": "边界负载与稳定性",
+        "goal": "验证 20 张、50MB 边界批次下的稳定性与主线程响应性。",
+        "priority": "P0",
+        "acceptance": [
+          "以 20 张图片、总大小接近 50MB（按确认口径）的批次连续执行 3 次压缩，页面不崩溃、无未捕获异常，所有图片均进入终态。",
+          "边界批次压缩期间进度条仍可更新，主线程可处理界面事件，不出现整页无响应直至任务结束。",
+          "数量或总大小超限的批次不创建压缩任务，与输入约束校验模块结果一致。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M12",
+        "name": "会话无持久化",
+        "goal": "确保不保存用户历史压缩记录，刷新后不恢复任务。",
+        "priority": "P0",
+        "acceptance": [
+          "刷新页面后，文件清单、进度、结果与下载入口均清空，不自动恢复上次任务。",
+          "压缩前后 localStorage、sessionStorage、IndexedDB 中不新增图片二进制或压缩结果记录，可通过浏览器开发者工具断言。",
+          "页面不提供历史记录列表或历史任务恢复入口。"
+        ],
+        "deps": []
+      }
+    ],
+    "constraints": [
+      "压缩全过程必须在浏览器本地完成，不得将图片二进制上传服务器。",
+      "单次最多接收 20 张图片，总大小不超过 50MB；MB 换算口径待确认。",
+      "压缩引擎运行在 Web Worker，按输入校验—压缩引擎—结果打包三层解耦。",
+      "规格冻结前必须补齐档位参数表、输出格式与 EXIF/透明通道策略、单图失败与超时契约（含 Worker 消息结构）、ZIP 打包接口与文件命名规则。",
+      "不支持视频压缩、在线裁剪、滤镜、登录注册与历史压缩记录。",
+      "所有验收以可观察的界面状态、文件字节数、Network 请求、Worker 执行与浏览器存储断言为准。",
+      "档位参数、成功口径、输出格式、超时阈值等未确认项不得由开发自行假定为既定业务规则。"
+    ],
+    "created_at": "2026-12-09T13:40:58",
+    "updated_at": "2026-12-09T13:46:55",
+    "revision": 2,
+    "content_hash": "48510d94598d8f2447c324196eae8a54f6322df26012376ce63b96bc9ddbff81"
+  },
+  "SP28": {
+    "id": "SP28",
+    "name": "浏览器端批量图片压缩工具需求规格",
+    "summary": "面向运营、前端开发和白领的纯前端批量图片压缩工具，支持拖拽最多20张、原始总大小50MB以内的图片，选择高/中/低质量档位，本地压缩、展示进度并提供全部下载入口；输出格式、质量档位参数、超限批次行为、结果变大处理、像素与内存上限、超时取消规则和目标浏览器基线等待产品确认。",
+    "body": "# 浏览器端批量图片压缩工具需求规格\n\n## 背景与目标\n\n运营人员上传网页或发送邮件时，经常因图片体积过大导致上传失败或加载缓慢。本工具的目标是在浏览器本地完成批量图片压缩，支持拖拽多张图片、选择高/中/低质量档位、展示压缩进度，并在完成后提供全部下载入口。压缩过程不上传服务器，以保护用户隐私。\n\n## 用户与使用场景\n\n- 新媒体运营：将多张配图拖入页面，选择质量档位，压缩后全部下载用于发布或发送。\n- 前端开发：压缩页面素材图片，减少体积后从浏览器本地取回。\n- 日常白领：处理邮件附图，避免附件过大。\n- 使用前提：用户已打开工具页面；所选文件为浏览器可解码的图片文件（具体输入格式待确认）；目标浏览器基线待确认。\n\n## 范围与不做事项\n\n本期范围：纯前端批量图片压缩；输入数量与总大小限制状态展示；质量档位选择；本地压缩执行；进度展示；结果全部下载入口；失败文件可观察标识；不保存历史压缩记录。\n\n不做事项：不支持视频压缩；不提供在线图片裁剪、加滤镜功能；不需要登录注册；不保存用户历史压缩记录；不上传图片到服务器或服务端存储。输出格式、质量档位量化参数、单图像素与内存上限、超时取消规则等尚未确认的内容不得作为已冻结实现依据。\n\n## 核心业务流程\n\n1. 用户进入页面，拖拽或通过文件选择加入图片。\n2. 页面汇总当前批次图片数量和原始文件总大小，并显示是否达到或超过20张、50MB限制的状态。\n3. 用户选择高、中或低质量档位。\n4. 用户点击开始压缩，页面进入压缩中状态并显示进度区域。\n5. 浏览器在本地执行压缩，不发送图片内容到服务器；每完成一个图片任务后进度更新。\n6. 全部任务处理结束后，页面展示成功与失败状态；至少一个成功结果时显示全部下载按钮。\n7. 用户点击全部下载按钮，浏览器触发下载，下载内容仅来自本次成功压缩结果。\n8. 刷新或重新打开页面后，不展示上一次会话的图片列表、压缩结果或参数历史。\n\n## 功能需求\n\n- 图片输入与批次汇总：支持拖拽或文件选择添加图片；显示当前图片数量和原始文件总大小；非图片文件不得进入图片列表并需有明显提示。\n- 输入限制状态：当前批次最多20张、原始总大小不超过50MB；页面需显示当前数量与总大小，并对达到或超过限制的状态给出可观察标识。\n- 质量档位选择：提供高、中、低三个档位；同一时刻仅一个档位被选中；启动压缩时请求携带当前档位标识。具体档位参数待确认。\n- 开始压缩与任务生成：图片列表为空时不可启动压缩或显示无可压缩图片提示；非空时点击开始压缩进入压缩中状态；任务数量与本次纳入压缩的图片数量一致。\n- 本地压缩执行：压缩在浏览器本地完成；页面加载完成后断网执行压缩仍可得到结果或明确失败提示；不得出现将图片内容上传到非本机地址的网络请求。\n- 进度展示：压缩开始后显示进度条或进度数值；每完成一个图片任务进度增加；全部任务结束后显示100%或明确完成状态；存在失败图片时显示成功数量与失败数量。\n- 结果与全部下载：至少一个成功结果且全部任务处理结束后，显示可点击的全部下载按钮；点击后触发浏览器下载；没有成功结果时按钮不可用或不显示，并显示无可下载结果提示。全部下载组织方式和文件命名规则待确认。\n- 失败文件标识：文件无法被浏览器读取或解码时，需在结果区域显示失败标识；该文件不得计入成功可下载结果；页面显示失败数量。其余成功结果是否允许全部下载待确认。\n- 不保存历史：刷新或重新打开页面后不显示上一次批次、压缩结果或质量档位历史；页面不提供历史记录查询入口；浏览器存储中不得写入可还原上一次压缩图片内容或结果文件的历史记录。\n- 范围排除：不提供视频压缩入口；选择视频文件时不加入图片压缩列表并提示不支持；不提供裁剪、滤镜编辑入口；不要求登录注册即可执行核心流程。\n\n## 非功能要求\n\n- 隐私：压缩过程完全在浏览器本地完成，不上传图片到服务器；验收时可通过网络面板或断网环境检查。\n- 容量：单次批次最多20张图片，原始文件总大小不超过50MB。\n- 性能：压缩执行期间页面需展示可随任务完成更新的进度，不得从开始到结束保持完全不变的静态展示；具体主线程不阻塞实现由技术团队确定。\n- 兼容性：目标浏览器基线待确认；确认后需在基线浏览器完成核心流程验收。\n- 可靠性：无法读取或解码的文件需有可观察失败标识；失败后的批次下载责任待确认。\n- 安全与账户：不需要登录注册，不保存历史压缩记录，不提供云端存储。\n\n## 依赖与风险\n\n- 浏览器图片解码与 Canvas 能力决定可处理的输入格式；输入格式与输出格式未确认是接口契约风险。\n- 50MB批次和大像素图片存在解码内存风险；OffscreenCanvas 降级和串行处理队列策略需技术团队确认。\n- 全部下载若采用逐个文件下载，可能触发浏览器多文件下载拦截；若采用 ZIP 打包，需引入打包逻辑并评估内存占用。\n- 目标浏览器未定会影响兼容性验收与自动测试矩阵。\n- 质量档位参数未定会导致压缩质量与体积降幅无法量化验收。\n- 超时与取消规则未定会导致长任务行为无法固化验收条件。\n\n## 假设\n\n- 页面加载完成后，压缩流程不依赖网络；下载动作本身除外。\n- 浏览器允许由用户点击触发下载。\n- 所选文件为浏览器可解码图片；具体支持格式待确认。\n- 用户使用支持 File API、Canvas 和现代下载能力的浏览器；目标基线待确认。\n\n## 待确认问题与决策建议\n\n### 产品必须决定（以下推荐为建议默认值，未确认前不得作为已冻结要求）\n\n| 问题 | 推荐选项（待确认） | 选择理由 | 对体验/实现/验收的影响 | 备选 |\n| --- | --- | --- | --- | --- |\n| 输入格式与输出格式 | 输入支持 JPEG/PNG/WebP，输出统一为 JPEG；透明图背景处理需另行确认 | 格式少、浏览器支持广、参数便于断言 | 影响透明图表现、文件后缀、压缩质量验收 | 保持原格式输出；输出 WebP |\n| 高/中/低质量档位参数 | JPEG/WebP quality 建议为高0.80、中0.60、低0.40；体积降幅或 SSIM 仅作观察指标 | 参数可重复、可自动断言 | 影响压缩效果验收用例和用户预期 | 0.85/0.65/0.45；增加 SSIM 下限 |\n| 压缩结果比原图更大时的处理 | 回退使用原图作为该图结果，并标注未减小 | 避免负优化 | 影响结果大小断言与下载内容 | 保留压缩结果并标注；丢弃该结果 |\n| 超过20张或50MB时的批次行为 | 整批不开始压缩，提示用户删减至限制内 | 范围小、行为可预测、易验收 | 影响输入校验和开始压缩验收 | 自动截取前20张或50MB内；拒绝新增超出文件 |\n| 单图像素/内存上限 | 由技术实测后设置单图像素上限，超限拒绝该图并提示 | 降低解码 OOM 风险 | 影响大图验收和失败提示 | 不设显式上限仅捕获失败；限制最长边 |\n| 超时与取消规则 | 单图30秒、批次5分钟超时并标记失败；提供取消按钮，取消后不下载本次部分结果 | 长任务行为可测 | 影响长任务、失败与下载验收 | 无超时无取消；取消后保留已完成结果 |\n| 目标浏览器范围 | 最近两个主要版本的 Chrome、Edge、Firefox、Safari，不支持 IE | 覆盖主流且便于建立基线 | 影响兼容性测试矩阵 | 仅 Chrome/Edge；增加移动浏览器 |\n| 全部下载组织方式 | 打包为单个 ZIP 下载 | 一次下载，减少多文件拦截 | 影响依赖、内存和下载验收 | 逐个文件下载；同时提供两种方式 |\n| 失败批次责任 | 允许下载成功项并列出失败项 | 减少用户损失 | 影响失败结果与全部下载验收 | 整批失败；失败项可重试 |\n| 默认质量档位 | 默认中档 | 平衡体积与画质 | 影响默认请求参数 | 默认高档；默认低档 |\n| 是否展示压缩前后大小 | 展示原大小、结果大小和压缩率 | 用户可判断压缩结果 | 影响结果页验收 | 仅展示成功状态 |\n| 文件命名规则 | 原文件名加压缩后缀 | 便于追溯 | 影响下载验收 | 统一序号命名 |\n\n### 技术团队决定\n\n- Web Worker 与「输入校验—压缩引擎—结果打包」分层实现方式。\n- 50MB批次的串行处理队列与 OffscreenCanvas 降级策略。\n- 进度计算粒度及主线程不阻塞的具体实现。\n- 单图内存估算、图片解码失败捕获方式。\n- 若产品确认 ZIP 下载，打包库选型与内存控制方案。\n\n### 可延后到下一期\n\n- HEIC、AVIF 等更多图片格式支持。\n- 失败项重试、拖拽排序、压缩前后预览对比。\n- 历史记录、登录、云端存储。\n- 移动端专门交互优化、SSIM 质量报告展示。\n\n## 待确认问题清单\n\n- 输入支持哪些图片格式？输出格式是什么？透明图如何处理？\n- 高/中/低档位的具体 quality 参数、体积降幅或 SSIM 验收阈值是什么？\n- 压缩结果字节数不小于原图时，回退原图、保留结果还是丢弃结果？\n- 单批超过20张或50MB时，整批拒绝、自动截取还是拒绝新增文件？\n- 单图像素或内存上限具体值是什么？超限时提示和失败如何验收？\n- 超时阈值和取消规则是什么？取消后是否保留已完成结果？\n- 目标浏览器基线是什么？\n- 全部下载是逐个文件还是 ZIP 打包？文件命名规则是什么？\n- 单图解码失败时，其余成功项是否允许下载？失败项是否可重试？\n- 默认质量档位是什么？结果列表是否展示压缩前后大小？\n- OffscreenCanvas 降级和串行队列策略由技术团队何时确认？若不可用如何验收降级行为？\n- 高、中、低质量档位的具体 quality 参数是什么？体积降幅或 SSIM 的验收阈值是什么？\n- 压缩结果字节数不小于原图时，应回退原图、保留压缩结果还是丢弃该结果？\n- 单批超过20张或50MB时，应整批拒绝、自动截取前20张或50MB内文件，还是拒绝新增超出文件？\n- 单图像素或内存上限具体值是什么？超限时的提示与失败如何验收？\n- 全部下载是逐个文件下载还是 ZIP 打包下载？文件命名规则是什么？\n- 单图解码失败时，其余成功项是否允许全部下载？失败项是否提供重试？\n- 默认质量档位是什么？结果列表是否展示压缩前后大小和压缩率？\n- OffscreenCanvas 降级和串行队列策略由技术团队何时确认？若不可用，降级行为如何验收？\n- 产品经理：方向可行，但规格仍缺输出格式、质量档位量化参数及超限/结果变大等关键验收口径，需产品拍板后才能冻结。\n- 架构师：「校验—Worker压缩引擎—打包」单向依赖的分层可行，但输出格式与高/中/低档位参数表、结果变大时是否回退原图、单图像素/内存上限与超时取消阈值仍未由产品确认，CompressionRequest/Result 契约无法冻结，且 50MB 批次需明确 OffscreenCanvas 降级与串行队列以规避主线程解码 OOM 这一最大技术风险。\n- 开发者：方向可行，但还需产品先明确输出格式与高、中、低质量档位的量化参数，以及结果变大、超限批次行为等验收阈值，否则接口和验收无法冻结。\n- 测试：三层解耦+Worker方向可测，但高/中/低档位仍无可断言的量化阈值（如各档 quality 值与体积降幅/SSIM 区间）、输出格式、压缩后反而变大时的回退口径、20张/50MB 超限是整批拒绝还是部分处理、以及超时取消与目标浏览器基线未定，这些不写进规格我就无法固化用例矩阵和自动断言的通过条件。\n- 评审：方向可做，但输出格式与档位阈值尚未拍板，且遗漏部分失败/全部下载的批次责任、单图解码失败与50MB超限的可测提示，以及“本地完成”需验收无网络请求，补齐后才能冻结。",
+    "modules": [
+      {
+        "id": "M1",
+        "name": "图片输入与批次汇总",
+        "goal": "支持拖拽或文件选择添加图片，并汇总当前批次图片数量和原始文件总大小。",
+        "priority": "P0",
+        "acceptance": [
+          "用户拖拽一组本地图片文件到拖拽区域后，图片列表条目数等于成功加入的图片文件数。",
+          "用户通过文件选择入口选择多个图片文件后，页面显示当前批次图片数量与原始文件总大小，总大小等于所选文件字节数之和并以可读单位展示。",
+          "在当前页面会话内继续添加图片时，列表保留已加入图片并更新数量与总大小。",
+          "选择非图片文件时，页面显示不支持提示或拒绝标识，该文件不出现在图片列表中。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M2",
+        "name": "输入限制状态",
+        "goal": "明确展示20张和50MB限制，并对达到或超过限制的状态给出可观察标识。",
+        "priority": "P0",
+        "acceptance": [
+          "当前批次图片数量达到20张时，页面显示数量上限状态。",
+          "图片列表发生变化后，若当前批次图片数量超过20张，页面显示数量超限提示或状态标识。",
+          "当前批次原始文件总大小超过50MB时，页面显示总大小超限提示或状态标识。",
+          "页面同时显示当前数量与总大小，用户可在不打开开发者工具的情况下观察到是否达到或超过20张或50MB。",
+          "未超限状态与超限状态在页面上可通过文本、颜色或状态标识区分。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M3",
+        "name": "质量档位选择",
+        "goal": "提供高、中、低三个质量档位，并确保压缩请求携带当前选中的档位标识。",
+        "priority": "P0",
+        "acceptance": [
+          "页面提供高、中、低三个档位控件。",
+          "用户点击任一档位后，该档位显示为选中状态，且同一时刻仅一个档位处于选中状态。",
+          "用户点击开始压缩后，压缩请求携带当前选中的档位标识；切换档位后再次启动的压缩请求携带新档位标识。",
+          "在档位参数未确认时，页面不展示固定压缩率、固定体积降幅或固定画质分数等未经确认的量化承诺。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M4",
+        "name": "开始压缩与任务生成",
+        "goal": "在用户点击开始压缩后，为当前批次生成压缩任务并进入压缩中状态。",
+        "priority": "P0",
+        "acceptance": [
+          "图片列表为空时，开始压缩按钮不可用，或点击后显示无可压缩图片提示。",
+          "图片列表非空且用户点击开始压缩后，页面进入压缩中状态并显示进度区域。",
+          "页面显示本次任务对应的图片数量，该数量与启动时纳入当前压缩的图片清单一致。",
+          "从点击开始压缩到结果下载前，不出现请求体包含所选图片内容的网络请求。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M5",
+        "name": "本地压缩执行",
+        "goal": "在浏览器本地执行图片压缩，不上传图片到服务器，并对成功结果建立与原图的可观察对应关系。",
+        "priority": "P0",
+        "acceptance": [
+          "页面加载完成后断开网络，使用本地图片执行压缩，流程可得到压缩结果或明确失败提示，且不出现图片上传请求。",
+          "通过浏览器网络面板观察，压缩期间不产生将所选图片文件内容发送到非本机地址的请求。",
+          "每个成功结果在结果区域与原图建立可观察对应关系，例如显示原文件名或原图标识。",
+          "压缩执行期间页面进度区域随任务完成发生更新，不保持从开始到结束完全不变的静态展示。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M6",
+        "name": "进度展示",
+        "goal": "展示压缩进度、完成状态以及成功和失败数量。",
+        "priority": "P0",
+        "acceptance": [
+          "压缩开始后，页面显示进度条或进度数值。",
+          "每完成一个图片任务，进度值按已完成任务数增加。",
+          "所有任务处理结束后，页面显示100%或明确的完成状态文本。",
+          "存在失败图片时，所有任务处理结束后页面显示成功数量与失败数量。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M7",
+        "name": "结果与全部下载入口",
+        "goal": "压缩完成后提供全部下载按钮，并确保下载内容仅来自本次成功压缩结果。",
+        "priority": "P0",
+        "acceptance": [
+          "所有任务处理结束且至少一个成功结果时，页面显示可点击的全部下载按钮。",
+          "点击全部下载按钮后，浏览器触发下载行为。",
+          "下载内容仅来自当前批次成功压缩结果，不包含其他批次或未成功压缩的文件。",
+          "没有成功结果时，全部下载按钮不可用或不显示，并显示无可下载结果提示。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M8",
+        "name": "失败文件标识",
+        "goal": "对无法读取或解码的文件给出可观察失败标识，并避免将其计入成功可下载结果。",
+        "priority": "P1",
+        "acceptance": [
+          "当某个所选文件无法被浏览器读取或解码时，结果区域对该文件显示失败标识，且该文件不出现在成功可下载结果中。",
+          "页面显示失败文件数量。",
+          "在页面刷新前，该失败标识保持可观察。",
+          "其余已成功压缩结果仍在结果区域可见。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M9",
+        "name": "不保存历史记录",
+        "goal": "确保刷新或重新打开页面后不保留用户历史压缩记录。",
+        "priority": "P1",
+        "acceptance": [
+          "刷新页面后，不显示上一次会话的图片列表、压缩结果或已选质量档位历史。",
+          "页面不提供历史压缩记录查询入口。",
+          "通过浏览器存储检查，页面未写入可还原上一次压缩图片内容或结果文件的历史记录。",
+          "重新打开页面后，当前批次为空。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M10",
+        "name": "范围排除与免登录",
+        "goal": "确保本期不包含视频压缩、在线裁剪、滤镜和登录注册。",
+        "priority": "P1",
+        "acceptance": [
+          "页面不提供视频文件作为可压缩输入的选项；选择视频文件时，该文件不进入图片压缩列表并显示不支持提示。",
+          "页面不出现裁剪和滤镜编辑入口。",
+          "页面不展示登录注册入口。",
+          "在未登录状态下，用户可执行图片加入、档位选择、开始压缩和下载流程。"
+        ],
+        "deps": []
+      }
+    ],
+    "constraints": [
+      "单次批次最多20张图片。",
+      "单次批次原始文件总大小不超过50MB。",
+      "仅支持图片压缩，不支持视频压缩。",
+      "不提供在线图片裁剪和滤镜功能。",
+      "不需要登录注册。",
+      "不保存用户历史压缩记录。",
+      "压缩过程完全在浏览器本地完成，不上传图片到服务器。",
+      "输出格式、质量档位量化参数、超限批次行为、结果变大处理、像素与内存上限、超时取消规则和目标浏览器基线尚未确认，不得作为已冻结实现依据。",
+      "Web Worker、OffscreenCanvas 降级、串行队列等实现策略由技术团队确定，但不得破坏本地完成和不上传图片的硬约束。"
+    ],
+    "created_at": "2026-12-09T14:00:49",
+    "updated_at": "2026-12-09T14:00:49",
+    "revision": 1,
+    "content_hash": "718812bd4d85c7a2f381af07a8a58bd37837bc4eb96f593ce5c245b98f26f9cb"
+  },
+  "SP29": {
+    "id": "SP29",
+    "name": "浏览器端批量图片压缩工具需求规格",
+    "summary": "面向运营、前端开发和白领的纯前端批量图片压缩工具，支持拖拽最多20张、原始总大小50MB以内的图片，选择高/中/低质量档位，本地压缩、展示进度并提供全部下载入口；输出格式、质量档位参数、超限批次行为、结果变大处理、像素与内存上限、超时取消规则和目标浏览器基线等待产品确认。",
+    "body": "# 浏览器端批量图片压缩工具需求规格\n\n## 背景与目标\n\n运营人员上传网页或发送邮件时，经常因图片体积过大导致上传失败或加载缓慢。本工具的目标是在浏览器本地完成批量图片压缩，支持拖拽多张图片、选择高/中/低质量档位、展示压缩进度，并在完成后提供全部下载入口。压缩过程不上传服务器，以保护用户隐私。\n\n## 用户与使用场景\n\n- 新媒体运营：将多张配图拖入页面，选择质量档位，压缩后全部下载用于发布或发送。\n- 前端开发：压缩页面素材图片，减少体积后从浏览器本地取回。\n- 日常白领：处理邮件附图，避免附件过大。\n- 使用前提：用户已打开工具页面；所选文件为浏览器可解码的图片文件（具体输入格式待确认）；目标浏览器基线待确认。\n\n## 范围与不做事项\n\n本期范围：纯前端批量图片压缩；输入数量与总大小限制状态展示；质量档位选择；本地压缩执行；进度展示；结果全部下载入口；失败文件可观察标识；不保存历史压缩记录。\n\n不做事项：不支持视频压缩；不提供在线图片裁剪、加滤镜功能；不需要登录注册；不保存用户历史压缩记录；不上传图片到服务器或服务端存储。输出格式、质量档位量化参数、单图像素与内存上限、超时取消规则等尚未确认的内容不得作为已冻结实现依据。\n\n## 核心业务流程\n\n1. 用户进入页面，拖拽或通过文件选择加入图片。\n2. 页面汇总当前批次图片数量和原始文件总大小，并显示是否达到或超过20张、50MB限制的状态。\n3. 用户选择高、中或低质量档位。\n4. 用户点击开始压缩，页面进入压缩中状态并显示进度区域。\n5. 浏览器在本地执行压缩，不发送图片内容到服务器；每完成一个图片任务后进度更新。\n6. 全部任务处理结束后，页面展示成功与失败状态；至少一个成功结果时显示全部下载按钮。\n7. 用户点击全部下载按钮，浏览器触发下载，下载内容仅来自本次成功压缩结果。\n8. 刷新或重新打开页面后，不展示上一次会话的图片列表、压缩结果或参数历史。\n\n## 功能需求\n\n- 图片输入与批次汇总：支持拖拽或文件选择添加图片；显示当前图片数量和原始文件总大小；非图片文件不得进入图片列表并需有明显提示。\n- 输入限制状态：当前批次最多20张、原始总大小不超过50MB；页面需显示当前数量与总大小，并对达到或超过限制的状态给出可观察标识。\n- 质量档位选择：提供高、中、低三个档位；同一时刻仅一个档位被选中；启动压缩时请求携带当前档位标识。具体档位参数待确认。\n- 开始压缩与任务生成：图片列表为空时不可启动压缩或显示无可压缩图片提示；非空时点击开始压缩进入压缩中状态；任务数量与本次纳入压缩的图片数量一致。\n- 本地压缩执行：压缩在浏览器本地完成；页面加载完成后断网执行压缩仍可得到结果或明确失败提示；不得出现将图片内容上传到非本机地址的网络请求。\n- 进度展示：压缩开始后显示进度条或进度数值；每完成一个图片任务进度增加；全部任务结束后显示100%或明确完成状态；存在失败图片时显示成功数量与失败数量。\n- 结果与全部下载：至少一个成功结果且全部任务处理结束后，显示可点击的全部下载按钮；点击后触发浏览器下载；没有成功结果时按钮不可用或不显示，并显示无可下载结果提示。全部下载组织方式和文件命名规则待确认。\n- 失败文件标识：文件无法被浏览器读取或解码时，需在结果区域显示失败标识；该文件不得计入成功可下载结果；页面显示失败数量。其余成功结果是否允许全部下载待确认。\n- 不保存历史：刷新或重新打开页面后不显示上一次批次、压缩结果或质量档位历史；页面不提供历史记录查询入口；浏览器存储中不得写入可还原上一次压缩图片内容或结果文件的历史记录。\n- 范围排除：不提供视频压缩入口；选择视频文件时不加入图片压缩列表并提示不支持；不提供裁剪、滤镜编辑入口；不要求登录注册即可执行核心流程。\n\n## 非功能要求\n\n- 隐私：压缩过程完全在浏览器本地完成，不上传图片到服务器；验收时可通过网络面板或断网环境检查。\n- 容量：单次批次最多20张图片，原始文件总大小不超过50MB。\n- 性能：压缩执行期间页面需展示可随任务完成更新的进度，不得从开始到结束保持完全不变的静态展示；具体主线程不阻塞实现由技术团队确定。\n- 兼容性：目标浏览器基线待确认；确认后需在基线浏览器完成核心流程验收。\n- 可靠性：无法读取或解码的文件需有可观察失败标识；失败后的批次下载责任待确认。\n- 安全与账户：不需要登录注册，不保存历史压缩记录，不提供云端存储。\n\n## 依赖与风险\n\n- 浏览器图片解码与 Canvas 能力决定可处理的输入格式；输入格式与输出格式未确认是接口契约风险。\n- 50MB批次和大像素图片存在解码内存风险；OffscreenCanvas 降级和串行处理队列策略需技术团队确认。\n- 全部下载若采用逐个文件下载，可能触发浏览器多文件下载拦截；若采用 ZIP 打包，需引入打包逻辑并评估内存占用。\n- 目标浏览器未定会影响兼容性验收与自动测试矩阵。\n- 质量档位参数未定会导致压缩质量与体积降幅无法量化验收。\n- 超时与取消规则未定会导致长任务行为无法固化验收条件。\n\n## 假设\n\n- 页面加载完成后，压缩流程不依赖网络；下载动作本身除外。\n- 浏览器允许由用户点击触发下载。\n- 所选文件为浏览器可解码图片；具体支持格式待确认。\n- 用户使用支持 File API、Canvas 和现代下载能力的浏览器；目标基线待确认。\n\n## 待确认问题与决策建议\n\n### 产品必须决定（以下推荐为建议默认值，未确认前不得作为已冻结要求）\n\n| 问题 | 推荐选项（待确认） | 选择理由 | 对体验/实现/验收的影响 | 备选 |\n| --- | --- | --- | --- | --- |\n| 输入格式与输出格式 | 输入支持 JPEG/PNG/WebP，输出统一为 JPEG；透明图背景处理需另行确认 | 格式少、浏览器支持广、参数便于断言 | 影响透明图表现、文件后缀、压缩质量验收 | 保持原格式输出；输出 WebP |\n| 高/中/低质量档位参数 | JPEG/WebP quality 建议为高0.80、中0.60、低0.40；体积降幅或 SSIM 仅作观察指标 | 参数可重复、可自动断言 | 影响压缩效果验收用例和用户预期 | 0.85/0.65/0.45；增加 SSIM 下限 |\n| 压缩结果比原图更大时的处理 | 回退使用原图作为该图结果，并标注未减小 | 避免负优化 | 影响结果大小断言与下载内容 | 保留压缩结果并标注；丢弃该结果 |\n| 超过20张或50MB时的批次行为 | 整批不开始压缩，提示用户删减至限制内 | 范围小、行为可预测、易验收 | 影响输入校验和开始压缩验收 | 自动截取前20张或50MB内；拒绝新增超出文件 |\n| 单图像素/内存上限 | 由技术实测后设置单图像素上限，超限拒绝该图并提示 | 降低解码 OOM 风险 | 影响大图验收和失败提示 | 不设显式上限仅捕获失败；限制最长边 |\n| 超时与取消规则 | 单图30秒、批次5分钟超时并标记失败；提供取消按钮，取消后不下载本次部分结果 | 长任务行为可测 | 影响长任务、失败与下载验收 | 无超时无取消；取消后保留已完成结果 |\n| 目标浏览器范围 | 最近两个主要版本的 Chrome、Edge、Firefox、Safari，不支持 IE | 覆盖主流且便于建立基线 | 影响兼容性测试矩阵 | 仅 Chrome/Edge；增加移动浏览器 |\n| 全部下载组织方式 | 打包为单个 ZIP 下载 | 一次下载，减少多文件拦截 | 影响依赖、内存和下载验收 | 逐个文件下载；同时提供两种方式 |\n| 失败批次责任 | 允许下载成功项并列出失败项 | 减少用户损失 | 影响失败结果与全部下载验收 | 整批失败；失败项可重试 |\n| 默认质量档位 | 默认中档 | 平衡体积与画质 | 影响默认请求参数 | 默认高档；默认低档 |\n| 是否展示压缩前后大小 | 展示原大小、结果大小和压缩率 | 用户可判断压缩结果 | 影响结果页验收 | 仅展示成功状态 |\n| 文件命名规则 | 原文件名加压缩后缀 | 便于追溯 | 影响下载验收 | 统一序号命名 |\n\n### 技术团队决定\n\n- Web Worker 与「输入校验—压缩引擎—结果打包」分层实现方式。\n- 50MB批次的串行处理队列与 OffscreenCanvas 降级策略。\n- 进度计算粒度及主线程不阻塞的具体实现。\n- 单图内存估算、图片解码失败捕获方式。\n- 若产品确认 ZIP 下载，打包库选型与内存控制方案。\n\n### 可延后到下一期\n\n- HEIC、AVIF 等更多图片格式支持。\n- 失败项重试、拖拽排序、压缩前后预览对比。\n- 历史记录、登录、云端存储。\n- 移动端专门交互优化、SSIM 质量报告展示。\n\n## 待确认问题清单\n\n- 输入支持哪些图片格式？输出格式是什么？透明图如何处理？\n- 高/中/低档位的具体 quality 参数、体积降幅或 SSIM 验收阈值是什么？\n- 压缩结果字节数不小于原图时，回退原图、保留结果还是丢弃结果？\n- 单批超过20张或50MB时，整批拒绝、自动截取还是拒绝新增文件？\n- 单图像素或内存上限具体值是什么？超限时提示和失败如何验收？\n- 超时阈值和取消规则是什么？取消后是否保留已完成结果？\n- 目标浏览器基线是什么？\n- 全部下载是逐个文件还是 ZIP 打包？文件命名规则是什么？\n- 单图解码失败时，其余成功项是否允许下载？失败项是否可重试？\n- 默认质量档位是什么？结果列表是否展示压缩前后大小？\n- OffscreenCanvas 降级和串行队列策略由技术团队何时确认？若不可用如何验收降级行为？\n- 高、中、低质量档位的具体 quality 参数是什么？体积降幅或 SSIM 的验收阈值是什么？\n- 压缩结果字节数不小于原图时，应回退原图、保留压缩结果还是丢弃该结果？\n- 单批超过20张或50MB时，应整批拒绝、自动截取前20张或50MB内文件，还是拒绝新增超出文件？\n- 单图像素或内存上限具体值是什么？超限时的提示与失败如何验收？\n- 全部下载是逐个文件下载还是 ZIP 打包下载？文件命名规则是什么？\n- 单图解码失败时，其余成功项是否允许全部下载？失败项是否提供重试？\n- 默认质量档位是什么？结果列表是否展示压缩前后大小和压缩率？\n- OffscreenCanvas 降级和串行队列策略由技术团队何时确认？若不可用，降级行为如何验收？\n- 产品经理：方向可行，但规格仍缺输出格式、质量档位量化参数及超限/结果变大等关键验收口径，需产品拍板后才能冻结。\n- 架构师：「校验—Worker压缩引擎—打包」单向依赖的分层可行，但输出格式与高/中/低档位参数表、结果变大时是否回退原图、单图像素/内存上限与超时取消阈值仍未由产品确认，CompressionRequest/Result 契约无法冻结，且 50MB 批次需明确 OffscreenCanvas 降级与串行队列以规避主线程解码 OOM 这一最大技术风险。\n- 开发者：方向可行，但还需产品先明确输出格式与高、中、低质量档位的量化参数，以及结果变大、超限批次行为等验收阈值，否则接口和验收无法冻结。\n- 测试：三层解耦+Worker方向可测，但高/中/低档位仍无可断言的量化阈值（如各档 quality 值与体积降幅/SSIM 区间）、输出格式、压缩后反而变大时的回退口径、20张/50MB 超限是整批拒绝还是部分处理、以及超时取消与目标浏览器基线未定，这些不写进规格我就无法固化用例矩阵和自动断言的通过条件。\n- 评审：方向可做，但输出格式与档位阈值尚未拍板，且遗漏部分失败/全部下载的批次责任、单图解码失败与50MB超限的可测提示，以及“本地完成”需验收无网络请求，补齐后才能冻结。",
+    "modules": [
+      {
+        "id": "M1",
+        "name": "图片输入与批次汇总",
+        "goal": "支持拖拽或文件选择添加图片，并汇总当前批次图片数量和原始文件总大小。",
+        "priority": "P0",
+        "acceptance": [
+          "用户拖拽一组本地图片文件到拖拽区域后，图片列表条目数等于成功加入的图片文件数。",
+          "用户通过文件选择入口选择多个图片文件后，页面显示当前批次图片数量与原始文件总大小，总大小等于所选文件字节数之和并以可读单位展示。",
+          "在当前页面会话内继续添加图片时，列表保留已加入图片并更新数量与总大小。",
+          "选择非图片文件时，页面显示不支持提示或拒绝标识，该文件不出现在图片列表中。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M2",
+        "name": "输入限制状态",
+        "goal": "明确展示20张和50MB限制，并对达到或超过限制的状态给出可观察标识。",
+        "priority": "P0",
+        "acceptance": [
+          "当前批次图片数量达到20张时，页面显示数量上限状态。",
+          "图片列表发生变化后，若当前批次图片数量超过20张，页面显示数量超限提示或状态标识。",
+          "当前批次原始文件总大小超过50MB时，页面显示总大小超限提示或状态标识。",
+          "页面同时显示当前数量与总大小，用户可在不打开开发者工具的情况下观察到是否达到或超过20张或50MB。",
+          "未超限状态与超限状态在页面上可通过文本、颜色或状态标识区分。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M3",
+        "name": "质量档位选择",
+        "goal": "提供高、中、低三个质量档位，并确保压缩请求携带当前选中的档位标识。",
+        "priority": "P0",
+        "acceptance": [
+          "页面提供高、中、低三个档位控件。",
+          "用户点击任一档位后，该档位显示为选中状态，且同一时刻仅一个档位处于选中状态。",
+          "用户点击开始压缩后，压缩请求携带当前选中的档位标识；切换档位后再次启动的压缩请求携带新档位标识。",
+          "在档位参数未确认时，页面不展示固定压缩率、固定体积降幅或固定画质分数等未经确认的量化承诺。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M4",
+        "name": "开始压缩与任务生成",
+        "goal": "在用户点击开始压缩后，为当前批次生成压缩任务并进入压缩中状态。",
+        "priority": "P0",
+        "acceptance": [
+          "图片列表为空时，开始压缩按钮不可用，或点击后显示无可压缩图片提示。",
+          "图片列表非空且用户点击开始压缩后，页面进入压缩中状态并显示进度区域。",
+          "页面显示本次任务对应的图片数量，该数量与启动时纳入当前压缩的图片清单一致。",
+          "从点击开始压缩到结果下载前，不出现请求体包含所选图片内容的网络请求。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M5",
+        "name": "本地压缩执行",
+        "goal": "在浏览器本地执行图片压缩，不上传图片到服务器，并对成功结果建立与原图的可观察对应关系。",
+        "priority": "P0",
+        "acceptance": [
+          "页面加载完成后断开网络，使用本地图片执行压缩，流程可得到压缩结果或明确失败提示，且不出现图片上传请求。",
+          "通过浏览器网络面板观察，压缩期间不产生将所选图片文件内容发送到非本机地址的请求。",
+          "每个成功结果在结果区域与原图建立可观察对应关系，例如显示原文件名或原图标识。",
+          "压缩执行期间页面进度区域随任务完成发生更新，不保持从开始到结束完全不变的静态展示。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M6",
+        "name": "进度展示",
+        "goal": "展示压缩进度、完成状态以及成功和失败数量。",
+        "priority": "P0",
+        "acceptance": [
+          "压缩开始后，页面显示进度条或进度数值。",
+          "每完成一个图片任务，进度值按已完成任务数增加。",
+          "所有任务处理结束后，页面显示100%或明确的完成状态文本。",
+          "存在失败图片时，所有任务处理结束后页面显示成功数量与失败数量。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M7",
+        "name": "结果与全部下载入口",
+        "goal": "压缩完成后提供全部下载按钮，并确保下载内容仅来自本次成功压缩结果。",
+        "priority": "P0",
+        "acceptance": [
+          "所有任务处理结束且至少一个成功结果时，页面显示可点击的全部下载按钮。",
+          "点击全部下载按钮后，浏览器触发下载行为。",
+          "下载内容仅来自当前批次成功压缩结果，不包含其他批次或未成功压缩的文件。",
+          "没有成功结果时，全部下载按钮不可用或不显示，并显示无可下载结果提示。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M8",
+        "name": "失败文件标识",
+        "goal": "对无法读取或解码的文件给出可观察失败标识，并避免将其计入成功可下载结果。",
+        "priority": "P1",
+        "acceptance": [
+          "当某个所选文件无法被浏览器读取或解码时，结果区域对该文件显示失败标识，且该文件不出现在成功可下载结果中。",
+          "页面显示失败文件数量。",
+          "在页面刷新前，该失败标识保持可观察。",
+          "其余已成功压缩结果仍在结果区域可见。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M9",
+        "name": "不保存历史记录",
+        "goal": "确保刷新或重新打开页面后不保留用户历史压缩记录。",
+        "priority": "P1",
+        "acceptance": [
+          "刷新页面后，不显示上一次会话的图片列表、压缩结果或已选质量档位历史。",
+          "页面不提供历史压缩记录查询入口。",
+          "通过浏览器存储检查，页面未写入可还原上一次压缩图片内容或结果文件的历史记录。",
+          "重新打开页面后，当前批次为空。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M10",
+        "name": "范围排除与免登录",
+        "goal": "确保本期不包含视频压缩、在线裁剪、滤镜和登录注册。",
+        "priority": "P1",
+        "acceptance": [
+          "页面不提供视频文件作为可压缩输入的选项；选择视频文件时，该文件不进入图片压缩列表并显示不支持提示。",
+          "页面不出现裁剪和滤镜编辑入口。",
+          "页面不展示登录注册入口。",
+          "在未登录状态下，用户可执行图片加入、档位选择、开始压缩和下载流程。"
+        ],
+        "deps": []
+      }
+    ],
+    "constraints": [
+      "单次批次最多20张图片。",
+      "单次批次原始文件总大小不超过50MB。",
+      "仅支持图片压缩，不支持视频压缩。",
+      "不提供在线图片裁剪和滤镜功能。",
+      "不需要登录注册。",
+      "不保存用户历史压缩记录。",
+      "压缩过程完全在浏览器本地完成，不上传图片到服务器。",
+      "输出格式、质量档位量化参数、超限批次行为、结果变大处理、像素与内存上限、超时取消规则和目标浏览器基线尚未确认，不得作为已冻结实现依据。",
+      "Web Worker、OffscreenCanvas 降级、串行队列等实现策略由技术团队确定，但不得破坏本地完成和不上传图片的硬约束。"
+    ],
+    "created_at": "2026-12-09T14:01:10",
+    "updated_at": "2026-12-09T14:01:10",
+    "revision": 1,
+    "content_hash": "718812bd4d85c7a2f381af07a8a58bd37837bc4eb96f593ce5c245b98f26f9cb"
+  },
+  "SP30": {
+    "id": "SP30",
+    "name": "浏览器端批量图片压缩工具需求规格",
+    "summary": "面向新媒体运营、前端开发与日常办公用户的纯前端批量图片压缩网页：拖拽导入最多 20 张、总量不超过 50MB 的图片，选择高/中/低质量档位，在 Web Worker 中本地压缩并展示进度，完成后打包为 ZIP 批量下载；全程零上传、无登录、不保存历史记录。质量档位以可签字的引擎参数表验收，压缩后体积仅作参考；超限、失败、降级等边界行为与事件契约尚有待确认项。",
+    "body": "# 背景与目标\n\n## 背景\n运营人员在上传网页素材、发送邮件附件时，经常因为图片体积过大导致上传失败或加载缓慢。现有做法（安装软件、使用在线压缩网站）要么有安装成本，要么必须把图片上传到第三方服务器，存在隐私顾虑。\n\n## 产品目标\n提供一个纯浏览器端的批量图片压缩网页工具：用户拖拽多张图片、选择压缩质量档位、一键压缩、批量下载，全过程在浏览器本地完成，图片数据不出浏览器。\n\n## 可衡量的目标\n- 单次可处理最多 20 张图片、总大小不超过 50MB。\n- 压缩计算不阻塞主线程，压缩期间页面仍可交互。\n- 从导入到下载的整个流程中，不存在图片数据外发。\n- 质量档位以引擎参数表的数值验收；压缩后的体积仅作参考，不作为通过标准。\n\n# 用户与使用场景\n\n| 角色 | 场景 | 关注点 |\n| --- | --- | --- |\n| 新媒体运营 | 一次拖入十余张活动图，选「中」档压缩后打包下载，用于网页与邮件 | 快、不用装软件、图片不外传 |\n| 前端开发 | 临时压缩几张素材图做占位或演示 | 结果尺寸可控、可重复 |\n| 日常办公白领 | 邮件附件过大，需要压小后发送 | 操作简单、失败有提示 |\n\n典型场景：\n1. 正常流程：拖入 12 张图片，选择档位，点击「开始压缩」，看到进度完成后点击「全部下载」，得到 ZIP。\n2. 边界流程：一次拖入 21 张，或总量 51MB，界面立即给出超限提示，不进入压缩。\n3. 异常流程：其中 1 张图片解码失败，清单中保留该条目并显示失败标识，不静默丢弃。\n4. 交互流程：压缩 20 张大图期间，用户点击界面控件仍能看到可见响应，页面不假死。\n5. 隐私流程：在无外网或受限网络环境下，页面加载完成后仍能完成压缩与下载。\n\n# 范围与不做事项\n\n## 范围内\n- 图片批量导入（拖拽；是否支持点击选择文件、粘贴导入待确认）。\n- 高/中/低三档质量选择。\n- 浏览器本地批量压缩（Web Worker）。\n- 压缩进度与按张状态展示。\n- 压缩结果打包为 ZIP 批量下载。\n- 超限、失败、能力缺失时的可观察反馈。\n\n## 不做（明确排除）\n- 不做视频压缩。\n- 不提供在线图片裁剪、加滤镜功能。\n- 不做登录注册。\n- 不保存用户的历史压缩记录。\n- 不做服务端上传、云存储、分享链接。\n- 不提供档位之外的压缩参数调节界面。\n\n# 核心业务流程\n\n1. 用户拖拽图片到上传区（或点击选择文件，待确认）→ 2. 前端逐张校验文件类型、张数与总大小 → 3. 校验通过后形成待压缩清单，用户选择高/中/低档位 → 4. 点击「开始压缩」→ 5. 调度层按档位从引擎参数表取出参数，逐张下发到 Web Worker → 6. Worker 回传完成或失败事件，UI 更新进度与条目状态 → 7. 全部任务结束，启用「全部下载」→ 8. 调度层将成功项打包为 ZIP 并触发浏览器下载。\n\n异常分支：\n- 超限（超过 20 张或超过 50MB）：给出提示，不进入压缩流程。\n- 单张失败：条目标记为失败并保留在清单中，不静默移除。\n- 环境能力缺失（Worker / OffscreenCanvas）：给出可见结果，不出现白屏。\n- 部分失败后的「全部下载」行为、取消与重试行为：尚未定义，见待确认问题。\n\n# 功能需求\n\n## 1. 图片上传区（P0）\n目标：接收用户拖拽的图片文件，完成本地校验并形成可见的待压缩清单。\n验收条款：\n- 拖拽 3 个 JPG 或 PNG 文件到上传区后，待压缩清单中出现 3 个条目，每个条目显示文件名与文件大小，并显示当前总张数与总大小。\n- 一次导入 21 张图片时，界面出现可观察的超限提示，且不产生任何压缩进度（进度条不出现或数值不变）。\n- 一次导入总大小为 51MB 的图片时，界面出现总大小超限提示，且不产生任何压缩进度。\n- 拖入 .mp4 等非图片文件时，该文件不出现在待压缩清单中，并出现不支持该文件类型的提示。\n\n## 2. 质量档位设置（P0）\n目标：提供高/中/低三档质量选择，并将所选档位作为质量输入传给压缩任务。\n验收条款：\n- 界面提供高、中、低三个档位选项，任一时刻有且仅有一个档位处于选中状态。\n- 选择任一档位后发起压缩，调度层下发给压缩引擎的任务参数中携带与所选档位一致的档位标识（可通过引擎调用参数断言）。\n- 三档的量化取值不在 UI 或调度代码中硬编码：修改参数表数值后，引擎实际使用的参数随之变化，UI 与调度代码无需改动（单元测试验证）。\n\n## 3. 压缩参数契约（P0）\n目标：以参数表作为「档位 → 引擎」的唯一契约，使质量可验收、可独立演进。\n验收条款：\n- 引擎以参数对象作为唯一质量输入；单元测试以参数表中三档的数值逐项断言引擎实际使用的参数与表中数值一致。\n- 用同一张样本图、同一参数对象重复调用引擎两次，两次输出均可被浏览器成功解码，且像素尺寸一致。\n- 参数表每档包含可被单元测试读取的数值字段（字段清单以签字版附录为准）。\n\n## 4. 压缩引擎（P0）\n目标：在 Web Worker 内完成图片解码、按参数压缩与编码，主线程只负责 UI。\n验收条款：\n- 压缩 20 张图片期间，页面仍可响应一次界面交互（例如点击档位选项后选中态发生可见变化），不出现假死。\n- 压缩全过程中不发生图片数据外发请求：Playwright 网络监听记录里，除页面自身静态资源外无请求。\n- 每张图片压缩完成后，输出文件可被浏览器成功解码（Image.decode 或 createImageBitmap 成功）。\n- 压缩任务经调度层下发，引擎模块不直接操作 DOM（代码评审或构建期依赖检查：引擎模块不引用 UI 模块）。\n\n## 5. 压缩进度展示（P0）\n目标：让用户看到整体进度与按张完成情况。\n验收条款：\n- 压缩 5 张图片时，进度条数值从 0 单调不减地变化到 100%，过程中不出现数值回退。\n- 进度区域显示已完成张数与总张数，每完成一张该计数加一。\n- 全部任务结束后进度显示 100%，且「全部下载」按钮从不可点击变为可点击。\n\n## 6. 全部下载（ZIP 打包）（P0）\n目标：把压缩成功的图片打包为一个 ZIP 供用户下载。\n验收条款：\n- 压缩全部完成后点击「全部下载」，浏览器下载一个扩展名为 .zip 的文件。\n- 解压该 ZIP 后，文件数量等于本次压缩成功的图片张数，且每个文件可被图片解码器成功打开。\n- 在同一页面重复触发「全部下载」，页面不崩溃，且第二次下载的 ZIP 仍可被正常解压。\n\n## 7. 失败与超限的可见反馈（P0）\n目标：任何异常都不得静默发生，用户能判断发生了什么。\n验收条款：\n- 某张图片压缩失败时，该条目在清单中显示可见的失败状态标识与错误提示文案，且不会被静默移除。\n- 失败发生后页面不出现白屏或无响应的空白区域，其余已完成条目的状态仍然可见。\n- 超过 20 张或超过 50MB 时，界面给出可观察的提示，且不进入压缩流程。\n\n## 8. 本地处理与零上传隐私保证（P0）\n目标：证明图片数据始终留在本地。\n验收条款：\n- 从导入图片到完成 ZIP 下载的全流程中，网络监听记录里不存在携带图片内容的请求（无图片上传类的 POST 或 PUT）。\n- 页面加载完成后切换为浏览器离线（Offline）模式，仍可完成一次压缩并下载 ZIP。\n\n## 9. 运行环境能力检测与降级（P1）\n目标：在浏览器能力缺失时给出确定结果，避免白屏或静默失败。\n验收条款：\n- 页面加载时检测 Web Worker 可用性；在屏蔽 Worker 的浏览器上下文中加载页面，页面显示明确的不可用提示，不出现白屏。\n- 在屏蔽 OffscreenCanvas 的浏览器上下文中执行一次压缩，页面必须给出可见结果（完成并出现下载入口，或出现明确的不可用/降级提示文案），不得停留在无响应状态。\n\n# 非功能要求\n- 隐私：零上传，见模块 8；不得引入任何会把图片内容发往外部的第三方脚本或接口。\n- 主线程响应：压缩计算全部在 Web Worker 中执行，主线程只做 UI 与调度。\n- 结果可复现：相同输入与相同参数对象，输出像素尺寸一致。\n- 内存：20 张 / 50MB 原图解码为位图后内存可能达数百 MB，需设定单图解码内存预算与并发上限（数值待确认）。\n- 兼容性：目标浏览器与最低版本矩阵待确认；实现需面对 Worker 与 OffscreenCanvas 的能力差异。\n- 可测试性：引擎参数与边界用例通过固定样本图集做单元测试，主流程通过 Playwright 做端到端回归；画质主观感受与跨浏览器真实拖拽行为仅能人工兜底。\n\n# 依赖、假设与风险\n\n## 依赖\n- 浏览器 Web Worker 能力。\n- 浏览器图片解码与编码能力（具体输出格式待确认）。\n- ZIP 打包能力的实现方式（分块、流式或内存一次性打包）待确认。\n\n## 假设\n- 用户使用支持 Web Worker 的现代桌面浏览器（具体矩阵待确认）。\n- 压缩后体积通常下降，但对已优化图片可能不下降，故体积不作为验收阈值。\n- 超限输入、失败、部分失败、取消、降级等边界行为以本文档待确认问题中冻结的结论为准。\n\n## 风险\n- 单张超大图或 20 张并发解码导致内存膨胀，在低端设备上可能 OOM 崩溃。\n- ZIP 打包在最大负载下可能造成内存峰值或主线程卡顿，Blob URL 未及时释放会造成内存泄漏。\n- 档位参数表数值未签字，导致压缩效果类断言无处可挂，验收阻塞。\n- 失败与超限缺少错误码与进度事件字段契约，自动化断言无法编写。\n- EXIF 方向、HEIC 等格式未明示，可能出现合法输入被静默丢弃或图片方向错误。\n- 跨浏览器真实拖拽行为存在差异，自动化覆盖有限。\n\n# 待确认问题\n1. 高/中/低三档的引擎参数表具体数值与签字版本未提供（字段构成、取值均未定）。\n2. 失败与超限的错误码清单、错误分类及提示文案未定义。\n3. 进度事件契约未定义（字段名、粒度是按张还是按字节、事件顺序）。\n4. Worker 并发上限与单图解码内存预算数值未确认。\n5. OffscreenCanvas 不可用时采用主线程降级，还是直接提示不支持，尚未定论。\n6. ZIP 打包是否分块/流式、单包大小上限、Blob URL 的释放时机未确认。\n7. 部分失败时「全部下载」的行为未定义（仅打包成功项，还是整体判定失败）。\n8. 压缩取消、失败后重试与可恢复行为未定义。\n9. EXIF 方向是否校正、元数据（如 GPS）是否保留未确认。\n10. HEIC/AVIF 等格式是否支持，输出格式（JPEG/WebP/PNG）与 ZIP 内文件命名规则未确认。\n11. 超限输入的处理方式未定义（拒绝新增、截断至 20 张、或提示后整体不入队）。\n12. 默认档位是什么、是否在会话内记忆用户上次选择（与不保存历史记录的边界）未确认。\n13. 目标浏览器与最低版本矩阵、是否需覆盖移动端未确认。\n14. 上传区是否支持点击选择文件与粘贴导入未确认。\n15. 是否存在单张图片大小上限（当前仅约定总量 50MB）未确认。\n16. 是否需要人工画质兜底样本集与主观验收流程未确认。\n17. 附录「质量档位参数表」需在签字后作为本文档的有效组成部分；签字前相关量化断言不生效。\n- 高/中/低三档的引擎参数表具体数值与签字版本未提供（字段构成与取值均未定）。\n- 超限输入的处理方式未定义（拒绝新增、截断至 20 张，或提示后整体不入队）。\n- 架构师：四模块与UI→调度→引擎单向依赖、参数表走附录的方向我认可，但接口冻结还缺三项必须补：Worker并发上限与单图解码内存预算（20张/50MB原图解成位图可达数百MB，移动端会OOM）、OffscreenCanvas不可用时的主线程降级路径、以及ZIP打包的分块/流式与Blob URL释放约定，否则「全部下载」在最大负载下不可交付。\n- 测试：四模块+Worker 契约足以用固定样本图集做单元(引擎参数/边界)、接口(调度事件)与 Playwright 回归(拖拽20张/50MB超限、失败路径、ZIP 内容与零上传网络断言)自动化，但档位参数表附录数值尚未签字、失败与超限缺可断言的错误码及进度事件字段，断言无处可挂，且画质主观感受与跨浏览器真实拖拽只能人工兜底，需先补齐参数数值与错误/进度契约再进验收。\n- 评审：方向与契约冻结可交付，但需补一条方案未覆盖的边界：单张超大图解码后内存膨胀（50MB/20张在低端设备易崩）与部分失败/取消后的可恢复行为未定义，EXIF方向与HEIC等不支持格式也需明示，否则验收会出现“合法输入却白屏/静默丢图”的盲区。",
+    "modules": [
+      {
+        "id": "M1",
+        "name": "图片上传区",
+        "goal": "接收用户拖拽的图片文件，完成本地校验并形成可见的待压缩清单",
+        "priority": "P0",
+        "acceptance": [
+          "拖拽 3 个 JPG 或 PNG 文件到上传区后，待压缩清单中出现 3 个条目，每个条目显示文件名与文件大小，并显示当前总张数与总大小。",
+          "一次导入 21 张图片时，界面出现可观察的超限提示，且不产生任何压缩进度（进度条不出现或数值不变）。",
+          "一次导入总大小为 51MB 的图片时，界面出现总大小超限提示，且不产生任何压缩进度。",
+          "拖入 .mp4 等非图片文件时，该文件不出现在待压缩清单中，并出现不支持该文件类型的提示。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M2",
+        "name": "质量档位设置",
+        "goal": "提供高/中/低三档质量选择，并将所选档位作为质量输入传给压缩任务",
+        "priority": "P0",
+        "acceptance": [
+          "界面提供高、中、低三个档位选项，任一时刻有且仅有一个档位处于选中状态。",
+          "选择任一档位后发起压缩，调度层下发给压缩引擎的任务参数中携带与所选档位一致的档位标识（可通过引擎调用参数断言）。",
+          "三档的量化取值不在 UI 或调度代码中硬编码：修改参数表数值后，引擎实际使用的参数随之变化，UI 与调度代码无需改动（单元测试验证）。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M3",
+        "name": "压缩参数契约",
+        "goal": "以参数表作为档位与引擎之间的唯一契约，使质量可验收、可独立演进",
+        "priority": "P0",
+        "acceptance": [
+          "引擎以参数对象作为唯一质量输入；单元测试以参数表中三档的数值逐项断言引擎实际使用的参数与表中数值一致。",
+          "使用同一张样本图、同一参数对象重复调用引擎两次，两次输出均可被浏览器成功解码，且像素尺寸一致。",
+          "参数表每档包含可被单元测试读取的数值字段（字段清单以签字版附录为准）。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M4",
+        "name": "压缩引擎",
+        "goal": "在 Web Worker 内完成图片解码、按参数压缩与编码，主线程只负责 UI",
+        "priority": "P0",
+        "acceptance": [
+          "压缩 20 张图片期间，页面仍可响应一次界面交互（例如点击档位选项后选中态发生可见变化），不出现假死。",
+          "压缩全过程中不发生图片数据外发请求：Playwright 网络监听记录里，除页面自身静态资源外无请求。",
+          "每张图片压缩完成后，输出文件可被浏览器成功解码（Image.decode 或 createImageBitmap 成功）。",
+          "压缩任务经调度层下发，引擎模块不直接操作 DOM（代码评审或构建期依赖检查：引擎模块不引用 UI 模块）。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M5",
+        "name": "压缩进度展示",
+        "goal": "让用户看到整体进度与按张完成情况",
+        "priority": "P0",
+        "acceptance": [
+          "压缩 5 张图片时，进度条数值从 0 单调不减地变化到 100%，过程中不出现数值回退。",
+          "进度区域显示已完成张数与总张数，每完成一张该计数加一。",
+          "全部任务结束后进度显示 100%，且「全部下载」按钮从不可点击变为可点击。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M6",
+        "name": "全部下载（ZIP 打包）",
+        "goal": "把压缩成功的图片打包为一个 ZIP 供用户下载",
+        "priority": "P0",
+        "acceptance": [
+          "压缩全部完成后点击「全部下载」，浏览器下载一个扩展名为 .zip 的文件。",
+          "解压该 ZIP 后，文件数量等于本次压缩成功的图片张数，且每个文件可被图片解码器成功打开。",
+          "在同一页面重复触发「全部下载」，页面不崩溃，且第二次下载的 ZIP 仍可被正常解压。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M7",
+        "name": "失败与超限的可见反馈",
+        "goal": "任何异常都不得静默发生，用户能判断发生了什么",
+        "priority": "P0",
+        "acceptance": [
+          "某张图片压缩失败时，该条目在清单中显示可见的失败状态标识与错误提示文案，且不会被静默移除。",
+          "失败发生后页面不出现白屏或无响应的空白区域，其余已完成条目的状态仍然可见。",
+          "超过 20 张或超过 50MB 时，界面给出可观察的提示，且不进入压缩流程。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M8",
+        "name": "本地处理与零上传隐私保证",
+        "goal": "证明图片数据始终留在本地，不离开浏览器",
+        "priority": "P0",
+        "acceptance": [
+          "从导入图片到完成 ZIP 下载的全流程中，网络监听记录里不存在携带图片内容的请求（无图片上传类的 POST 或 PUT）。",
+          "页面加载完成后切换为浏览器离线（Offline）模式，仍可完成一次压缩并下载 ZIP。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M9",
+        "name": "运行环境能力检测与降级",
+        "goal": "在浏览器能力缺失时给出确定结果，避免白屏或静默失败",
+        "priority": "P1",
+        "acceptance": [
+          "页面加载时检测 Web Worker 可用性；在屏蔽 Worker 的浏览器上下文中加载页面，页面显示明确的不可用提示，不出现白屏。",
+          "在屏蔽 OffscreenCanvas 的浏览器上下文中执行一次压缩，页面必须给出可见结果（完成并出现下载入口，或出现明确的不可用/降级提示文案），不得停留在无响应状态。"
+        ],
+        "deps": []
+      }
+    ],
+    "constraints": [
+      "图片压缩全程在浏览器本地完成，图片数据不得上传任何服务器。",
+      "单次最多 20 张图片，总大小不超过 50MB。",
+      "仅处理图片，不支持视频压缩；不提供在线裁剪与滤镜；无登录注册；不保存历史压缩记录。",
+      "主线程只负责 UI 与调度，压缩计算在 Web Worker 中执行。",
+      "模块依赖单向：UI → 调度 → 压缩引擎，UI 不直接调用引擎。",
+      "质量档位由引擎参数表驱动，高/中/低以参数表数值验收，压缩后体积仅作参考，不作验收阈值。",
+      "批量下载格式固定为 ZIP。",
+      "引擎参数表数值以附录签字版本为准，签字前涉及具体数值的验收断言不生效。",
+      "超限、失败、降级等边界行为以冻结结论为准，未冻结部分列入待确认问题，不得由实现方自行决定。"
+    ],
+    "created_at": "2026-12-09T14:37:06",
+    "updated_at": "2026-12-09T14:37:06",
+    "revision": 1,
+    "content_hash": "28c30df971e474db13498f4595c902f2280086d9c2b2c5429c1f0bbc5392b47a"
   }
 }

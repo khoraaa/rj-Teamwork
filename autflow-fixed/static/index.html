@@ -65,13 +65,12 @@
   <span class="chip-soft" id="wfState">—</span>
   <span class="chip-soft" id="wfTemplate" hidden>—</span>
   <span class="dirty-dot" id="wfDirty" hidden>未保存</span>
-  <span class="req-label" id="reqLabel" title="当前草稿的来源：设计规格或其一句话需求，点击查看" onclick="openSpec()">规格：—</span>
+  <span class="req-label" id="reqLabel" title="当前草稿的来源：设计规格，点击查看" onclick="openSpec()">规格：—</span>
   <span class="grow"></span>
   <span class="wf-err" id="wfErr"></span>
   <button class="mode-chip" id="btnModel" onclick="openModel()"
           title="当前执行模式（模拟 / 真实模型），点这里配置大模型：Base URL、模型名、API Key">模拟</button>
   <button class="btn sm primary" id="btnSpec" onclick="openSpec()">设计规格</button>
-  <button class="btn sm" id="btnReq" onclick="openReq()" title="只有一句话需求时用：跳过任务分解，直接按关键词生成">快速生成</button>
   <button class="btn sm" id="btnHist" onclick="openHist()">历史</button>
   <label class="switch" title="开启后可在画布上拖拽节点、连线、增删节点">
     <input type="checkbox" id="tglEdit"><span>编辑画布</span>
@@ -260,49 +259,45 @@
   <button class="btn sm" onclick="exitHistory()">返回当前</button>
 </div>
 
-<!-- 快速生成：一句话需求（兼容入口，不经过任务分解） -->
-<aside class="panel" id="reqPanel" hidden>
-  <div class="panel-head">
-    <b>快速生成 · 一句话需求</b>
-    <button class="panel-x" onclick="closeReq()" title="关闭">×</button>
-  </div>
-  <div class="panel-body">
-    <div class="panel-hint">只写一句话时的快捷入口：按关键词命中能力域并套用所选模板，<b>不经过</b>任务分解。要按规格逐条拆任务，请用「设计规格」。</div>
-    <textarea id="reqText" rows="4" placeholder="例：做一个内部管理后台，支持账号密码登录和短信验证码，订单支付结算，报表统计导出"></textarea>
-    <div class="ex-chips">
-      <button class="ex" onclick="fillReq('做一个内部管理后台，支持账号密码登录和短信验证码')">登录 + 验证码</button>
-      <button class="ex" onclick="fillReq('电商下单流程：购物车、订单支付、退款对账、消息通知')">下单支付</button>
-      <button class="ex" onclick="fillReq('数据看板：报表统计、多维筛选、导出 Excel，需要权限审计')">报表看板</button>
-    </div>
-    <div class="panel-actions">
-      <select class="select sm" id="selTemplate" title="流程模板：决定能力域词典与阶段编排"></select>
-      <button class="btn primary" id="btnGen" onclick="doGenerate()">生成工作流</button>
-      <span class="panel-note" id="reqNote"></span>
-    </div>
-    <div class="trace" id="reqTrace"></div>
-  </div>
-</aside>
-
 <!-- 设计规格：SE 流程的入口（spec → tasks → DAG） -->
 <aside class="panel spec" id="specPanel" hidden>
   <div class="panel-head">
-    <b>设计规格 · PM 分解的输入</b>
+    <b>设计规格 · AI 讨论生成需求文档</b>
     <button class="panel-x" onclick="closeSpec()" title="关闭">×</button>
   </div>
   <div class="panel-body">
-    <div class="panel-hint">规格写「要做什么」，模板决定「按什么流程做」。保存后由 PM Agent 分解成任务清单再编排成 DAG。</div>
+    <div class="panel-hint">先描述你的详细想法，AI 多角色讨论后生成可编辑、可验收的需求文档；确认并保存后，再分解任务和编排工作流。</div>
+
+    <div class="discuss-box">
+      <div class="decomp-head">
+        <b>从想法开始 · 多智能体需求讨论</b>
+        <span class="panel-note" id="discussHint">产品经理、架构师、开发者、测试和评审共同澄清范围、风险与验收标准</span>
+      </div>
+      <textarea id="ideaText" rows="6" placeholder="尽量详细描述：要解决什么问题、谁会使用、核心流程是什么、必须满足哪些条件，以及明确不做什么。信息不确定也可以写出来，让 AI 在讨论中提出澄清问题。"></textarea>
+        <div class="discuss-round-setting">
+          <label for="discussMaxRounds">自动讨论轮数上限</label>
+          <input id="discussMaxRounds" class="select sm" type="number" min="1" max="8" step="1" value="3">
+          <span>轮；达到上限后仍有分歧，可补充意见并继续讨论</span>
+        </div>
+      <div class="discuss-actions">
+        <button class="btn primary" id="btnDiscuss" onclick="startDiscuss()">让 AI 讨论并生成需求文档</button>
+        <button class="btn ghost" id="btnDiscussStop" onclick="stopDiscuss()" hidden>停止讨论</button>
+        <span class="discuss-badge" id="discussBadge" hidden></span>
+      </div>
+      <div class="discuss-say" id="discussSayRow" hidden>
+        <input id="discussSay" class="dis-say-input" placeholder="补充约束或纠正方向，例如：暂不做支付，只支持管理员和普通用户"
+               onkeydown="if(event.key==='Enter'){event.preventDefault();sendDiscussSay();}">
+        <button class="btn sm" id="btnDiscussSay" onclick="sendDiscussSay()">补充想法</button>
+      </div>
+      <div class="discuss-log" id="discussLog" hidden></div>
+    </div>
 
     <div class="import-box">
       <div class="import-row">
-        <label class="btn sm" for="specFile" title="支持 .md / .txt / .json">导入设计规格</label>
-        <input type="file" id="specFile" accept=".md,.markdown,.txt,.json" hidden onchange="importSpecFile(this)">
-        <button class="btn sm ghost" id="btnSpecPaste" onclick="toggleSpecPaste()">粘贴文本</button>
-        <span class="panel-note" id="importNote">把 Markdown 规格读成模块 + 验收条款</span>
-      </div>
-      <textarea id="specPaste" rows="6" hidden placeholder="把设计规格正文粘贴到这里，或直接把 .md 文件拖到页面里&#10;&#10;## 模块&#10;### 登录：账号密码 + 短信验证码&#10;验收：密码错误提示明确"></textarea>
-      <div class="import-row" id="pasteActions" hidden>
-        <button class="btn sm primary" onclick="parseSpecText()">解析并填入表单</button>
-        <button class="btn sm ghost" onclick="toggleSpecPaste()">收起</button>
+        <button class="btn sm primary" id="btnRequirementsToSpec"
+                onclick="applyDiscussionRequirements()" disabled
+                title="先完成 AI 需求讨论">将需求文档转化为设计规格</button>
+        <span class="panel-note" id="importNote">AI 讨论完成后，可将需求文档转换为可编辑的设计规格</span>
       </div>
     </div>
 
@@ -337,24 +332,6 @@
     <textarea id="specConstraints" rows="6" class="grow-area" oninput="syncConstraintCount()"
               placeholder="例：不新增第三方依赖&#10;密码只存哈希&#10;所有接口 200ms 内返回&#10;不能改动已有数据表结构"></textarea>
 
-    <div class="discuss-box">
-      <div class="decomp-head">
-        <b>多智能体讨论 · AI 出任务清单</b>
-        <span class="panel-note" id="discussHint">产品经理 / 架构师 / 开发者 / 测试 / 评审依次发言，两轮后汇总成任务清单</span>
-      </div>
-      <div class="discuss-actions">
-        <button class="btn primary" id="btnDiscuss" onclick="startDiscuss()">让 AI 群体讨论并出任务清单</button>
-        <button class="btn ghost" id="btnDiscussStop" onclick="stopDiscuss()" hidden>停止讨论</button>
-        <span class="discuss-badge" id="discussBadge" hidden></span>
-      </div>
-      <div class="discuss-say" id="discussSayRow" hidden>
-        <input id="discussSay" class="dis-say-input" placeholder="插一句话引导讨论，例如：只讨论交易模块 / 不要引入新依赖 / 先做登录"
-               onkeydown="if(event.key==='Enter'){event.preventDefault();sendDiscussSay();}">
-        <button class="btn sm" id="btnDiscussSay" onclick="sendDiscussSay()">插话引导</button>
-      </div>
-      <div class="discuss-log" id="discussLog" hidden></div>
-    </div>
-
     <div id="specDecomp" hidden>
       <div class="decomp-head">
         <b>任务清单 · PM Agent 分解结果</b>
@@ -380,63 +357,16 @@
   </div>
   <div class="panel-body">
     <div class="panel-hint">
-      默认只跑模拟流程，不会在本机执行命令；配置模型后，实现节点会在执行时把代码生成并写进本次运行的工作区。点“查看代码”只读这份落盘文件：子步骤看这一步的符号，完整文件看整个文件，不再做一次性预览。
-      密钥只存在本机 <code>data/settings.json</code>，接口只回掩码。
+      在下方添加模型接入点；每个模型独立保存地址、模型名和密钥。节点未单独指派时使用列表中第一个可用 AI，讨论角色留空时自动均衡分配。密钥只存在本机 <code>data/settings.json</code>，接口只回掩码。
+      工作流默认仍为模拟运行；启用真实执行后，实现节点会把代码写入本次运行的工作区。
     </div>
-
-    <div class="mode-switch">
-      <label class="switch">
-        <input type="checkbox" id="tglUseLLM" onchange="onModeToggle()">
-        <span>启用模型（讨论与真实执行）</span>
-      </label>
-      <span class="mode-chip" id="modelState">未配置</span>
-    </div>
-
-    <label class="label-sm" for="setProvider">服务商预设</label>
-    <select class="select sm wide" id="setProvider" onchange="applyPreset(this.value)"></select>
-
-    <label class="label-sm" for="setBaseUrl">Base URL <span class="hint-inline">OpenAI 兼容填到 /v1</span></label>
-    <input class="field" id="setBaseUrl" placeholder="https://api.deepseek.com/v1">
-
-    <label class="label-sm" for="setModel">模型名</label>
-    <input class="field" id="setModel" placeholder="deepseek-chat">
-
-    <label class="label-sm" for="setKey">API Key <span class="hint-inline" id="setKeyHint">未保存</span></label>
-    <div class="key-row">
-      <input class="field" id="setKey" type="password" placeholder="sk-…（留空表示不修改已保存的密钥）">
-      <button class="btn sm ghost danger" onclick="clearKey()" title="彻底删除磁盘上的密钥并回到模拟模式">彻底清除</button>
-    </div>
-
-    <div class="grid-2">
-      <div>
-        <label class="label-sm" for="setTemp">temperature</label>
-        <input class="field" id="setTemp" type="number" step="0.1" min="0" max="2" value="0.2">
-      </div>
-      <div>
-        <label class="label-sm" for="setSteps">单节点最多工具步数</label>
-        <input class="field" id="setSteps" type="number" min="1" max="40" value="14">
-      </div>
-    </div>
-
-    <div class="grid-2">
-      <div>
-        <label class="label-sm" for="setMaxTokens">max_tokens</label>
-        <input class="field" id="setMaxTokens" type="number" min="256" max="32000" value="4096">
-      </div>
-      <div>
-        <label class="label-sm" for="setTimeout">单次请求超时（秒）</label>
-        <input class="field" id="setTimeout" type="number" min="10" max="600" value="180">
-      </div>
-    </div>
-
-    <div id="probeBox" class="probe-box" hidden></div>
 
     <div class="ai-section">
       <div class="decomp-head">
         <b>多个 AI 接入</b>
-        <span class="panel-note">可以接多个模型：讨论时各角色可互相反驳，执行时按分组/节点指派</span>
+        <span class="panel-note">每个模型独立测试；讨论角色自动均衡，未指派的任务默认用首个可用 AI</span>
       </div>
-      <div id="aiList" class="ai-list"><div class="muted">还没有额外的 AI；下面可以直接加一个</div></div>
+      <div id="aiList" class="ai-list"><div class="muted">还没有 AI 接入；下面可以添加一个</div></div>
 
       <details class="ai-add">
         <summary>+ 新增一个 AI</summary>
@@ -451,19 +381,14 @@
       </details>
 
       <div class="ai-assign">
-        <div class="ai-assign-title">讨论角色分工 <span class="panel-note">不选就用默认 AI</span></div>
+        <div class="ai-assign-title">讨论角色分工 <span class="panel-note">留空自动均衡；明确指派优先</span></div>
         <div id="roleAiRows" class="ai-assign-rows"></div>
       </div>
       <div class="ai-assign">
-        <div class="ai-assign-title">任务分组分工 <span class="panel-note">这个分组下的节点默认用哪个 AI</span></div>
+        <div class="ai-assign-title">任务分组分工 <span class="panel-note">分组指派优先于默认 AI，节点可单独覆盖</span></div>
         <div id="partAiRows" class="ai-assign-rows"></div>
       </div>
     </div>
-  </div>
-  <div class="panel-foot">
-    <button class="btn" id="btnProbe" onclick="probeModel()">测试连接</button>
-    <button class="btn primary" id="btnSaveSettings" onclick="saveSettings()">保存配置</button>
-    <span class="panel-note" id="modelNote"></span>
   </div>
 </aside>
 

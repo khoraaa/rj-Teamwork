@@ -121,11 +121,6 @@ async function openBrowser() {
   return { proc, profile, cdp: new CDP(page.webSocketDebuggerUrl) };
 }
 
-const MD = ['# 工单系统 v1', '', '## 模块', '',
-  '### 登录', '验收：错误提示明确', '### 工单流转',
-  '- [ ] 状态变更写审计日志', '验收：越权指派被拒绝', '',
-  '## 全局约束', '- 不新增第三方依赖', '- 密码只存 hash'].join('\n');
-
 async function main() {
   fs.mkdirSync(ARTIFACT_DIR, { recursive: true });
   console.log('节点内容 / 单节点编辑 浏览器验收:', BASE);
@@ -194,13 +189,23 @@ async function main() {
     check((await text('#specConstraintCount')).indexOf('条') >= 0,
       '显示约束条数：' + (await text('#specConstraintCount')).trim());
 
-    console.log('\n[2] 导入规格后约束变多，框继续长高');
-    await evaluate("toggleSpecPaste()");
-    await evaluate(`document.querySelector('#specPaste').value = ${JSON.stringify(MD)}`);
-    await evaluate("parseSpecText()");
-    await waitFor("app.specModules.length >= 2", 20000, '解析出模块');
+    console.log('\n[2] 编辑规格约束后，框随内容长高');
+    await evaluate(`(() => {
+      newSpec();
+      document.querySelector('#specName').value = '工单系统 v1';
+      app.specModules = [
+        { id: '', name: '登录', goal: '账号安全登录。', priority: 'P0',
+          acceptance: ['错误提示明确'] },
+        { id: '', name: '工单流转', goal: '创建和指派工单。', priority: 'P1',
+          acceptance: ['越权指派被拒绝'] },
+      ];
+      renderSpecModules();
+      document.querySelector('#specConstraints').value =
+        '不新增第三方依赖\\n密码只存 hash';
+      syncConstraintCount();
+    })()`);
     check((await text('#specConstraintCount')).indexOf('2') >= 0,
-      '导入后约束计数 = ' + (await text('#specConstraintCount')).trim());
+      '两条约束的计数 = ' + (await text('#specConstraintCount')).trim());
     const longText = Array.from({ length: 9 },
       (_, i) => '约束 ' + (i + 1) + '：接口必须在 200ms 内返回').join('\n');
     await evaluate(`(() => { const ta = document.querySelector('#specConstraints');
@@ -209,9 +214,8 @@ async function main() {
     check(box1 > box0.h, '内容变多后框高从 ' + box0.h + 'px 长到 ' + box1 + 'px');
     check(box1 <= 330, '但不会无限长（上限 320px，实际 ' + box1 + 'px）');
     await evaluate(`(() => { const ta = document.querySelector('#specConstraints');
-      ta.value = ${JSON.stringify(MD.split('## 全局约束')[1].replace(/^\\n/, ''))};
+      ta.value = '不新增第三方依赖\\n密码只存 hash';
       syncConstraintCount(); })()`);
-    await evaluate("document.querySelector('#specName').value = '工单系统 v1'");
     await evaluate("saveSpec()");
     await waitFor("!!app.specId", 20000, '规格保存');
     await evaluate("planSpec()");

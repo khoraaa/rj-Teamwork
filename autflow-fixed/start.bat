@@ -14,7 +14,9 @@ echo.
 
 netstat -ano | findstr /r /c:":%PORT% .*LISTENING" >nul 2>nul
 if not errorlevel 1 (
-    echo Server already running - opening browser.
+    echo Server already running on port %PORT%.
+    echo If the page reports that an interface is not found after an update,
+    echo close the old server window and run start.bat again.
     if not "%AUTOFLOW_NO_BROWSER%"=="1" start "" "%URL%"
     timeout /t 2 >nul
     exit /b 0
