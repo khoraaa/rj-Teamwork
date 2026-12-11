@@ -1,0 +1,2747 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+"""Verification 节点：测试生成、人工审查、隔离执行和结构化报告。
+
+这个模块刻意把测试单元的四个阶段分开：
+
+1. ``TestGenAgent`` 只读代码、把测试写入 staging，不执行任何命令；
+2. 编排器把节点挂到 WAITING_REVIEW，人工放行后才进入下一步；
+3. ``TestRunnerAgent`` 将 staging 落到工作区，用独立子进程跑 pytest；
+4. ``review_report`` 只读 ``test_report.json``，给阶段 4 的评审节点提供证据。
+
+测试失败时会保留最后 50 行真实输出，供定向重写使用。环境缺失、超时和测试代码
+错误不会被混成一个模糊的“测试失败”。
+"""
+
+import ast
+import contextlib
+import importlib.util
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import xml.etree.ElementTree as ET
+
+
+DEFAULT_TEST_TIMEOUT = 60
+# 第 N 次失败时熔断，因此 3 表示允许两轮真实实现修复，第三次仍失败再转人工。
+DEFAULT_MAX_ROLLBACKS = 3
+PIP_TIMEOUT = 300
+PIP_RETRY_LOCK = 3
+REWORK_LINES = 50
+STAGE_DIRNAME = ".autflow/test_staging"
+
+# 同一进程内并发跑多个测试节点时，pip 会同时改同一个 .venv，Windows 下直接
+# [WinError 32]。进程内用线程锁串行化，跨进程再用 .venv/.installing.lock 兜底。
+_PIP_LOCK = threading.Lock()
+_PIP_LOCK_STALE = 900
+_ATOMIC_REPLACE_LOCK = threading.Lock()
+
+# 命中这些字样时说明是“文件被占用/杀软扫描中”的瞬时冲突，值得重试而不是直接判失败。
+_PIP_BUSY_MARKS = (
+    "winerror 32",
+    "being used by another process",
+    "另一个程序正在使用此文件",
+    "permission denied",
+    "access is denied",
+)
+
+
+@contextlib.contextmanager
+def _pip_guard(workspace, timeout=PIP_TIMEOUT):
+    """串行化同一个工作区的装包动作：线程锁 + 跨进程锁文件。"""
+    deadline = time.time() + max(30, int(timeout))
+    wait = max(1, int(timeout))
+    if not _PIP_LOCK.acquire(timeout=wait):
+        raise RuntimeError("等待其他测试节点的依赖安装超过 %d 秒" % wait)
+    lock_path = ""
+    try:
+        lock_path = os.path.join(os.path.abspath(workspace), ".venv.lock")
+        while True:
+            try:
+                fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                try:
+                    os.write(fd, str(os.getpid()).encode("ascii", "ignore"))
+                finally:
+                    os.close(fd)
+                break
+            except FileExistsError:
+                try:
+                    age = time.time() - os.path.getmtime(lock_path)
+                except OSError:
+                    age = 0
+                if age > _PIP_LOCK_STALE:
+                    # 上一次进程异常退出留下的锁：超过 15 分钟视为失效。
+                    try:
+                        os.remove(lock_path)
+                    except OSError:
+                        pass
+                    continue
+                if time.time() > deadline:
+                    raise RuntimeError(
+                        "等待其他进程释放依赖安装锁超过 %d 秒：%s" % (wait, lock_path))
+                time.sleep(0.5)
+        yield
+    finally:
+        if lock_path:
+            try:
+                os.remove(lock_path)
+            except OSError:
+                pass
+        _PIP_LOCK.release()
+
+
+REPORT_NAME = "test_report.json"
+
+
+def acceptance_spec(task):
+    """把任务验收条款归一为稳定 ID：AC-1、AC-2……。
+
+    规格出处仍原样保留，ID 用于测试函数名、JSON 报告和评审门之间的稳定关联。
+    """
+    criteria = list((task or {}).get("acceptance") or [])
+    sources = list((task or {}).get("acceptance_sources") or [])
+    out = []
+    for i, text in enumerate(criteria):
+        out.append({
+            "id": "AC-%d" % (i + 1),
+            "text": str(text),
+            "source": str(sources[i]) if i < len(sources) else "",
+        })
+    return out
+
+
+def acceptance_ids(task):
+    return [item["id"] for item in acceptance_spec(task)]
+
+
+def last_lines(text, limit=REWORK_LINES):
+    lines = str(text or "").splitlines()
+    return "\n".join(lines[-limit:])
+
+
+_ERROR_LINE = re.compile(r"^(\w*(Error|Exception))\s*:\s*(.*)$")
+_FAILED_LINE = re.compile(r"^(FAILED|ERROR)\s+(\S+)")
+
+
+def failure_context(output, limit=40):
+    """只截“失败现场”，不截尾部 N 行。
+
+    pytest ``-q -rA`` 的尾部是大段 ``PASSED`` 摘要，真正的 traceback 在上面；
+    只取 FAILURES 段里的 ``File "...", line N``、``E   ...``、``>`` 源码行，
+    再补 ``FAILED`` 摘要行和最后一行统计。这样模型看到的是错在哪，而不是一片绿。
+    """
+    if isinstance(output, dict):
+        text = (output.get("output") or output.get("output_tail")
+                or output.get("stdout") or "")
+    else:
+        text = output or ""
+    text = str(text)
+    lines = [line.rstrip() for line in text.splitlines()]
+    picked = []
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("E ") or stripped.startswith("E\t"):
+            picked.append(line)
+        elif 'File "' in stripped and ", line " in stripped:
+            picked.append(line)
+        elif stripped.startswith(">") and not stripped.startswith(">>"):
+            picked.append(line)
+        elif re.search(r"\.py:\d+:", stripped):
+            picked.append(line)
+        elif _FAILED_LINE.match(stripped):
+            picked.append(line)
+        elif stripped.startswith("=") and "FAILURES" in stripped:
+            picked.append(line)
+    if not picked:
+        picked = [line for line in lines if "Error" in line or "assert" in line]
+    if not picked:
+        # 没有失败标记时才退到尾部；有 PASSED 成片说明这是“全绿摘要”，
+        # 不能把它当成失败现场。
+        if "PASSED" in text:
+            return ""
+        return "\n".join(lines[-50:])
+    head = picked[:limit]
+    last = lines[-1].strip() if lines else ""
+    if last and last not in head:
+        head = head[:max(0, limit - 1)] + [last]
+    return "\n".join(head)
+
+
+def error_signature(text, default="测试代码错误"):
+    """从失败现场里提取最像“错误签名”的一行，如 AttributeError: 'function' ...。"""
+    for line in str(text or "").splitlines():
+        stripped = re.sub(r"^E\s+", "", line.strip())
+        match = _ERROR_LINE.search(stripped)
+        if match:
+            return ("%s: %s" % (match.group(1), match.group(3).strip()))[:160]
+    for line in str(text or "").splitlines():
+        if _FAILED_LINE.match(line.strip()):
+            return line.strip()[:160]
+    return default
+
+
+def _safe_name(value):
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", str(value or "node"))[:80]
+
+
+def stage_dir(workspace, node_id, attempt=1):
+    root = os.path.abspath(workspace)
+    path = os.path.join(root, *STAGE_DIRNAME.split("/"), _safe_name(node_id),
+                        "attempt-%d" % max(1, int(attempt or 1)))
+    if path != root and not path.startswith(root + os.sep):
+        raise ValueError("staging 路径越界")
+    return path
+
+
+def _copy_workspace(source, destination):
+    ignored = {".git", ".autflow", "__pycache__", "node_modules", ".venv", "venv"}
+
+    def ignore(_dir, names):
+        return [name for name in names if name in ignored or name.endswith(".pyc")]
+
+    os.makedirs(os.path.dirname(destination), exist_ok=True)
+    shutil.copytree(source, destination, ignore=ignore)
+
+
+def _read_text(path):
+    with open(path, "r", encoding="utf-8", errors="replace") as stream:
+        return stream.read()
+
+
+def _write_text(path, text):
+    """原子写文本，避免 Windows 上覆盖正在读的文件时报 EIO。"""
+    folder = os.path.dirname(os.path.abspath(path)) or "."
+    os.makedirs(folder, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".%s-" % os.path.basename(path),
+                               suffix=".tmp", dir=folder)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
+            stream.write(text)
+        with _ATOMIC_REPLACE_LOCK:
+            os.replace(tmp, path)
+    finally:
+        try:
+            os.remove(tmp)
+        except FileNotFoundError:
+            pass
+
+
+def _relative_file(root, rel):
+    value = str(rel or "").replace("\\", "/")
+    if not value or value.startswith("/") or re.match(r"^[A-Za-z]:", value):
+        raise ValueError("测试文件必须是工作区相对路径：%s" % value)
+    parts = [part for part in value.split("/") if part not in ("", ".")]
+    if any(part == ".." for part in parts):
+        raise ValueError("测试文件不能跳出工作区：%s" % value)
+    root = os.path.abspath(root)
+    target = os.path.abspath(os.path.join(root, *parts))
+    if target != root and not target.startswith(root + os.sep):
+        raise ValueError("测试文件路径越界：%s" % value)
+    return target, "/".join(parts)
+
+
+def _write_json(path, payload):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    folder = os.path.dirname(os.path.abspath(path)) or "."
+    fd, tmp = tempfile.mkstemp(prefix=".%s-" % os.path.basename(path),
+                               suffix=".tmp", dir=folder)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(payload, stream, ensure_ascii=False, indent=2)
+            stream.write("\n")
+        with _ATOMIC_REPLACE_LOCK:
+            os.replace(tmp, path)
+    finally:
+        try:
+            os.remove(tmp)
+        except FileNotFoundError:
+            pass
+
+
+def _write_manifest(stage, files, task, node):
+    payload = {
+        "node_id": node.get("id"),
+        "task_id": node.get("task_id"),
+        "acceptance": acceptance_spec(task),
+        "files": files,
+        "created_at": time.time(),
+    }
+    _write_json(os.path.join(stage, "manifest.json"), payload)
+    return payload
+
+
+def load_manifest(stage):
+    path = os.path.join(stage, "manifest.json")
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as stream:
+            value = json.load(stream)
+        return value if isinstance(value, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _acceptance_ids_from_text(text):
+    ids = set()
+    value = str(text or "")
+    for pattern in (
+        r"(?i)\bAC[-_ ]?(\d+)\b",
+        r"(?:验收条款|验收点|acceptance)\s*[#＃:：]?\s*(\d+)",
+    ):
+        for match in re.finditer(pattern, value):
+            ids.add("AC-%d" % int(match.group(1)))
+    return ids
+
+
+def scan_acceptance_map(sources, acceptance=None):
+    """从真实测试源码提取“用例 → 验收 ID”映射。
+
+    支持 ``test_ac3_register_success``、``test_ac_3`` 和
+    ``# acceptance: AC-3``。也支持模块/函数 docstring 中的
+    ``验收条款 #3`` 或 ``AC-3``；模块 docstring 只声明一个验收 ID 时，
+    将它作为该文件测试函数的默认覆盖项。
+    """
+    acceptance = list(acceptance or [])
+    mapping = {}
+    for file_name, code in (sources or {}).items():
+        if str(file_name).lower().endswith((".js", ".mjs", ".cjs")):
+            lines = str(code or "").splitlines()
+            pattern = re.compile(
+                r"(?m)^\s*(?:test|it)(?:\.[A-Za-z_]+)?\s*\(\s*(['\"`])(.+?)\1\s*,"
+            )
+            for match in pattern.finditer(str(code or "")):
+                title = match.group(2).strip()
+                line_no = str(code or "")[:match.start()].count("\n") + 1
+                context = title
+                for prior in lines[max(0, line_no - 4):max(0, line_no - 1)]:
+                    if prior.strip().startswith("//"):
+                        context += " " + prior.strip()
+                ids = _acceptance_ids_from_text(context)
+                for item in acceptance:
+                    if item.get("text") and item.get("text") in context:
+                        ids.add(item.get("id"))
+                ids = sorted(ids, key=lambda value: int(value.split("-")[1]))
+                if ids:
+                    mapping.setdefault(file_name, []).append({
+                        "case_id": title,
+                        "qualified_name": title,
+                        "acceptance_ids": ids,
+                        "line": line_no,
+                    })
+            continue
+        try:
+            tree = ast.parse(code)
+        except SyntaxError:
+            continue
+        module_text = ast.get_docstring(tree, clean=False) or ""
+        module_ids = _acceptance_ids_from_text(module_text)
+        if len(acceptance) == 1 and acceptance[0].get("text") in module_text:
+            module_ids.add(acceptance[0].get("id"))
+        default_ids = module_ids if len(module_ids) == 1 else set()
+        lines = code.splitlines()
+        class_names = {}
+        for class_node in ast.walk(tree):
+            if not isinstance(class_node, ast.ClassDef):
+                continue
+            for child in class_node.body:
+                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    class_names[child] = class_node.name
+        functions = [node for node in ast.walk(tree)
+                     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                     and node.name.startswith("test")]
+        for node in functions:
+            ids = set(default_ids)
+            match = re.search(r"(?i)test_ac_?(\d+)(?:_|$)", node.name)
+            if match:
+                ids.add("AC-%d" % int(match.group(1)))
+            function_text = ast.get_docstring(node, clean=False) or ""
+            ids.update(_acceptance_ids_from_text(function_text))
+            for item in acceptance:
+                if item.get("text") and item.get("text") in function_text:
+                    ids.add(item.get("id"))
+            line_no = int(getattr(node, "lineno", 1))
+            # 只认紧贴在函数上方的注释，不能把上一个用例的标记串到下一个用例。
+            index = line_no - 2
+            while index >= 0:
+                stripped = lines[index].strip()
+                if stripped.startswith("@"):
+                    index -= 1
+                    continue
+                if not stripped.startswith("#"):
+                    break
+                ids.update(_acceptance_ids_from_text(stripped))
+                for item in acceptance:
+                    if item.get("text") and item.get("text") in stripped:
+                        ids.add(item.get("id"))
+                match = re.search(
+                    r"(?i)#\s*acceptance\s*:\s*AC[-_ ]?(\d+)", stripped)
+                if match:
+                    ids.add("AC-%d" % int(match.group(1)))
+                index -= 1
+            ids = sorted(set(ids), key=lambda value: int(value.split("-")[1]))
+            if ids:
+                mapping.setdefault(file_name, []).append({
+                    "case_id": node.name,
+                    "qualified_name": (
+                        "%s::%s" % (class_names[node], node.name)
+                        if node in class_names else node.name
+                    ),
+                    "acceptance_ids": ids,
+                    "line": line_no,
+                })
+    return mapping
+
+
+def uncovered_acceptance(task, cases):
+    covered = {
+        item.get("acceptance_id")
+        for item in (cases or [])
+        if item.get("acceptance_id")
+        # Before execution, generated cases have no status yet and may be
+        # counted as proposed coverage. Once executed, skipped cases are not
+        # evidence that the acceptance criterion was verified.
+        and item.get("status") != "skipped"
+    }
+    return [
+        item for item in acceptance_spec(task)
+        if item["id"] not in covered
+    ]
+
+
+def _python_files(root, limit=240):
+    out = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [
+            name for name in dirnames
+            if name not in {".git", ".autflow", "__pycache__", "node_modules", ".venv", "venv"}
+        ]
+        for name in filenames:
+            if not name.endswith(".py"):
+                continue
+            full = os.path.join(dirpath, name)
+            rel = os.path.relpath(full, root).replace("\\", "/")
+            out.append((rel, full))
+            if len(out) >= limit:
+                return out
+    return out
+
+
+def _local_module(root, module):
+    parts = str(module or "").split(".")
+    if not parts or not parts[0]:
+        return False
+    bases = ["", "src", "lib", "app"]
+    for base in bases:
+        rel = os.path.join(base, *parts) if base else os.path.join(*parts)
+        if os.path.isfile(os.path.join(root, rel + ".py")):
+            return True
+        if os.path.isfile(os.path.join(root, rel, "__init__.py")):
+            return True
+        if os.path.isdir(os.path.join(root, rel)):
+            return True
+    # 测试常把 src/app 临时加入 sys.path；按文件基名识别这种本地导入。
+    target = parts[0] + ".py"
+    for _rel, full in _python_files(root):
+        if os.path.basename(full) == target:
+            return True
+    return False
+
+
+def validate_local_imports(code, workspace, prefixes=("src", "app", "lib"), strict=True):
+    """返回代码里引用了、但工作区并不存在的本地模块名（如 src.services.user_service）。
+
+    只校验以 ``prefixes`` 开头的跨包导入；相对导入、标准库、第三方库不在此处判定。
+    """
+    text = str(code or "")
+    if not text.strip():
+        return []
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return []
+    bad = []
+    for node in ast.walk(tree):
+        names = []
+        if isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
+            names = [node.module]
+        for name in names:
+            top = str(name).split(".")[0]
+            if top not in prefixes:
+                continue
+            # 宽松模式：连父包都不存在时无法判断是“臆造”还是“还没生成”，先放过
+            parent = ".".join(str(name).split(".")[:-1])
+            if not strict and parent and not _local_module(workspace, parent):
+                continue
+            if not _local_module(workspace, name):
+                bad.append(name)
+    return sorted(set(bad))
+
+
+def environment_preflight(workspace, extra_files=None):
+    """用 AST + find_spec 检查导入，并区分语法错误与环境缺包。
+
+    返回 ``missing_packages``、``parse_errors`` 和 ``imports``。缺包检查只关注
+    非标准库、非工作区本地模块，避免把相对导入和项目包误报成第三方依赖。
+    """
+    # 当前测试以 staging 的 extra_files 为准；工作区里其它模块的测试不参与本次
+    # import 判定，否则一个模块缺依赖会把并行模块全部误判为 FAILED_ENV。
+    files = [
+        (rel, full) for rel, full in _python_files(workspace)
+        if not rel.startswith("tests/") and not os.path.basename(rel).startswith("test_")
+    ]
+    for rel, code in (extra_files or {}).items():
+        files.append((rel, None))
+    missing, parse_errors, imports = set(), [], []
+    stdlib = getattr(sys, "stdlib_module_names", set())
+    seen_paths = set()
+    for rel, full in files:
+        if rel in seen_paths:
+            continue
+        seen_paths.add(rel)
+        try:
+            code = extra_files[rel] if extra_files and rel in extra_files else _read_text(full)
+            tree = ast.parse(code, filename=rel)
+        except SyntaxError as exc:
+            parse_errors.append({
+                "file": rel,
+                "line": exc.lineno or 0,
+                "message": exc.msg or str(exc),
+            })
+            continue
+        except OSError:
+            continue
+        for node in ast.walk(tree):
+            names = []
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
+                names = [node.module]
+            for name in names:
+                top = name.split(".")[0]
+                imports.append({"file": rel, "module": name})
+                if not top or top == "__future__" or top in stdlib:
+                    continue
+                if _local_module(workspace, top):
+                    continue
+                try:
+                    found = importlib.util.find_spec(top)
+                except (ImportError, ModuleNotFoundError, ValueError):
+                    found = None
+                if found is None:
+                    missing.add(top)
+    return {
+        "ok": not missing and not parse_errors,
+        "missing_packages": sorted(missing),
+        "parse_errors": parse_errors,
+        "imports": imports,
+    }
+
+
+def _materialize(stage, workspace, stage_manifest=None):
+    manifest = stage_manifest or load_manifest(stage) or {}
+    copied = []
+    files = manifest.get("files") or []
+    if not files:
+        raise ValueError("staging 中没有可执行的测试文件")
+    for rel in files:
+        source, normalized = _relative_file(stage, rel)
+        if not os.path.isfile(source):
+            raise ValueError("staging 文件不存在：%s" % rel)
+        target, _ = _relative_file(workspace, rel)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        shutil.copy2(source, target)
+        copied.append(normalized)
+    return copied
+
+
+def _kill_tree(proc):
+    if proc.poll() is not None:
+        return
+    try:
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,
+            )
+        else:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+    except (OSError, ProcessLookupError, subprocess.SubprocessError):
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+
+def _proc_env():
+    """子进程环境：去掉密钥类变量，统一 UTF-8 输出。"""
+    env = {
+        key: value for key, value in os.environ.items()
+        if not re.search(r"(?i)(api[_-]?key|token|secret|password|passwd|credential|authorization)", key)
+        and not key.upper().startswith("AUTFLOW_LLM")
+    }
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env["PIP_DISABLE_PIP_VERSION_CHECK"] = "1"
+    return env
+
+
+def _run_process(argv, cwd, timeout):
+    env = _proc_env()
+    kwargs = {
+        "cwd": cwd,
+        "env": env,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.STDOUT,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        kwargs["start_new_session"] = True
+    started = time.time()
+    proc = subprocess.Popen(argv, **kwargs)
+    timed_out = False
+    try:
+        output, _ = proc.communicate(timeout=max(1, int(timeout)))
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        _kill_tree(proc)
+        try:
+            output, _ = proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            output = ""
+    return {
+        "code": proc.returncode,
+        "output": output or "",
+        "timeout": timed_out,
+        "duration_ms": int((time.time() - started) * 1000),
+    }
+
+
+def venv_dir(workspace):
+    """工作区级虚拟环境目录；跨平台统一放在工作区根下。"""
+    return os.path.join(os.path.abspath(workspace), ".venv")
+
+
+def venv_python(workspace):
+    """返回工作区 .venv 的解释器路径；不存在返回空串。"""
+    root = venv_dir(workspace)
+    candidates = (
+        [os.path.join(root, "Scripts", "python.exe"),
+         os.path.join(root, "Scripts", "python")]
+        if os.name == "nt" else
+        [os.path.join(root, "bin", "python"),
+         os.path.join(root, "bin", "python3")]
+    )
+    for path in candidates:
+        if os.path.isfile(path):
+            return path
+    return ""
+
+
+def ensure_venv(workspace, timeout=300):
+    """确保工作区有可用的 .venv，返回 ``(python, created, error)``。
+
+    Windows 用 ``Scripts/python.exe``，Linux/macOS 用 ``bin/python``；创建失败
+    不抛异常，交给调用方转成 FAILED_ENV。
+    """
+    python = venv_python(workspace)
+    if python:
+        return python, False, ""
+    root = venv_dir(workspace)
+    try:
+        os.makedirs(os.path.dirname(root), exist_ok=True)
+        # 并发节点可能同时触发创建：同一时刻只允许一个线程/进程建 venv。
+        with _pip_guard(workspace, timeout):
+            python = venv_python(workspace)
+            if python:
+                return python, False, ""
+            proc = subprocess.run(
+                [sys.executable, "-m", "venv", root],
+                cwd=workspace, env=_proc_env(),
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, encoding="utf-8", errors="replace",
+                timeout=max(30, int(timeout)),
+            )
+    except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
+        return "", False, "创建 .venv 失败：%s" % exc
+    python = venv_python(workspace)
+    if not python:
+        return "", False, "创建 .venv 失败（未生成解释器，退出码 %s）：%s" % (
+            proc.returncode, last_lines(proc.stdout or "", 10))
+    return python, True, ""
+
+
+def venv_has_module(python, module):
+    """在目标解释器里探测模块是否可导入。"""
+    if not python or not module:
+        return False
+    try:
+        proc = subprocess.run(
+            [python, "-c",
+             "import importlib.util,sys; sys.exit(0 if importlib.util.find_spec(%r) else 1)"
+             % str(module)],
+            env=_proc_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return proc.returncode == 0
+
+
+def _module_name(package):
+    """把 ``fastapi>=0.110`` / ``pydantic[email]`` 还原成可 import 的模块名。"""
+    name = re.split(
+        r"[=<>!~\[\] ]", str(package or "").strip(), maxsplit=1
+    )[0].strip()
+    return name.replace("-", "_")
+
+
+def _busy_text(text):
+    low = str(text or "").lower()
+    return any(mark in low for mark in _PIP_BUSY_MARKS)
+
+
+def _pip_failure(error, installed, output="", skipped=None):
+    return {"ok": False, "error": error, "output": output or "",
+            "installed": installed, "skipped": skipped or []}
+
+
+def pip_install(workspace, packages, timeout=PIP_TIMEOUT):
+    """在 工作区 .venv 里静默安装包，返回 ``{ok, error, output, installed, skipped}``。
+
+    并发安全：线程锁保证同一进程内只有一个装包动作，``.venv.lock`` 兜底跨进程；
+    拿到锁后会重新探测，已经装上的包直接跳过，不重复装。
+    """
+    python = venv_python(workspace)
+    if not python:
+        return _pip_failure("工作区没有可用的 .venv", [])
+
+    wanted, seen = [], set()
+    for item in packages or []:
+        name = str(item).strip()
+        key = name.lower()
+        if name and key not in seen:
+            seen.add(key)
+            wanted.append(name)
+    if not wanted:
+        return {"ok": True, "error": "", "output": "", "installed": [], "skipped": []}
+
+    # 先无锁探测一遍：已存在的依赖不需要抢锁。
+    pending = [name for name in wanted
+               if not venv_has_module(python, _module_name(name))]
+    skipped = [name for name in wanted if name not in pending]
+    if not pending:
+        return {"ok": True, "error": "", "output": "", "installed": [],
+                "skipped": skipped}
+
+    installed = []
+    try:
+        with _pip_guard(workspace, timeout):
+            # 抢到锁后再探测一次：别的节点可能刚刚装完。
+            todo = [name for name in pending
+                    if not venv_has_module(python, _module_name(name))]
+            skipped.extend(name for name in pending if name not in todo)
+            for name in todo:
+                output = ""
+                for attempt in range(1, PIP_RETRY_LOCK + 1):
+                    try:
+                        proc = subprocess.run(
+                            [python, "-m", "pip", "install", "--no-input", name, "-q"],
+                            cwd=workspace, env=_proc_env(),
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True, encoding="utf-8", errors="replace",
+                            timeout=max(30, int(timeout)),
+                        )
+                    except subprocess.TimeoutExpired:
+                        return _pip_failure(
+                            "安装 %s 超过 %d 秒未完成" % (name, timeout),
+                            installed, output, skipped)
+                    except OSError as exc:
+                        return _pip_failure(
+                            "安装 %s 失败：%s" % (name, exc), installed, output, skipped)
+                    output = proc.stdout or ""
+                    if proc.returncode == 0:
+                        break
+                    if attempt < PIP_RETRY_LOCK and _busy_text(output):
+                        # 文件被占用/杀软扫描：等一会儿重试，而不是立刻判死。
+                        time.sleep(1.5 * attempt)
+                        continue
+                    return _pip_failure(
+                        "安装 %s 失败（pip 退出码 %s）" % (name, proc.returncode),
+                        installed, output, skipped)
+                # 装完后必须再验一次：pip 退出码 0 不等于模块真的可导入。
+                if not venv_has_module(python, _module_name(name)):
+                    return _pip_failure(
+                        "安装 %s 后仍无法导入模块 %s" % (name, _module_name(name)),
+                        installed, output, skipped)
+                installed.append(name)
+    except RuntimeError as exc:
+        return _pip_failure(str(exc), installed, "", skipped)
+
+    return {"ok": True, "error": "", "output": "", "installed": installed,
+            "skipped": skipped}
+
+
+def _append_requirements(workspace, packages):
+    """把自动安装成功的包追加到工作区 requirements.txt（按包名去重）。"""
+    packages = [str(item).strip() for item in (packages or []) if str(item).strip()]
+    if not packages:
+        return ""
+    path = os.path.join(os.path.abspath(workspace), "requirements.txt")
+    lines = []
+    if os.path.isfile(path):
+        lines = [line.strip() for line in _read_text(path).splitlines() if line.strip()]
+    have = {}
+    for index, line in enumerate(lines):
+        have[re.split(r"[=<>!~ ]", line, maxsplit=1)[0].strip().lower()] = index
+    for name in packages:
+        key = re.split(r"[=<>!~ ]", name, maxsplit=1)[0].strip().lower()
+        if not key:
+            continue
+        if key in have:
+            # 已记录过同名包：用新的版本约束覆盖旧行，保持位置不变。
+            if lines[have[key]].strip() != name:
+                lines[have[key]] = name
+        else:
+            have[key] = len(lines)
+            lines.append(name)
+    _write_text(path, "\n".join(lines).rstrip() + "\n")
+    return path
+
+
+_ADDRESS_RE = re.compile(r"0x[0-9a-fA-F]+")
+_FRAME_RE = re.compile(r'File "([^"]+)"')
+_COMPACT_FRAME_RE = re.compile(
+    r"(?m)^\s*(.+?\.py):\d+(?::\s*in\b|\s+in\b|:)")
+
+
+def normalize_signature(text, fallback=""):
+    """把失败现场压成稳定的签名：首行异常 + 去掉内存地址，便于“同签名”判定。"""
+    lines = [line.strip() for line in str(text or "").splitlines() if line.strip()]
+    picked = ""
+    for line in lines:
+        clean = line[2:].strip() if line.startswith("E ") else line
+        if re.search(r"[A-Za-z_]\w*(Error|Exception)\b", clean):
+            picked = clean
+            break
+    if not picked and lines:
+        picked = lines[0]
+    picked = _ADDRESS_RE.sub("0x…", picked)
+    picked = re.sub(r"\s+", " ", picked).strip()
+    if not picked:
+        picked = str(fallback or "未知失败").strip()
+    return picked[:200]
+
+
+def _src_symbols(workspace):
+    """工作区 src/ 下的类名与顶层函数名，用于判断失败归属。"""
+    names = set()
+    root = os.path.join(workspace or "", "src")
+    if not workspace or not os.path.isdir(root):
+        return names
+    for base, dirs, files in os.walk(root):
+        dirs[:] = [item for item in dirs if item not in (".venv", ".autflow", "__pycache__")]
+        for name in files:
+            if not name.endswith(".py"):
+                continue
+            for line in _read_text(os.path.join(base, name)).splitlines():
+                match = re.match(r"\s*(?:class|def)\s+([A-Za-z_]\w*)", line)
+                if match:
+                    names.add(match.group(1))
+    return names
+
+
+def _frame_owner(frame, workspace):
+    normalized = str(frame or "").replace("\\", "/")
+    parts = [part.lower() for part in normalized.split("/") if part]
+    if any(part in (".venv", ".autflow", "site-packages", "__pycache__")
+           for part in parts):
+        return ""
+    if "tests" in parts or os.path.basename(normalized).lower().startswith("test_"):
+        return "test"
+    if "src" in parts or "app" in parts:
+        return "implementation"
+    if not workspace:
+        return ""
+    root = os.path.abspath(workspace)
+    path = (os.path.abspath(frame) if os.path.isabs(frame)
+            else os.path.abspath(os.path.join(root, frame)))
+    try:
+        if os.path.commonpath((root, path)) == root and os.path.isfile(path):
+            return "implementation"
+    except ValueError:
+        pass
+    return ""
+
+
+def failure_owner(detail, workspace=""):
+    """按 traceback 帧与报错对象判断失败归属：implementation / test / 空串。
+
+    判定顺序有讲究：先排除“只可能是测试写法问题”的报错（Flask 上下文、
+    fixture 找不到），再按 DID NOT RAISE 判实现。traceback 同时包含测试
+    调用帧和业务代码帧时，优先归属业务代码；只有测试帧而没有业务代码帧时
+    才判为测试缺陷。否则导入业务模块时报错会被测试文件的导入帧掩盖。
+    """
+    text = str(detail or "")
+    lowered = text.lower()
+    # 测试环境/写法问题：Flask 应用上下文缺失、fixture 不存在。
+    if "working outside of application context" in lowered:
+        return "test"
+    if re.search(r"fixture '[^']+' not found", lowered):
+        return "test"
+    # API dispatchers commonly catch application exceptions and return HTTP 500,
+    # so pytest's traceback only contains the test assertion frame. A 500 response
+    # where a normal/validation status was expected is still an implementation fault.
+    if re.search(r"\bassert\s+500\s*==\s*(?:200|201|202|204|400|401|403|404|409|422)\b",
+                 text):
+        return "implementation"
+    # 期望抛异常但没抛：被调用方没有做校验，属实现缺陷。
+    # （N10 那种“构造点放在 pytest.raises 外”的报错是 ValueError，不是 DID NOT RAISE。）
+    if "did not raise" in lowered:
+        return "implementation"
+    frames = _FRAME_RE.findall(text) + _COMPACT_FRAME_RE.findall(text)
+    frame_owners = [_frame_owner(frame, workspace) for frame in frames]
+    if "implementation" in frame_owners:
+        return "implementation"
+    if "test" in frame_owners:
+        return "test"
+    # Pytest's compact failure summary uses tests/test_foo.py:LINE rather than
+    # Python's `File "...", line ...` format; collection errors without a business
+    # code frame are still test defects.
+    if re.search(r"(?im)(?:^|[\\/])tests?[\\/][^:\n]+\.py:\d+(?::|\s|$)", text):
+        return "test"
+    symbols = _src_symbols(workspace)
+    match = re.search(r"AttributeError:\s*'([A-Za-z_]\w*)' object has no attribute", text)
+    if match and match.group(1) in symbols:
+        return "implementation"
+    if "AssertionError" in text or re.search(r"(?m)^E\s+assert ", text):
+        # 断言表达式（含 where 子句）引用了 src/ 里的类或函数时，倾向实现缺陷。
+        for name in re.findall(r"[A-Za-z_]\w*", text):
+            if name in symbols:
+                return "implementation"
+    return ""
+
+
+def _xml_cases(path, workspace=""):
+    if not os.path.isfile(path):
+        return []
+    try:
+        with open(path, "rb") as stream:
+            root = ET.parse(stream).getroot()
+    except (ET.ParseError, OSError):
+        return []
+    cases = []
+    for item in root.iter("testcase"):
+        name = item.get("name") or "test_unknown"
+        classname = item.get("classname") or ""
+        file_name = item.get("file") or ""
+        status = "passed"
+        detail = ""
+        trace = ""
+        child = item.find("failure")
+        if child is None:
+            child = item.find("error")
+        if child is not None:
+            status = "failed"
+            trace = (child.text or "").strip()
+            detail = child.get("message") or (trace or "")[:1000]
+        elif item.find("skipped") is not None:
+            status = "skipped"
+            detail = item.find("skipped").get("message") or ""
+            child = item.find("skipped")
+        acceptance_match = re.search(r"(?i)test_ac_?(\d+)(?:_|$)", name)
+        owner = failure_owner((detail or "") + "\n" + (trace or ""), workspace) if status == "failed" else ""
+        cases.append({
+            "id": name if not classname else "%s::%s" % (classname, name),
+            "case_id": name,
+            "acceptance_id": ("AC-%d" % int(acceptance_match.group(1))
+                              if acceptance_match else ""),
+            "status": status,
+            "file": file_name.replace("\\", "/"),
+            "detail": detail,
+            "traceback": trace,
+            "owner": owner,
+        })
+    return cases
+
+
+def _output_cases(output):
+    cases = []
+    pattern = re.compile(r"(?m)^(PASSED|FAILED|SKIPPED|ERROR)\s+([^\s]+)")
+    for match in pattern.finditer(output or ""):
+        nodeid = match.group(2)
+        name = nodeid.rsplit("::", 1)[-1]
+        file_name = nodeid.split("::", 1)[0]
+        acceptance_match = re.search(r"(?i)test_ac_?(\d+)(?:_|$)", name)
+        cases.append({
+            "id": nodeid,
+            "case_id": name,
+            "acceptance_id": ("AC-%d" % int(acceptance_match.group(1))
+                              if acceptance_match else ""),
+            "status": {
+                "PASSED": "passed", "FAILED": "failed",
+                "SKIPPED": "skipped", "ERROR": "failed",
+            }[match.group(1)],
+            "file": file_name,
+            "detail": "",
+        })
+    return cases
+
+
+def build_report(task, cases, collect_errors=0, error_code="", extra=None):
+    summary = {
+        "passed": sum(item.get("status") == "passed" for item in cases),
+        "failed": sum(item.get("status") == "failed" for item in cases),
+        "skipped": sum(item.get("status") == "skipped" for item in cases),
+        "collect_errors": int(collect_errors or 0),
+    }
+    coverage = []
+    by_acceptance = {}
+    for item in cases:
+        acceptance_ids = item.get("acceptance_ids") or (
+            [item.get("acceptance_id")] if item.get("acceptance_id") else [])
+        for acceptance_id in acceptance_ids:
+            if acceptance_id:
+                by_acceptance.setdefault(acceptance_id, []).append(item)
+    for item in acceptance_spec(task):
+        linked = by_acceptance.get(item["id"]) or []
+        verified = [case for case in linked
+                    if case.get("status") != "skipped"]
+        coverage.append({
+            "acceptance_id": item["id"],
+            "status": "covered" if verified else "uncovered",
+            "case_id": verified[0].get("case_id") if verified else "",
+        })
+    payload = {
+        "summary": summary,
+        "cases": cases,
+        "coverage": coverage,
+        "uncovered_acceptance": [
+            item["acceptance_id"] for item in coverage
+            if item["status"] != "covered"
+        ],
+    }
+    failed = [item for item in cases if item.get("status") == "failed"]
+    if failed:
+        owners = [item.get("owner") for item in failed if item.get("owner")]
+        # 只要有一条失败能定位到实现，就按实现缺陷处理，避免“实现 bug 反复重写测试”。
+        if "implementation" in owners:
+            payload["failure_owner"] = "implementation"
+        else:
+            # 归属不明时按测试缺陷处理，先重写测试，避免实现节点被空转回退；
+            # 后端会对“同一签名连续两次仍失败”强制升级为一次实现回退。
+            payload["failure_owner"] = "test"
+            if not owners:
+                payload["owner_uncertain"] = True
+        payload["failure_signature"] = normalize_signature(
+            failed[0].get("detail") or failed[0].get("traceback") or "")
+    if error_code:
+        payload["error_code"] = error_code
+    if extra:
+        payload.update(extra)
+    return payload
+
+
+def report_path(workspace, node=None):
+    """每次测试报告的稳定落点；同时保留根目录 test_report.json 供通用查看。"""
+    if node and node.get("id"):
+        return os.path.join(workspace, ".autflow", "reports",
+                            "%s.json" % _safe_name(node.get("id")))
+    return os.path.join(workspace, REPORT_NAME)
+
+
+def write_report(workspace, report, stage=None, node=None):
+    target = os.path.join(workspace, REPORT_NAME)
+    _write_json(target, report)
+    if stage:
+        _write_json(os.path.join(stage, REPORT_NAME), report)
+    if node and node.get("id"):
+        target = report_path(workspace, node)
+        _write_json(target, report)
+    return target
+
+
+def _missing_module_text(output):
+    match = re.search(
+        r"(?:ModuleNotFoundError|ImportError):\s+No module named ['\"]([^'\"]+)['\"]",
+        output or "",
+    )
+    return match.group(1).split(".")[0] if match else ""
+
+
+def _env_runtime_package(output):
+    """识别“运行期才发现缺包”的环境错误（如 starlette 的 TestClient）。
+
+    2026-12-06 run 3986：pytest 收集成功，用例里 `fastapi.testclient`
+    才抛 `RuntimeError: The starlette.testclient module requires the
+    httpx2 package to be installed.`；退出码 4 被当测试缺陷反复重写。
+    """
+    text = output or ""
+    match = re.search(r"requires the ([A-Za-z0-9_.\-]+) package", text)
+    if match:
+        return match.group(1)
+    match = re.search(r"pip install ([A-Za-z0-9_.\-]+)", text)
+    return match.group(1) if match else ""
+
+
+def _test_error(output):
+    if re.search(r"(?m)^E\s+(?:SyntaxError|IndentationError|NameError|AttributeError|"
+                 r"ImportError|ModuleNotFoundError)\b", output or ""):
+        return "FAILED_TEST"
+    if re.search(r"(?m)^(?:SyntaxError|IndentationError|ImportError):", output or ""):
+        return "FAILED_TEST"
+    if re.search(r"(?im)^ERROR collecting|errors during collection|"
+                 r"cannot import name|fixture ['\"].+['\"] not found", output or ""):
+        return "FAILED_TEST"
+    return ""
+
+
+def _implementation_import_error(output):
+    """识别错误发生在本地业务模块的导入阶段，而不是测试自身。"""
+    text = output or ""
+    error = re.search(r"(?m)^E\s+ImportError:\s+", text)
+    if not error:
+        return ""
+    match = re.search(
+        r"(?m)(?:^|[/\\])((?:src|app|lib)[/\\][^:\n]+):(\d+): "
+        r"(?:in\s|ImportError|AttributeError|NameError)",
+        text,
+    )
+    if match:
+        return "%s 第 %s 行" % (match.group(1).replace("\\", "/"), match.group(2))
+    return ""
+
+
+def _env_result(workspace, stage, node, task, files, reason, extra=None):
+    """环境类失败（缺包/建 venv 失败/装包失败）的统一返回：落报告、转人工。"""
+    report = build_report(task or node, [], error_code="FAILED_ENV",
+                          extra=extra or {})
+    path = write_report(workspace, report, stage, node)
+    return {
+        "ok": False,
+        "status": "FAILED_ENV",
+        "error": {"code": "FAILED_ENV", "reason": reason, "retryable": False},
+        "output": {
+            "artifact": "test-v1", "passed": 0, "total": 0, "files": [],
+            "test_files": files, "test_report": report,
+            "test_report_path": path, "error_code": "FAILED_ENV",
+            "env": extra or {}, "reason": str(reason or ""),
+        },
+        "report": report,
+    }
+
+
+def _node_output_statuses(text):
+    """解析 Node test runner 的 spec/TAP 输出为 {用例标题: 状态}。"""
+    statuses = {}
+    for line in str(text or "").splitlines():
+        stripped = line.strip()
+        match = re.match(r"^[✔✓]\s+(.+?)(?:\s+\([\d.]+ms\)|$)", stripped)
+        if match:
+            statuses[match.group(1).strip()] = "passed"
+            continue
+        match = re.match(r"^[✖✗]\s+(.+?)(?:\s+\([\d.]+ms\)|$)", stripped)
+        if match:
+            statuses[match.group(1).strip()] = "failed"
+            continue
+        # Node 默认 spec reporter 用 U+FE63「﹣」标记跳过用例；若不识别，
+        # 执行器在退出码非 0 时会把这些未失败的用例误记成 failed。
+        match = re.match(r"^[﹣−–]\s+(.+)$", stripped)
+        if match:
+            title = match.group(1).strip()
+            title = re.sub(r"\s+#\s*SKIP.*$", "", title, flags=re.I)
+            title = re.sub(r"\s+\([\d.]+ms\).*$", "", title)
+            statuses[title.strip()] = "skipped"
+            continue
+        match = re.match(r"^not ok\s+\d+\s+-\s+(.+)$", stripped)
+        if match:
+            statuses[match.group(1).strip()] = "failed"
+            continue
+        match = re.match(r"^ok\s+\d+\s+-\s+(.+?)(?:\s+#\s+SKIP.*)?$", stripped)
+        if match:
+            statuses[match.group(1).strip()] = (
+                "skipped" if "# SKIP" in stripped.upper() else "passed")
+    return statuses
+
+
+def _execute_node_test_unit(workspace, stage, node, task, timeout, manifest, sources):
+    """执行 Node 内置测试并生成与 pytest 相同的结构化 test-v1 报告。"""
+    files = manifest.get("files") or []
+    try:
+        copied = _materialize(stage, workspace, manifest)
+    except (OSError, ValueError) as exc:
+        report = build_report(task or node, [], collect_errors=1,
+                              error_code="FAILED_TEST")
+        path = write_report(workspace, report, stage, node)
+        return {
+            "ok": False, "status": "FAILED_TEST",
+            "error": {"code": "FAILED_TEST", "reason": str(exc), "retryable": False},
+            "output": {"artifact": "test-v1", "passed": 0, "total": 0,
+                       "files": [], "test_files": files, "test_report": report,
+                       "test_report_path": path, "error_code": "FAILED_TEST"},
+            "report": report,
+        }
+
+    source_mapping = scan_acceptance_map(sources, acceptance_spec(task or node))
+    command = (node.get("test_command") or (task or {}).get("test_command") or "").strip()
+    if command:
+        argv = shlex.split(command, posix=(os.name != "nt"))
+    else:
+        argv = ["node", "--test"] + list(copied)
+    program = os.path.basename(str(argv[0])).lower() if argv else ""
+    if program not in ("node", "node.exe") or "--test" not in argv:
+        reason = "Node 测试命令必须以 node --test 开头"
+        report = build_report(task or node, [], collect_errors=1,
+                              error_code="FAILED_TEST", extra={"command": command})
+        path = write_report(workspace, report, stage, node)
+        return {
+            "ok": False, "status": "FAILED_TEST",
+            "error": {"code": "FAILED_TEST", "reason": reason, "retryable": False},
+            "output": {"artifact": "test-v1", "passed": 0, "total": 0,
+                       "files": copied, "test_files": copied, "test_report": report,
+                       "test_report_path": path, "error_code": "FAILED_TEST"},
+            "report": report,
+        }
+
+    result = _run_process(argv, workspace, timeout)
+    statuses = _node_output_statuses(result["output"])
+    output_text = result["output"] or ""
+    # 业务源码堆栈通常表示实现运行时异常；仅有 tests/*.mjs 断言帧时，
+    # 无法证明是实现错还是测试前置状态/预期写错，先交测试重写或人工判断。
+    business_frame = bool(re.search(
+            r"(?im)(?:file:///)?[^\r\n]*[/\\](?:src|app|lib)[/\\][^\r\n]+:\d+(?::\d+)?",
+            output_text,
+        ))
+    invalid_test_state = bool(re.search(r"\bE_INVALID_STATE\b", output_text))
+    # Node 的 AssertionError 通常只把测试文件列入堆栈，即使断言比较的是
+    # 业务函数的返回值（函数正常返回时不会留下业务源码异常帧）。把这类失败
+    # 当作测试代码错误会反复重写同一断言，最后熔断。将明确的断言不匹配视作
+    # 实现验收失败；显式非法状态迁移仍保留为测试问题，避免测试前置条件错误
+    # 把实现节点带入无效回退。语法、导入和收集错误仍属于测试代码问题。
+    assertion_failure = bool(re.search(
+        r"\bAssertionError(?:\s+\[ERR_ASSERTION\])?|\bERR_ASSERTION\b",
+        output_text,
+    ))
+    # typeof someMethod === "function" 的失败常见于生成测试臆造了未约定的
+    # 辅助 API（实际 undefined、预期 function）。没有业务异常帧时先让测试
+    # 生成器修正这类接口假设，避免为了测试私有/未约定方法而改业务实现。
+    missing_api_assertion = bool(re.search(
+        r"actual:\s*['\"]undefined['\"].{0,200}?expected:\s*['\"]function['\"]",
+        output_text,
+        re.DOTALL,
+    ))
+    implementation_failure = bool(
+        not invalid_test_state
+        and (business_frame or (assertion_failure and not missing_api_assertion))
+    )
+    cases = []
+    for file_name, entries in source_mapping.items():
+        for entry in entries:
+            title = entry.get("case_id") or "node-test"
+            status = statuses.get(title)
+            if not status:
+                status = "passed" if result["code"] == 0 else "failed"
+            ids = list(entry.get("acceptance_ids") or [])
+            cases.append({
+                "id": "%s::%s" % (file_name, title),
+                "case_id": title,
+                "acceptance_id": ids[0] if ids else "",
+                "acceptance_ids": ids,
+                "status": status,
+                "file": file_name,
+                "detail": "" if status != "failed" else last_lines(result["output"], 12),
+                "traceback": "",
+                "owner": ("implementation"
+                          if status == "failed" and implementation_failure
+                          else "test" if status == "failed" else ""),
+            })
+
+    error_code = ""
+    reason = ""
+    if result["timeout"]:
+        error_code = "FAILED_TIMEOUT"
+        reason = "Node 测试执行超过 %d 秒，已强制终止" % timeout
+    elif result["code"] != 0:
+        error_code = "FAILED_ASSERTION" if implementation_failure else "FAILED_TEST"
+        reason = "Node 测试失败（退出码 %s）：%s" % (
+            result["code"], last_lines(result["output"], 8))
+    elif not cases:
+        error_code = "FAILED_TEST"
+        reason = "Node 测试退出码为 0，但没有识别到带 AC-N 的测试用例"
+    elif not any(case.get("status") == "passed" for case in cases):
+        error_code = "FAILED_COVERAGE"
+        reason = "Node 测试退出码为 0，但所有用例均已跳过，没有可验证的通过用例"
+    else:
+        missing = uncovered_acceptance(task or node, cases)
+        if missing:
+            error_code = "FAILED_COVERAGE"
+            reason = "有未验证的验收条款：%s" % "、".join(
+                item["id"] for item in missing)
+
+    report = build_report(
+        task or node, cases, error_code=error_code,
+        extra={
+            "command": " ".join(shlex.quote(str(part)) for part in argv),
+            "exit_code": result["code"],
+            "duration_ms": result["duration_ms"],
+            "timeout": timeout,
+            "runner": "node",
+            "selected_tests": list(copied),
+            "output_tail": last_lines(result["output"], REWORK_LINES),
+        },
+    )
+    path = write_report(workspace, report, stage, node)
+    output = {
+        "artifact": "test-v1",
+        "summary": ("测试通过 %d/%d" % (report["summary"]["passed"], len(cases))
+                    if not error_code else reason),
+        "passed": report["summary"]["passed"],
+        "total": len(cases),
+        "failed": report["summary"]["failed"],
+        "skipped": report["summary"]["skipped"],
+        "collect_errors": 0,
+        "duration_ms": result["duration_ms"],
+        "command": " ".join(str(part) for part in argv),
+        "output_tail": last_lines(result["output"], REWORK_LINES),
+        "test_files": copied,
+        "test_report": report,
+        "test_report_path": path,
+        "uncovered_acceptance": report["uncovered_acceptance"],
+        "error_code": error_code,
+    }
+    return {
+        "ok": not error_code,
+        "status": "SUCCESS" if not error_code else error_code,
+        "error": ({"code": error_code, "reason": reason, "retryable": False}
+                  if error_code else None),
+        "output": output,
+        "report": report,
+    }
+
+
+def execute_test_unit(workspace, stage, node, task=None, timeout=None):
+    """落盘 staging 后执行 pytest，并无论成败都生成结构化报告。"""
+    workspace = os.path.abspath(workspace)
+    stage = os.path.abspath(stage)
+    manifest = load_manifest(stage) or {}
+    files = manifest.get("files") or []
+    sources = {}
+    for rel in files:
+        try:
+            full, _ = _relative_file(stage, rel)
+        except ValueError:
+            continue
+        if os.path.isfile(full):
+            sources[str(rel)] = _read_text(full)
+
+    timeout = int(timeout or node.get("test_timeout") or node.get("timeout")
+                  or DEFAULT_TEST_TIMEOUT)
+    node_test = (str((task or {}).get("test_runner") or "").lower() == "node"
+                 or any(str(path).lower().endswith((".js", ".mjs", ".cjs"))
+                        for path in files)
+                 or str(node.get("test_command") or "").strip().lower().startswith("node --test"))
+    if node_test:
+        return _execute_node_test_unit(
+            workspace, stage, node, task or {}, timeout, manifest, sources)
+
+    # 业务代码以工作区为准，待审测试以 staging 源码为准。
+    preflight = environment_preflight(workspace, sources)
+    if preflight["parse_errors"]:
+        reason = "测试代码语法错误：%s 第 %s 行 %s" % (
+            preflight["parse_errors"][0]["file"],
+            preflight["parse_errors"][0]["line"],
+            preflight["parse_errors"][0]["message"],
+        )
+        report = build_report(task or node, [],
+                              collect_errors=len(preflight["parse_errors"]),
+                              error_code="FAILED_TEST",
+                              extra={"preflight": preflight})
+        path = write_report(workspace, report, stage, node)
+        return {
+            "ok": False,
+            "status": "FAILED_TEST",
+            "error": {"code": "FAILED_TEST", "reason": reason, "retryable": False},
+            "output": {
+                "artifact": "test-v1", "passed": 0, "total": 0, "files": [],
+                "test_files": files, "test_report": report,
+                "test_report_path": path, "preflight": preflight,
+                "error_code": "FAILED_TEST",
+            },
+            "report": report,
+        }
+
+    # 工作区级虚拟环境：每个运行一个 .venv，第三方依赖只装在这里，不污染宿主机。
+    python_path, venv_created, venv_error = ensure_venv(workspace)
+    env_info = {"venv": python_path, "created": venv_created,
+                "installed": [], "requirements": ""}
+    if venv_error:
+        return _env_result(workspace, stage, node, task, files,
+                           venv_error, {"preflight": preflight, "env": env_info})
+
+    # preflight 用宿主机解释器扫描；只要 .venv 里已有同名包就不重复安装。
+    missing = [
+        name for name in preflight["missing_packages"]
+        if not venv_has_module(python_path, name)
+    ]
+    if missing:
+        install = pip_install(workspace, missing)
+        env_info["installed"] = install.get("installed") or []
+        env_info["skipped"] = install.get("skipped") or []
+        if not install["ok"]:
+            reason = "自动安装依赖失败：%s\n%s" % (
+                install["error"], last_lines(install.get("output") or "", 12))
+            return _env_result(workspace, stage, node, task, files, reason,
+                               {"preflight": preflight, "env": env_info})
+        env_info["requirements"] = _append_requirements(
+            workspace, install["installed"]) or ""
+
+    if not venv_has_module(python_path, "pytest"):
+        install = pip_install(workspace, ["pytest"])
+        env_info["installed"] = (env_info["installed"] or []) + (
+            install.get("installed") or [])
+        if not install["ok"]:
+            # 没有项目第三方依赖缺失时，允许复用服务解释器中已安装的
+            # pytest。很多内网/离线环境无法访问 PyPI；这时不应因为新建的
+            # 空 .venv 没有 pytest，就把可运行的测试流程卡成 FAILED_ENV。
+            # 若项目依赖有缺失则不回退，避免用不完整环境假绿。
+            host_python = os.path.abspath(sys.executable)
+            if (not preflight["missing_packages"]
+                    and venv_has_module(host_python, "pytest")):
+                python_path = host_python
+                env_info["runner"] = "host-python-fallback"
+                env_info["fallback_reason"] = (
+                    "离线环境无法在 .venv 安装 pytest，复用宿主解释器中已安装的 pytest")
+                env_info["venv"] = python_path
+            else:
+                reason = "在 .venv 中安装 pytest 失败：%s\n%s" % (
+                    install["error"], last_lines(install.get("output") or "", 12))
+                return _env_result(workspace, stage, node, task, files, reason,
+                                   {"preflight": preflight, "env": env_info})
+        env_info["requirements"] = _append_requirements(workspace, ["pytest"]) or ""
+
+    try:
+        copied = _materialize(stage, workspace, manifest)
+    except (OSError, ValueError) as exc:
+        report = build_report(task or node, [], collect_errors=1, error_code="FAILED_TEST")
+        path = write_report(workspace, report, stage, node)
+        return {
+            "ok": False,
+            "status": "FAILED_TEST",
+            "error": {"code": "FAILED_TEST", "reason": str(exc), "retryable": False},
+            "output": {
+                "artifact": "test-v1", "passed": 0, "total": 0, "files": [],
+                "test_files": files, "test_report": report,
+                "test_report_path": path, "error_code": "FAILED_TEST",
+            },
+            "report": report,
+        }
+
+    junit_path = os.path.join(workspace, ".autflow", "junit-%s.xml" % _safe_name(node.get("id")))
+    os.makedirs(os.path.dirname(junit_path), exist_ok=True)
+    command = node.get("test_command") or ""
+    runner = "pytest"
+    source_mapping = scan_acceptance_map(sources, acceptance_spec(task or node))
+    selected_tests = sorted({
+        "%s::%s" % (file_name, entry.get("qualified_name") or entry["case_id"])
+        for file_name, entries in source_mapping.items()
+        for entry in entries
+        if entry.get("acceptance_ids")
+    })
+    if command:
+        argv = shlex.split(command) if isinstance(command, str) else list(command)
+    else:
+        # 强制用工作区 .venv 的解释器，保证依赖隔离、与 preflight 的判定一致。
+        argv = [
+            python_path, "-m", "pytest", "-q", "-rA",
+            "--junitxml=" + junit_path,
+        ]
+        # 只运行明确映射到验收条款的用例；额外探索性测试不能反向拖垮验收节点。
+        argv.extend(selected_tests or files)
+    result = _run_process(argv, workspace, timeout)
+    cases = _xml_cases(junit_path, workspace) or _output_cases(result["output"])
+    by_case_id = {}
+    for entries in source_mapping.values():
+        for entry in entries:
+            by_case_id.setdefault(entry["case_id"], list(entry["acceptance_ids"]))
+    for case in cases:
+        if not case.get("acceptance_id"):
+            ids = by_case_id.get(case.get("case_id")) or []
+            if ids:
+                case["acceptance_id"] = ids[0]
+                case["acceptance_ids"] = ids
+
+    # 运行期才暴露的缺包错误：先自动安装一次再重跑；仍失败才判环境问题。
+    env_package = _env_runtime_package(result["output"])
+    if env_package and result["code"] in (1, 2, 4):
+        install_error = ""
+        try:
+            pip_install(workspace, [env_package])
+        except Exception as exc:
+            install_error = str(exc)
+        if not install_error:
+            result = _run_process(argv, workspace, timeout)
+            cases = _xml_cases(junit_path, workspace) or _output_cases(result["output"])
+        else:
+            result["output"] = (result["output"] or "") + (
+                "\n[autflow] 自动安装 %s 失败：%s" % (env_package, install_error))
+
+    code = result["code"]
+    owner = ""
+    if code == 1 and cases:
+        owners = [case.get("owner") for case in cases
+                  if case.get("status") == "failed" and case.get("owner")]
+        if not owners:
+            # junit 里没有可判定的帧时，用完整 pytest 输出兜底判一次。
+            guess = failure_owner(result["output"], workspace)
+            for case in cases:
+                if case.get("status") == "failed":
+                    case["owner"] = guess
+            owners = [guess] if guess else []
+        if "implementation" in owners:
+            owner = "implementation"
+        elif owners:
+            owner = "test"
+        else:
+            # 归属不明时先按测试缺陷处理：宁可多写一次测试，
+            # 也不要把实现节点拖进空转回退；后端会在同签名第二次失败时强制升级。
+            owner = "test"
+    error_code = ""
+    reason = ""
+    collect_errors = 0
+    if result["timeout"]:
+        error_code = "FAILED_TIMEOUT"
+        reason = "测试执行超过 %d 秒，已强制终止进程树" % timeout
+    elif code == 0 and not cases:
+        error_code = "FAILED_TEST"
+        reason = "pytest 退出码为 0，但没有收集到任何测试用例"
+    elif code == 0 and not any(case.get("status") == "passed" for case in cases):
+        error_code = "FAILED_COVERAGE"
+        reason = "pytest 退出码为 0，但所有用例均已跳过，没有可验证的通过用例"
+    elif code == 0:
+        missing = uncovered_acceptance(task or node, cases)
+        if missing:
+            error_code = "FAILED_COVERAGE"
+            reason = "有未验证的验收条款：%s" % "、".join(
+                "%s（%s）" % (item["id"], item["text"]) for item in missing)
+    elif _env_runtime_package(result["output"]):
+        # 装过仍报运行时缺包：环境问题，转人工，绝不回退实现/重写测试。
+        error_code = "FAILED_ENV"
+        reason = "测试运行环境缺少 %s（已尝试自动安装）；%s" % (
+            _env_runtime_package(result["output"]),
+            last_lines(result["output"], 6),
+        )
+    elif code in (1, 2, 4) and _missing_module_text(result["output"]):
+        # pytest 的收集错误在不同入口/版本可能返回 2 或 4；不能只按退出码
+        # 判断。缺包是环境阻断，不是测试代码缺陷，更不能触发实现回滚循环。
+        missing_module = _missing_module_text(result["output"])
+        error_code = "FAILED_ENV"
+        reason = "执行测试时缺少模块：%s；请检查项目依赖声明和测试环境" % missing_module
+        collect_errors = max(
+            len(re.findall(r"(?im)^ERROR collecting", result["output"])),
+            1,
+        )
+    elif code in (1, 2, 4) and _implementation_import_error(result["output"]):
+        # pytest may report a collection ImportError as exit 4 when a generated
+        # test file fails during import. If the traceback reaches src/app/lib,
+        # this is an implementation failure and must trigger implementation repair.
+        collect_errors = max(
+            len(re.findall(r"(?im)^ERROR collecting", result["output"])),
+            1,
+        )
+        implementation_error = _implementation_import_error(result["output"])
+        error_code = "FAILED_IMPORT"
+        reason = "实现代码导入失败：%s；%s" % (
+            implementation_error, last_lines(result["output"], 6))
+    elif code == 2:
+        collect_errors = max(
+            len(re.findall(r"(?im)^ERROR collecting", result["output"])),
+            1,
+        )
+        implementation_error = _implementation_import_error(result["output"])
+        if implementation_error:
+            error_code = "FAILED_IMPORT"
+            reason = "实现代码导入失败：%s；%s" % (
+                implementation_error, last_lines(result["output"], 6))
+        else:
+            error_code = _test_error(result["output"]) or "FAILED_TEST"
+            reason = "测试收集失败：%s" % last_lines(result["output"], 6)
+    elif code == 1 and _implementation_import_error(result["output"]):
+        implementation_error = _implementation_import_error(result["output"])
+        error_code = "FAILED_IMPORT"
+        reason = "实现代码导入失败：%s；%s" % (
+            implementation_error, last_lines(result["output"], 6))
+    elif code == 1 and owner == "implementation":
+        detail = next((case.get("detail") or case.get("traceback") or ""
+                       for case in cases if case.get("status") == "failed"), "")
+        error_code = "FAILED_ASSERTION"
+        reason = "实现代码不满足验收（%s）：%s" % (
+            "实现侧缺少字段/返回值不符合契约",
+            normalize_signature(detail or result["output"]),
+        )
+    elif code == 1 and _test_error(result["output"]):
+        error_code = "FAILED_TEST"
+        reason = "测试代码自身错误：%s" % last_lines(result["output"], 6)
+    elif code == 1 and owner == "test":
+        # 断言红但归属是测试：不能回退实现，交给后端重写测试。
+        detail = next((case.get("detail") or case.get("traceback") or ""
+                       for case in cases if case.get("status") == "failed"), "")
+        error_code = "FAILED_TEST"
+        reason = "测试代码不满足实现契约（%s）：%s" % (
+            "实现自身的校验/返回已改变，测试断言需同步",
+            normalize_signature(detail or result["output"]),
+        )
+    elif code == 1:
+        error_code = "FAILED_ASSERTION"
+        reason = "测试断言失败（pytest 退出码 1）"
+    else:
+        error_code = "FAILED_TEST"
+        reason = "pytest 异常退出（退出码 %s）" % code
+
+    report = build_report(
+        task or node, cases, collect_errors=collect_errors, error_code=error_code,
+        extra={
+            "command": " ".join(shlex.quote(part) for part in argv),
+            "exit_code": code,
+            "duration_ms": result["duration_ms"],
+            "timeout": timeout,
+            "runner": runner,
+            "env": env_info,
+            "selected_tests": selected_tests,
+            "output_tail": last_lines(result["output"], REWORK_LINES),
+            "uncovered_acceptance": [
+                item["id"] for item in uncovered_acceptance(task or node, cases)
+            ],
+        },
+    )
+    path = write_report(workspace, report, stage, node)
+    output = {
+        "artifact": "test-v1",
+        "summary": ("测试通过 %d/%d" % (report["summary"]["passed"],
+                                         len(report["cases"]))
+                    if not error_code else reason),
+        "passed": report["summary"]["passed"],
+        "total": len(report["cases"]),
+        "failed": report["summary"]["failed"],
+        "skipped": report["summary"]["skipped"],
+        "collect_errors": report["summary"]["collect_errors"],
+        "duration_ms": result["duration_ms"],
+        "command": " ".join(argv),
+        "output_tail": last_lines(result["output"], REWORK_LINES),
+        "test_files": copied,
+        "test_report": report,
+        "test_report_path": path,
+        "uncovered_acceptance": report["uncovered_acceptance"],
+        "error_code": error_code,
+    }
+    return {
+        "ok": not error_code,
+        "status": "SUCCESS" if not error_code else error_code,
+        "error": ({"code": error_code, "reason": reason, "retryable": False}
+                  if error_code else None),
+        "output": output,
+        "report": report,
+    }
+
+
+def review_report(workspace, task=None, report_path=""):
+    """阶段 4 评审入口：只读取 test_report.json 判断是否放行。"""
+    path = report_path or os.path.join(workspace, REPORT_NAME)
+    try:
+        with open(path, "r", encoding="utf-8") as stream:
+            report = json.load(stream)
+    except (OSError, ValueError) as exc:
+        return {
+            "ok": False,
+            "output": {
+                "artifact": "verify-v1",
+                "merged": False,
+                "summary": "无法读取结构化测试报告",
+                "test_report_path": path,
+                "blocking": [str(exc)],
+            },
+            "error": {"code": "E-REVIEW", "reason": "缺少可解析的 test_report.json：%s" % exc,
+                      "retryable": False},
+        }
+    summary = report.get("summary") or {}
+    failures = []
+    if int(summary.get("failed") or 0):
+        failures.append("存在 %d 条失败用例" % int(summary["failed"]))
+    if int(summary.get("collect_errors") or 0):
+        failures.append("存在 %d 条收集错误" % int(summary["collect_errors"]))
+    uncovered = report.get("uncovered_acceptance") or []
+    if not uncovered:
+        uncovered = [
+            item.get("acceptance_id") for item in (report.get("coverage") or [])
+            if item.get("status") == "uncovered"
+        ]
+    expected_ids = acceptance_ids(task or {})
+    covered_ids = {
+        item.get("acceptance_id") for item in (report.get("coverage") or [])
+        if item.get("status") == "covered"
+    }
+    missing_expected = [
+        acceptance_id for acceptance_id in expected_ids
+        if acceptance_id not in covered_ids
+    ]
+    uncovered = sorted(
+        set(str(item) for item in (uncovered + missing_expected) if item),
+        key=lambda value: (
+            int(value.split("-")[1]) if re.fullmatch(r"AC-\d+", value) else 10 ** 9,
+            value,
+        ),
+    )
+    if uncovered:
+        failures.append("有未验证的验收条款：" + "、".join(str(x) for x in uncovered))
+    failed_cases = [
+        item.get("id") or item.get("case_id")
+        for item in (report.get("cases") or [])
+        if item.get("status") == "failed"
+    ]
+    if failed_cases:
+        failures.append("失败用例：" + "、".join(str(x) for x in failed_cases[:8]))
+    if not (report.get("cases") or []) and not int(summary.get("passed") or 0):
+        failures.append("结构化报告没有任何测试用例")
+    passed = not failures
+    output = {
+        "artifact": "verify-v1",
+        "merged": passed,
+        "regression": "pass" if passed else "fail",
+        "summary": "结构化测试报告通过，可以进入交付评审" if passed else "；".join(failures),
+        "test_report_path": path,
+        "report_summary": summary,
+        "coverage": report.get("coverage") or [],
+        "uncovered_acceptance": uncovered,
+        "blocking": failures,
+    }
+    return {
+        "ok": passed,
+        "output": output,
+        "error": None if passed else {
+            "code": "E-REVIEW", "reason": "；".join(failures), "retryable": False,
+        },
+    }
+
+
+_TEST_GEN_TOOLS = [
+    {
+        "name": "list_files",
+        "description": "列出工作区文件。先读业务代码和现有测试，再生成测试。",
+        "parameters": {"type": "object", "properties": {
+            "path": {"type": "string", "description": "相对目录，默认根目录"},
+        }, "required": []},
+    },
+    {
+        "name": "read_file",
+        "description": "读取工作区里的业务代码或已有测试。",
+        "parameters": {"type": "object", "properties": {
+            "path": {"type": "string"},
+        }, "required": ["path"]},
+    },
+    {
+        "name": "write_file",
+        "description": "只写测试文件到 staging；完整可运行，不写业务代码。",
+        "parameters": {"type": "object", "properties": {
+            "path": {"type": "string"}, "content": {"type": "string"},
+        }, "required": ["path", "content"]},
+    },
+    {
+        "name": "finish",
+        "description": "测试生成完成。files 只列真正写过的测试文件。",
+        "parameters": {"type": "object", "properties": {
+            "summary": {"type": "string"},
+            "files": {"type": "array", "items": {"type": "string"}},
+            "notes": {"type": "string"},
+        }, "required": ["summary"]},
+    },
+]
+
+
+_TEXT_LIMIT = 20000
+
+
+def _business_context(workspace, limit=None, priority_files=None):
+    """把工作区 src/ 下的真实业务代码拼成 prompt 片段（带文件头，超长截断）。"""
+    limit = int(limit or _TEXT_LIMIT)
+    root = os.path.abspath(workspace)
+    src = os.path.join(root, "src")
+    if not os.path.isdir(src):
+        return ""
+    blocks, total = [], 0
+    priority = {
+        str(path or "").replace("\\", "/").lower(): index
+        for index, path in enumerate(priority_files or [])
+        if str(path or "").strip()
+    }
+    source_files = []
+    for dirpath, dirnames, filenames in os.walk(src):
+        dirnames[:] = sorted(d for d in dirnames
+                             if d not in ("__pycache__", ".git", ".autflow"))
+        for name in sorted(filenames):
+            if not name.endswith((".py", ".js", ".mjs", ".cjs", ".html", ".css")):
+                continue
+            full = os.path.join(dirpath, name)
+            rel = os.path.relpath(full, root).replace("\\", "/")
+            source_files.append((rel, full, name))
+    source_files.sort(key=lambda item: (
+        priority.get(item[0].lower(), len(priority) + 1), item[0].lower()))
+    for rel, full, name in source_files:
+        text = _read_text(full)
+        if not text.strip():
+            continue
+        remain = limit - total
+        if remain < 400:
+            return "\n\n".join(blocks)
+        if len(text) > remain - 200:
+            text = text[:max(200, remain - 260)].rstrip() + "\n# …（内容过长已截断）"
+        ext = os.path.splitext(name)[1].lower()
+        lang = {".py": "python", ".js": "javascript", ".mjs": "javascript",
+                ".cjs": "javascript", ".html": "html", ".css": "css"}.get(ext, "text")
+        block = "### %s\n```%s\n%s\n```" % (rel, lang, text.rstrip())
+        blocks.append(block)
+        total += len(block)
+        if total >= limit:
+            return "\n\n".join(blocks)
+    return "\n\n".join(blocks)
+
+
+def _allowed_test_rel(rel):
+    """落盘白名单：Python pytest 或 Node 内置测试文件；src/ 下一律拒绝。"""
+    rel = str(rel or "").replace("\\", "/").strip("/")
+    if not rel or rel.startswith("src/") or "/../" in "/" + rel:
+        return False
+    name = rel.rsplit("/", 1)[-1]
+    python_test = name.startswith("test_") and name.endswith(".py")
+    node_test = bool(re.search(r"\.(?:test|spec)\.(?:js|mjs|cjs)$", name, re.I))
+    if not (python_test or node_test):
+        return False
+    return rel.startswith("tests/") or "/" not in rel
+
+
+def _test_file_problem(text):
+    """检查生成的测试文件是否可用；空串表示通过，否则返回原因。"""
+    body = str(text or "")
+    if len(body.strip()) < 40:
+        return "内容过短"
+    low = body.lower()
+    if "placeholder" in low or "will be replaced" in low:
+        return "包含 placeholder 占位内容"
+    node_test = bool(re.search(r"\b(?:test|it)\s*\(", body))
+    if "def test_" not in body and not node_test:
+        return "没有可识别的测试用例"
+    if "__wrapped__" in body or ".__dict__" in body:
+        return "包含违规写法 __wrapped__/__dict__（路由函数没有装饰器属性，必须按真实签名直调）"
+    if "assert" not in body and "pytest.raises" not in body:
+        return "没有断言"
+    return ""
+
+
+_JS_NAMED_IMPORT_RE = re.compile(
+    r"\bimport\s*\{([^}]+)\}\s*from\s*(['\"])([^'\"]+)\2", re.S)
+_JS_EXPORT_DECL_RE = re.compile(
+    r"\bexport\s+(?:async\s+)?(?:function|class|const|let|var)\s+"
+    r"([A-Za-z_$][\w$]*)")
+
+
+def _js_module_file(root, importer, specifier):
+    """Resolve a relative ES-module import inside the test staging workspace."""
+    if not str(specifier or "").startswith("."):
+        return None
+    base = os.path.abspath(os.path.join(root, os.path.dirname(importer), specifier))
+    candidates = [base]
+    if not os.path.splitext(base)[1]:
+        candidates.extend(base + ext for ext in (".js", ".mjs", ".cjs"))
+        candidates.extend(os.path.join(base, "index" + ext)
+                          for ext in (".js", ".mjs", ".cjs"))
+    root_abs = os.path.abspath(root)
+    for candidate in candidates:
+        try:
+            if os.path.commonpath((root_abs, candidate)) != root_abs:
+                continue
+        except ValueError:
+            continue
+        if os.path.isfile(candidate):
+            return candidate
+    return None
+
+
+def _js_named_exports(source):
+    """Return statically declared named ES-module exports from JavaScript."""
+    text = str(source or "")
+    names = set(_JS_EXPORT_DECL_RE.findall(text))
+    for match in re.finditer(r"\bexport\s*\{([^}]+)\}", text, re.S):
+        for item in match.group(1).split(","):
+            item = item.strip()
+            if not item:
+                continue
+            alias = re.match(
+                r"(?:[A-Za-z_$][\w$]*\s+as\s+)?([A-Za-z_$][\w$]*)$", item)
+            if alias:
+                names.add(alias.group(1))
+    return names
+
+
+def _missing_js_test_exports(root, test_files):
+    """Find named imports in generated tests absent from their local modules.
+
+    This is a pre-review contract check only: it does not execute generated code.
+    Package imports and unresolved/dynamic imports are intentionally left alone.
+    """
+    problems = []
+    for rel in test_files or []:
+        if not re.search(r"\.(?:test|spec)\.(?:js|mjs|cjs)$", str(rel), re.I):
+            continue
+        test_path, normalized = _relative_file(root, rel)
+        test_source = _read_text(test_path)
+        for match in _JS_NAMED_IMPORT_RE.finditer(test_source):
+            specifier = match.group(3)
+            module_path = _js_module_file(root, normalized, specifier)
+            if not module_path:
+                continue
+            exported = _js_named_exports(_read_text(module_path))
+            requested = []
+            for imported in match.group(1).split(","):
+                imported = imported.strip()
+                if not imported:
+                    continue
+                imported = re.sub(r"^type\s+", "", imported)
+                name = re.split(r"\s+as\s+", imported, maxsplit=1)[0].strip()
+                if re.fullmatch(r"[A-Za-z_$][\w$]*", name) and name not in exported:
+                    requested.append(name)
+            if requested:
+                module_rel = os.path.relpath(module_path, root).replace("\\", "/")
+                problems.append(
+                    "%s 从 %s 导入了不存在的命名导出：%s" %
+                    (normalized, module_rel, "、".join(sorted(set(requested)))))
+    return problems
+
+
+def _python_module_file(root, module):
+    """把本地 Python 模块名解析为工作区内的 .py 或 package/__init__.py。"""
+    parts = [part for part in str(module or "").split(".") if part]
+    if not parts:
+        return None
+    base = os.path.abspath(os.path.join(root, *parts))
+    candidates = [base + ".py", os.path.join(base, "__init__.py")]
+    root_abs = os.path.abspath(root)
+    for candidate in candidates:
+        try:
+            if os.path.commonpath((root_abs, candidate)) != root_abs:
+                continue
+        except ValueError:
+            continue
+        if os.path.isfile(candidate):
+            return candidate
+    return None
+
+
+def _python_assigned_names(target):
+    if isinstance(target, ast.Name):
+        return {target.id}
+    if isinstance(target, (ast.Tuple, ast.List)):
+        names = set()
+        for item in target.elts:
+            names.update(_python_assigned_names(item))
+        return names
+    return set()
+
+
+def _python_module_exports(path):
+    """静态读取模块顶层可导入名字；解析失败时返回 None 交给真实执行器判断。"""
+    try:
+        tree = ast.parse(_read_text(path), filename=path)
+    except (SyntaxError, OSError):
+        return None
+    names = set()
+    explicit_all = None
+    for item in tree.body:
+        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(item.name)
+        elif isinstance(item, ast.Assign):
+            assigned = set()
+            for target in item.targets:
+                assigned.update(_python_assigned_names(target))
+            names.update(assigned)
+            if "__all__" in assigned:
+                try:
+                    value = ast.literal_eval(item.value)
+                    if isinstance(value, (list, tuple, set)):
+                        explicit_all = {str(name) for name in value}
+                except (TypeError, ValueError, SyntaxError):
+                    pass
+        elif isinstance(item, ast.AnnAssign):
+            names.update(_python_assigned_names(item.target))
+        elif isinstance(item, (ast.Import, ast.ImportFrom)):
+            for alias in item.names:
+                if alias.name == "*":
+                    continue
+                names.add(alias.asname or alias.name.split(".")[0])
+    return explicit_all if explicit_all is not None else names
+
+
+def _missing_python_test_imports(root, test_files):
+    """在人工放行前拒绝测试臆造本地模块或公开符号。"""
+    problems = []
+    for rel in test_files or []:
+        if not str(rel).lower().endswith(".py"):
+            continue
+        test_path, normalized = _relative_file(root, rel)
+        try:
+            tree = ast.parse(_read_text(test_path), filename=normalized)
+        except SyntaxError as exc:
+            problems.append("%s 存在 Python 语法错误：第 %s 行 %s"
+                            % (normalized, exc.lineno or "?", exc.msg))
+            continue
+        for item in ast.walk(tree):
+            if isinstance(item, ast.ImportFrom) and item.level == 0 and item.module:
+                # 只核对确实位于工作区的模块；标准库和第三方包交给运行环境处理。
+                module_path = _python_module_file(root, item.module)
+                local_prefix = item.module.split(".", 1)[0] in {"src", "app", "lib"}
+                if not module_path:
+                    if local_prefix:
+                        problems.append("%s 导入了不存在的本地模块：%s"
+                                        % (normalized, item.module))
+                    continue
+                exports = _python_module_exports(module_path)
+                if exports is None:
+                    continue
+                missing = []
+                for alias in item.names:
+                    if alias.name == "*" or alias.name in exports:
+                        continue
+                    # ``from package import child`` 也可能是导入真实子模块。
+                    if _python_module_file(root, item.module + "." + alias.name):
+                        continue
+                    missing.append(alias.name)
+                if missing:
+                    module_rel = os.path.relpath(module_path, root).replace("\\", "/")
+                    problems.append(
+                        "%s 从 %s 导入了不存在的名字：%s" %
+                        (normalized, module_rel, "、".join(sorted(set(missing)))))
+            elif isinstance(item, ast.Import):
+                for alias in item.names:
+                    prefix = alias.name.split(".", 1)[0]
+                    if prefix in {"src", "app", "lib"} and not _python_module_file(
+                            root, alias.name):
+                        problems.append("%s 导入了不存在的本地模块：%s"
+                                        % (normalized, alias.name))
+    return problems
+
+
+def _python_import_target(root, importer, module, level=0):
+    """Resolve an absolute/relative Python import to a local module or namespace package."""
+    root_abs = os.path.abspath(root)
+    if level:
+        rel = os.path.relpath(importer, root_abs).replace("\\", "/")
+        parts = [part for part in rel[:-3].split("/") if part]
+        if parts and parts[-1] == "__init__":
+            package = parts[:-1]
+        else:
+            package = parts[:-1]
+        # level=1 means the current package; each additional dot ascends once.
+        ascend = max(0, int(level) - 1)
+        if ascend:
+            package = package[:-ascend] if ascend < len(package) else []
+        parts = package + [part for part in str(module or "").split(".") if part]
+    else:
+        parts = [part for part in str(module or "").split(".") if part]
+    if not parts or parts[0] not in {"src", "app", "lib"}:
+        return None, ""
+    name = ".".join(parts)
+    path = _python_module_file(root_abs, name)
+    if path:
+        return path, name
+    directory = os.path.abspath(os.path.join(root_abs, *parts))
+    try:
+        if os.path.commonpath((root_abs, directory)) == root_abs and os.path.isdir(directory):
+            return directory, name
+    except ValueError:
+        pass
+    return None, name
+
+
+def _missing_python_module_attributes(root, importer, tree):
+    """Find direct module-qualified calls to local names that the module lacks."""
+    aliases = {}
+    for item in ast.walk(tree):
+        if isinstance(item, ast.Import):
+            for alias in item.names:
+                target, resolved = _python_import_target(root, importer, alias.name, 0)
+                if not target:
+                    continue
+                if alias.asname:
+                    aliases[alias.asname] = target
+                else:
+                    first = alias.name.split(".", 1)[0]
+                    first_target, _ = _python_import_target(root, importer, first, 0)
+                    if first_target:
+                        aliases[first] = first_target
+        elif isinstance(item, ast.ImportFrom):
+            target, resolved = _python_import_target(
+                root, importer, item.module or "", item.level)
+            if not target:
+                continue
+            for alias in item.names:
+                child, _ = _python_import_target(
+                    root, importer, resolved + "." + alias.name, 0)
+                if child:
+                    aliases[alias.asname or alias.name] = child
+
+    problems = []
+    for item in ast.walk(tree):
+        if not isinstance(item, ast.Attribute):
+            continue
+        chain = []
+        current = item
+        while isinstance(current, ast.Attribute):
+            chain.append(current.attr)
+            current = current.value
+        if not isinstance(current, ast.Name) or current.id not in aliases or not chain:
+            continue
+        target = aliases[current.id]
+        if os.path.isdir(target):
+            module_file = os.path.join(target, "__init__.py")
+            if not os.path.isfile(module_file):
+                # Namespace packages expose child modules but no package attributes.
+                child, _ = _python_import_target(
+                    root, importer,
+                    _module_name_from_path(root, target) + "." + chain[-1], 0)
+                if child:
+                    continue
+                exports = set()
+            else:
+                exports = _python_module_exports(module_file) or set()
+        else:
+            module_file = target
+            exports = _python_module_exports(module_file)
+        if exports is None or chain[-1] in exports:
+            continue
+        if os.path.isdir(target):
+            module_name = _module_name_from_path(root, target)
+        else:
+            rel = os.path.relpath(target, root).replace("\\", "/")
+            module_name = rel[:-3].replace("/", ".") if rel.endswith(".py") else rel
+            if module_name.endswith(".__init__"):
+                module_name = module_name[:-9]
+        child_name = module_name + "." + chain[-1]
+        child, _ = _python_import_target(root, importer, child_name, 0)
+        if child:
+            continue
+        rel = os.path.relpath(importer, root).replace("\\", "/")
+        target_rel = os.path.relpath(module_file, root).replace("\\", "/")
+        problems.append("%s 访问本地模块 %s 中不存在的名字：%s" % (
+            rel, target_rel, chain[-1]))
+    return sorted(set(problems))
+
+
+def _module_name_from_path(root, path):
+    rel = os.path.relpath(path, root).replace("\\", "/")
+    parts = [part for part in rel.split("/") if part]
+    if parts and parts[-1] == "__init__.py":
+        parts.pop()
+    elif parts and parts[-1].endswith(".py"):
+        parts[-1] = parts[-1][:-3]
+    return ".".join(parts)
+
+
+def _missing_python_source_imports(root, test_files):
+    """Validate imports in the business modules reached by the generated tests.
+
+    Scoping to the test-import closure avoids reporting unrelated modules that may
+    still be generated concurrently, while catching broken transitive imports such
+    as ``service.py`` importing a symbol absent from ``models.py``.
+    """
+    root_abs = os.path.abspath(root)
+    problems = {"test": [], "implementation": []}
+    queue = []
+
+    def add_imported_module(importer, module, level=0, names=()):
+        target, resolved_name = _python_import_target(
+            root_abs, importer, module, level)
+        if not resolved_name:
+            return
+        if target is None:
+            problems["implementation"].append("%s 导入了不存在的本地模块：%s" % (
+                os.path.relpath(importer, root_abs).replace("\\", "/"), resolved_name))
+            return
+        if os.path.isdir(target):
+            init_file = os.path.join(target, "__init__.py")
+            if os.path.isfile(init_file):
+                queue.append(init_file)
+            for name in names:
+                child_path, child_name = _python_import_target(
+                    root_abs, importer, resolved_name + "." + name, 0)
+                if child_path:
+                    if os.path.isfile(child_path):
+                        queue.append(child_path)
+                    elif os.path.isdir(child_path):
+                        child_init = os.path.join(child_path, "__init__.py")
+                        if os.path.isfile(child_init):
+                            queue.append(child_init)
+                elif name != "*":
+                    package_init = _python_module_file(root_abs, resolved_name)
+                    exports = _python_module_exports(package_init) if package_init else set()
+                    if name not in exports:
+                        problems["implementation"].append("%s 从本地包 %s 导入了不存在的模块或名字：%s" % (
+                            os.path.relpath(importer, root_abs).replace("\\", "/"),
+                            resolved_name, name))
+            return
+        queue.append(target)
+        exports = _python_module_exports(target)
+        for name in names:
+            if name == "*" or exports is None or name in exports:
+                continue
+            child_path, _ = _python_import_target(
+                root_abs, importer, resolved_name + "." + name, 0)
+            if child_path:
+                if os.path.isfile(child_path):
+                    queue.append(child_path)
+                elif os.path.isdir(child_path):
+                    child_init = os.path.join(child_path, "__init__.py")
+                    if os.path.isfile(child_init):
+                        queue.append(child_init)
+                continue
+            module_rel = os.path.relpath(target, root_abs).replace("\\", "/")
+            problems["implementation"].append("%s 从 %s 导入了不存在的名字：%s" % (
+                os.path.relpath(importer, root_abs).replace("\\", "/"),
+                module_rel, name))
+
+    for rel in test_files or []:
+        if not str(rel).lower().endswith(".py"):
+            continue
+        try:
+            test_path, normalized = _relative_file(root_abs, rel)
+            tree = ast.parse(_read_text(test_path), filename=normalized)
+        except (OSError, SyntaxError, ValueError):
+            continue
+        problems["test"].extend(
+            _missing_python_module_attributes(root_abs, test_path, tree))
+        for item in ast.walk(tree):
+            if isinstance(item, ast.Import):
+                for alias in item.names:
+                    add_imported_module(test_path, alias.name)
+            elif isinstance(item, ast.ImportFrom):
+                add_imported_module(
+                    test_path, item.module or "", item.level,
+                    [alias.name for alias in item.names])
+
+    scanned = set()
+    while queue:
+        path = os.path.abspath(queue.pop())
+        if path in scanned or not os.path.isfile(path):
+            continue
+        scanned.add(path)
+        try:
+            tree = ast.parse(_read_text(path), filename=path)
+        except (OSError, SyntaxError):
+            continue
+        problems["implementation"].extend(
+            _missing_python_module_attributes(root_abs, path, tree))
+        for item in ast.walk(tree):
+            if isinstance(item, ast.Import):
+                for alias in item.names:
+                    if alias.name.split(".", 1)[0] in {"src", "app", "lib"}:
+                        add_imported_module(path, alias.name)
+            elif isinstance(item, ast.ImportFrom):
+                if item.level or (item.module or "").split(".", 1)[0] in {"src", "app", "lib"}:
+                    add_imported_module(
+                        path, item.module or "", item.level,
+                        [alias.name for alias in item.names])
+    return {key: sorted(set(value)) for key, value in problems.items()}
+
+
+def _unsafe_python_patterns(root, files):
+    """Find code-generation patterns that mutate exception inheritance at runtime."""
+    findings = []
+    for rel in files or []:
+        if not str(rel).lower().endswith(".py"):
+            continue
+        try:
+            path, normalized = _relative_file(root, rel)
+            tree = ast.parse(_read_text(path), filename=normalized)
+        except (OSError, SyntaxError, ValueError):
+            continue
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Assign):
+                continue
+            for target in node.targets:
+                if (isinstance(target, ast.Attribute)
+                        and target.attr == "__bases__"):
+                    findings.append(
+                        "%s:%d 运行时改写 __bases__，可能破坏异常类型与捕获行为"
+                        % (normalized, node.lineno))
+    return sorted(set(findings))
+
+
+def _prune_foreign_files(stage, changed):
+    """把 staging 里非 tests/test_*.py 的新增/改动文件删掉，返回被丢弃列表。"""
+    rejected = []
+    for path in sorted(changed or []):
+        rel = str(path or "").replace("\\", "/")
+        if not rel or _allowed_test_rel(rel):
+            continue
+        rejected.append(rel)
+        try:
+            full, _ = _relative_file(stage, rel)
+        except ValueError:
+            continue
+        if os.path.isfile(full):
+            try:
+                os.remove(full)
+            except OSError:
+                pass
+    return rejected
+
+
+class TestGenAgent:
+    """只生成测试到 staging，不跑 pytest、不改业务代码。"""
+
+    name = "test-gen"
+
+    def __init__(self, client, settings, workspace, log=None, ai_id=None):
+        self.client = client
+        self.settings = dict(settings or {})
+        self.workspace = os.path.abspath(workspace)
+        self.log = log or (lambda *_: None)
+        self.ai_id = ai_id or None
+
+    def _prompt(self, node, task, rework="", previous=""):
+        criteria = acceptance_spec(task or node)
+        module_id = str(task.get("module_id") or "").strip().lower()
+        priority_files = []
+        if module_id:
+            priority_files.extend([
+                "src/modules/%s.js" % module_id,
+                "src/modules/%s.mjs" % module_id,
+                "src/styles/%s.css" % module_id,
+            ])
+        code = _business_context(
+            self.workspace, priority_files=priority_files)
+        node_test = (str(task.get("test_runner") or "").lower() == "node"
+                     or any(str(path).lower().endswith((".test.js", ".test.mjs",
+                                                       ".spec.js", ".spec.mjs"))
+                            for path in (task.get("files") or [])))
+        if node_test:
+            target_files = [
+                str(path).replace("\\", "/")
+                for path in (task.get("files") or [])
+                if _allowed_test_rel(path)
+            ]
+            lines = [
+                "你是 TestGenAgent，要为下面真实的纯前端 JavaScript 代码编写 Node 内置测试。",
+                "使用 node:test 和 node:assert/strict；不得使用 Jest、Vitest、jsdom 或任何新依赖。",
+                "只写任务指定的 tests/*.test.mjs 文件，不修改 src/、HTML、CSS 或 package.json。",
+                "每条验收至少一个 test('AC-N 说明', ...)；标题必须包含对应 AC-N。",
+                "只能 import 下面真实存在且确实导出的 ES module 函数；不得臆造模块、函数或后端 API。",
+                "测试输入必须遵循业务代码实现的合法状态转换，不能跳过前置状态直接调用后续状态；"
+                "若验收描述没有给出字段/数值，必须从真实代码推导，不得猜字段名或硬编码臆测值。",
+                "每条 AC 先写最少的直接验证用例；不得把未写入 AC/设计契约的边界值、错误码、"
+                "具体文案或状态转换当成验收要求，也不要给探索性用例强行贴 AC-N。",
+                "浏览器 DOM 行为应通过可导出的纯函数/数据转换验证；Node 没有 document、window、FileReader，"
+                "不要假装存在完整浏览器环境。无法自动验证的浏览器人工条款使用 test.skip('AC-N ...', ...)。",
+                "不得调用 run_command；写完测试文件后调用 finish，files 列出真实写入文件。",
+                "调用 write_file 时 path 必须精确填写：%s。"
+                % ("、".join(target_files) or "任务声明的 tests/*.test.mjs"),
+                "下方业务代码已把当前模块排在最前；测试必须按真实导出编写。"
+                "如果只有 DOM 初始化函数而没有可测试纯函数，对应浏览器行为使用 test.skip，"
+                "不得猜测不存在的导出函数。",
+                "",
+                "【被测业务代码全文】",
+                code or "（工作区没有可读的 JavaScript 业务代码，不要臆造接口）",
+                "",
+                "【验收条件】",
+            ]
+            lines.extend("- %s：%s（出处：%s）" %
+                         (item["id"], item["text"], item["source"])
+                         for item in criteria)
+            if previous:
+                lines.extend(["", "【上一轮测试代码，必须针对失败修改】", previous[:8000]])
+            if rework:
+                lines.extend(["", "【上一轮真实失败现场】", rework])
+            lines.append("任务类型：verification；节点：%s" %
+                         (node.get("name") or node.get("id")))
+            return "\n".join(lines)
+        lines = [
+            "你是 TestGenAgent，任务是为下面这段真实业务代码编写可执行的 pytest 单元测试。",
+            "",
+            "【被测业务代码全文】",
+            code or "（工作区没有可读的业务代码；只能测标准库逻辑，不要臆造模块）",
+            "",
+            "【验收条件（AC）全文】",
+        ]
+        lines.extend("- %s：%s（出处：%s）" % (item["id"], item["text"], item["source"])
+                     for item in criteria)
+        lines.extend([
+            "",
+            "【强制要求】",
+            "1. 必须生成完整、可执行的 pytest 代码；禁止输出 placeholder、TODO、"
+            "空文件或只有 docstring 的文件。",
+            "2. 每条验收至少一个测试函数：函数名写成 test_ac1_xxx，"
+            "或在上方单独一行写 # acceptance: AC-1。",
+            "3. 只能 import 上面业务代码里真实出现的模块、类名、函数名；"
+            "严禁 import 未出现的 src.services.* 之类模块，也不要臆造函数。",
+            "4. 只允许写入 tests/test_*.py（文件名以 test_ 开头、以 .py 结尾）；"
+            "其它任何文件（README.md、__placeholder.txt 等）都会被直接丢弃。",
+            "5. 一个用例只断言一个行为，覆盖正常、边界或异常路径；断言必须具体。",
+            "6. 不得调用 run_command，不要修改 src/ 或业务代码；写完测试文件后调用 finish。",
+            "7. 只使用标准库、pytest 和上面代码已经用到的依赖。",
+            "8. 严禁使用 __wrapped__、__dict__、__globals__ 等装饰器/运行时属性；"
+            "FastAPI 路由函数按真实签名直调（如 create_user(payload)），"
+            "禁止假设 router.post 会包一层。",
+            "9. 调用前先检查业务函数定义：若是 async def，调用会返回 coroutine，"
+            "必须先 await 再断言；同步 pytest 用例使用 asyncio.run(async_func(...))，"
+            "不能直接对 coroutine 做下标、比较或属性访问。",
+            "10. 如果给出了“上一轮你写的测试代码”，本轮必须针对失败点改写，禁止原样重复。",
+            "11. 禁止直接调用下划线开头的内部函数（如 _error、_ok、_respond）；"
+            "要测响应就走公开入口。确实必须调用时，测试里要用 "
+            "Flask 的 app.test_request_context() 或 app.app_context() 包住，"
+            "否则会抛 Working outside of application context。",
+            "12. 需要 pytest.raises 校验的构造/调用必须写在 with 块内部，"
+            "不能先构造对象再断言——实现可能在构造时就抛异常，"
+            "写在外面会让测试报错而不是断言。",
+            "13. 验收条款是图片/占位、没有可执行语义时（含 ![..](..)、"
+            "page-..-image、只有图注或“满足某职责”的句子），"
+            "不得自行发明字段名或校验规则；该用例写成 "
+            "@pytest.mark.skip(reason=\"AC 待明确\") 并原样保留该 AC 的标题。",
+            "14. Pydantic BaseModel / dataclass 等请求对象可能在构造阶段先校验。"
+            "测试无效输入时，先对照真实字段约束：预期构造失败就必须放进 "
+            "pytest.raises；要测试公开入口返回的错误结构，就使用能通过构造器、"
+            "但会被入口业务校验拒绝的输入，禁止让构造异常冒充入口返回值。",
+            "15. 禁止为同一个输入写互相矛盾的预期。例如前一个用例断言空字符串"
+            "构造会抛异常，后一个用例就不能再用同样的空字符串构造对象并期待字典返回。",
+            "16. 收到真实失败现场后，必须定位并改写或删除产生该错误签名的全部语句；"
+            "如果 traceback 只落在 tests/test_*.py，优先修正测试调用方式，不得要求业务实现"
+            "迁就无法构造的参数。",
+        ])
+        if previous:
+            lines.extend([
+                "",
+                "## 上一轮你写的测试代码（禁止原样重复，必须修正）",
+                "```python",
+                previous[:8000],
+                "```",
+            ])
+        if rework:
+            lines.extend([
+                "",
+                "## 上一轮真实失败现场（只含失败段，必须针对性修正）",
+                rework,
+                "",
+                "重写验收：新测试不得再次产生上面的错误签名；逐行检查 traceback 中的 "
+                "tests/test_*.py 调用，确保构造器约束、函数签名和预期结果与业务代码一致。",
+            ])
+        lines.append("")
+        lines.append("任务类型：verification；节点：%s；任务：%s"
+                     % (node.get("name") or node.get("id"),
+                        task.get("title") or node.get("name")))
+        return "\n".join(lines)
+
+    def _previous_test_code(self, node, attempt):
+        """读取上一轮 staging 里的测试文件，作为“禁止原样重复”的对照。"""
+        if attempt <= 1:
+            return ""
+        prev = stage_dir(self.workspace, node.get("id"), attempt - 1)
+        if not os.path.isdir(prev):
+            return ""
+        best = ""
+        for folder in ("tests", ""):
+            base = os.path.join(prev, folder) if folder else prev
+            if not os.path.isdir(base):
+                continue
+            for name in sorted(os.listdir(base)):
+                full = os.path.join(base, name)
+                if (os.path.isfile(full)
+                        and (name.startswith("test_") and name.endswith(".py")
+                             or re.search(r"\.(?:test|spec)\.(?:js|mjs|cjs)$", name, re.I))):
+                    text = _read_text(full)
+                    if len(text) > len(best):
+                        best = text
+        return best
+
+    def generate(self, node, ctx):
+        attempt = int(ctx.get("attempt") or 1)
+        previous = self._previous_test_code(node, attempt)
+        stage = stage_dir(self.workspace, node.get("id"), attempt)
+        if os.path.isdir(stage):
+            shutil.rmtree(stage)
+        _copy_workspace(self.workspace, stage)
+        staged_ws = _WorkspaceAdapter(stage)
+        task = ctx.get("task") or {}
+        rework = ctx.get("rework_context") or ""
+        tool = _ToolGenAdapter(
+            self.client, self.settings, staged_ws, log=self.log, ai_id=self.ai_id,
+            tools=_TEST_GEN_TOOLS,
+            system_prompt=self._prompt(node, task, rework, previous),
+            allow_commands=False, run_tests=False, temperature=0.7,
+        )
+        before = staged_ws.snapshot()
+        raw = tool.run(node, ctx)
+        after = staged_ws.snapshot()
+        changed = [
+            path for path, meta in after.items()
+            if before.get(path, {}).get("sha256") != meta.get("sha256")
+        ]
+        files = []
+        rejected = []
+        allowed = {str(item).replace("\\", "/") for item in (task.get("files") or [])}
+        reported = {
+            str(path).replace("\\", "/")
+            for path in ((raw.get("output") or {}).get("files") or [])
+        }
+        # 白名单：只接受 tests/test_*.py。模型顺手写的其它文件从 staging 里删掉，
+        # 既不进 manifest，也不会被 materialize 到工作区。
+        rejected = _prune_foreign_files(stage, changed)
+        if rejected:
+            self.log("丢弃非测试文件：%s" % "、".join(rejected[:6]))
+        # 模型可能原样重写工作区里已有的测试文件。staging 是隔离副本，只要 finish
+        # 明确列出了该测试文件且副本存在，就应当可审查，不能因内容未变而当作空产出。
+        candidates = set(changed) | reported | allowed
+        for candidate in sorted(candidates):
+            try:
+                full, rel = _relative_file(stage, candidate)
+            except ValueError:
+                continue
+            if not _allowed_test_rel(rel) or not os.path.isfile(full):
+                continue
+            problem = _test_file_problem(_read_text(full))
+            if problem:
+                rejected.append("%s（%s）" % (rel, problem))
+                continue
+            files.append(rel)
+        if not files:
+            raw_output = raw.get("output") or {}
+            details = []
+            if raw_output.get("steps"):
+                details.append("模型执行 %s 步" % raw_output["steps"])
+            if rejected:
+                details.append("丢弃/不合格：%s" % "、".join(rejected[:6]))
+            if raw_output.get("missing_files"):
+                details.append("缺少 %s" % "、".join(raw_output["missing_files"]))
+            elif raw_output.get("summary"):
+                details.append(str(raw_output["summary"])[:240])
+            return {
+                "ok": False,
+                "output": {
+                    "artifact": "test-v1", "passed": 0, "total": 0,
+                    "files": [], "test_files": [],
+                    "steps": raw_output.get("steps") or 0,
+                    "missing_files": raw_output.get("missing_files") or [],
+                    "model_message": raw_output.get("model_message") or "",
+                    "transcript": raw_output.get("transcript") or [],
+                },
+                "error": {
+                    "code": "FAILED_TEST",
+                    "reason": raw.get("error", {}).get("reason")
+                    or "TestGenAgent 没有写入任何测试文件"
+                    + ("（%s）" % "；".join(details) if details else ""),
+                    "retryable": False,
+                },
+            }
+        manifest = _write_manifest(stage, files, task, node)
+        sources = {}
+        for rel in files:
+            full, normalized = _relative_file(stage, rel)
+            sources[normalized] = _read_text(full)
+        mapping = scan_acceptance_map(sources, acceptance_spec(task or node))
+        cases = []
+        for rel, entries in mapping.items():
+            for entry in entries:
+                for acceptance_id in entry["acceptance_ids"]:
+                    cases.append({
+                        "acceptance_id": acceptance_id,
+                        "case_id": entry["case_id"],
+                        "file": rel,
+                    })
+        staged_code = [
+            {"path": rel, "code": sources[rel][:120000]}
+            for rel in files[:12]
+        ]
+        import_scan = _missing_python_source_imports(stage, files)
+        missing_test_imports = (
+            _missing_js_test_exports(stage, files)
+            + _missing_python_test_imports(stage, files)
+            + import_scan["test"])
+        missing_source_imports = import_scan["implementation"]
+        if missing_test_imports or missing_source_imports:
+            implementation_error = bool(missing_source_imports)
+            problems = missing_test_imports + missing_source_imports
+            reason = "\n".join(problems)
+            failure = (
+                ("ImportError: 业务模块之间存在不存在的本地模块/符号导入，"
+                 "应回退修复实现而不是重写测试。\n" if implementation_error else
+                 "ImportError: 测试导入了业务模块没有公开的模块、函数、类或常量。"
+                 "请依据源码真实公开接口重写测试；若验收要求的能力确实缺失，"
+                 "应在明确接口契约后转回实现任务。\n") + reason
+            )
+            error_code = "FAILED_IMPORT" if implementation_error else "FAILED_TEST"
+            report = build_report(
+                task or node, [], collect_errors=1, error_code=error_code,
+                extra={
+                    "failure_owner": "implementation" if implementation_error else "test",
+                    "failure_signature": ("implementation import mismatch"
+                                          if implementation_error
+                                          else "missing local import"),
+                    "output_tail": failure,
+                },
+            )
+            report_path = write_report(self.workspace, report, stage, node)
+            return {
+                "ok": False,
+                "output": {
+                    "artifact": "test-v1",
+                    "summary": ("业务模块导入不一致，已退回实现修复" if implementation_error
+                                else "测试引用了源码不存在的导出，已退回重写"),
+                    "passed": 0,
+                    "total": len(cases),
+                    "files": [],
+                    "test_files": files,
+                    "test_stage": stage,
+                    "staged_code": staged_code,
+                    "acceptance_map": mapping,
+                    "acceptance": manifest.get("acceptance") or [],
+                    "uncovered_acceptance": [],
+                    "test_report": report,
+                    "test_report_path": report_path,
+                    "output_tail": failure,
+                    "error_code": error_code,
+                },
+                "error": {
+                    "code": error_code,
+                    "reason": failure,
+                    "retryable": False,
+                },
+            }
+        missing = uncovered_acceptance(task or node, cases)
+        if missing:
+            missing_ids = [item["id"] for item in missing]
+            return {
+                "ok": False,
+                "output": {
+                    "artifact": "test-v1",
+                    "summary": "测试代码缺少验收映射",
+                    "passed": 0,
+                    "total": len(cases),
+                    "files": [],
+                    "test_files": files,
+                    "test_stage": stage,
+                    "staged_code": staged_code,
+                    "acceptance_map": mapping,
+                    "acceptance": manifest.get("acceptance") or [],
+                    "uncovered_acceptance": missing_ids,
+                },
+                "error": {
+                    "code": "FAILED_COVERAGE",
+                    "reason": "有未验证的验收条款：%s。测试函数名必须包含 test_acN_，"
+                              "或在函数上方写 # acceptance: AC-N"
+                              % "、".join(missing_ids),
+                    "retryable": False,
+                },
+            }
+        output = {
+            "artifact": "test-v1",
+            "summary": "已生成 %d 个测试文件，等待人工审查" % len(files),
+            "passed": 0,
+            "total": len(cases),
+            "files": [],
+            "test_files": files,
+            "test_stage": stage,
+            "staged_code": staged_code,
+            "acceptance_map": mapping,
+            "acceptance": manifest.get("acceptance") or [],
+            "uncovered_acceptance": [item["id"] for item in missing],
+            "generation_notes": (raw.get("output") or {}).get("summary") or "",
+        }
+        return {"ok": True, "output": output, "error": None}
+
+    def run(self, node, ctx):
+        return self.generate(node, ctx)
+
+
+class TestRunnerAgent:
+    """人工放行后，把 staging 落盘并调用独立 pytest 子进程。"""
+
+    name = "test-runner"
+
+    def __init__(self, workspace, log=None):
+        self.workspace = os.path.abspath(workspace)
+        self.log = log or (lambda *_: None)
+
+    def run(self, node, ctx):
+        stage = ctx.get("test_stage") or (node.get("output") or {}).get("test_stage")
+        if not stage or not os.path.isdir(stage):
+            return {
+                "ok": False,
+                "output": {"artifact": "test-v1", "passed": 0, "total": 0, "files": []},
+                "error": {"code": "FAILED_TEST", "reason": "找不到已审查的测试 staging",
+                          "retryable": False},
+            }
+        self.log("执行经人工放行的测试 staging：%s" % stage)
+        return execute_test_unit(
+            self.workspace, stage, node, ctx.get("task") or {},
+            timeout=ctx.get("test_timeout"),
+        )
+
+
+class TestReviewAgent:
+    """评审节点的结构化报告门。"""
+
+    name = "test-review"
+
+    def __init__(self, workspace):
+        self.workspace = os.path.abspath(workspace)
+
+    def run(self, node, ctx):
+        path = ctx.get("test_report_path") or ""
+        return review_report(self.workspace, ctx.get("task") or node, path)
+
+
+class _WorkspaceAdapter:
+    """staging 工作区适配层，复用 ToolAgent 的文件工具但限制在 staging 根内。"""
+
+    def __init__(self, root):
+        from tool_agent import Workspace
+        self._workspace = Workspace(root)
+        self.root = self._workspace.root
+
+    def ensure(self):
+        self._workspace.ensure()
+        return self
+
+    def safe_path(self, rel):
+        return self._workspace.safe_path(rel)
+
+    def write(self, rel, content):
+        return self._workspace.write(rel, content)
+
+    def read(self, rel, limit=400 * 1024):
+        return self._workspace.read(rel, limit)
+
+    def list(self, base="", depth=2):
+        return self._workspace.list(base, depth)
+
+    def snapshot(self):
+        return self._workspace.snapshot()
+
+    def run(self, command, timeout=60):
+        raise ValueError("TestGenAgent 阶段禁止执行命令")
+
+
+class _ToolGenAdapter:
+    """按需导入 ToolAgent，避免 test_unit 与 server 之间形成循环依赖。"""
+
+    def __new__(cls, *args, **kwargs):
+        from tool_agent import ToolAgent
+        return ToolAgent(*args, **kwargs)

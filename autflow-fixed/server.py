@@ -1,0 +1,7698 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+"""
+AutoFlow · 多智能体 Workflow 编排平台 —— 原型后端
+
+仅依赖 Python 标准库（3.9+）。实现：
+  - 工作流定义与 DAG 校验（环检测、悬空依赖、重复边、deps/edges 一致性）
+  - 确定性调度引擎（状态机、并发领取、条件分支、汇聚、重试、人工审批）
+  - 质量门（格式门 / 编译门 / 评审门 / 人工门）
+  - 事件流与快照（SSE 推送 + 全量快照兜底）
+
+启动:  python server.py [--port 8010]
+"""
+
+import argparse
+import concurrent.futures
+import hashlib
+import ast
+import difflib
+import json
+import os
+import queue
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import traceback
+import urllib.error
+import urllib.request
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+STATIC_DIR = os.path.join(BASE_DIR, "static")
+# 数据目录可用环境变量覆盖，便于测试与多实例隔离；默认仍是项目内 data/
+DATA_DIR = os.environ.get("AUTFLOW_DATA_DIR") or os.path.join(BASE_DIR, "data")
+STORE_PATH = os.path.join(DATA_DIR, "workflows.json")
+RUN_STATE_PATH = os.path.join(DATA_DIR, "run_state.json")
+SPEC_PATH = os.path.join(DATA_DIR, "specs.json")
+SETTINGS_PATH = os.path.join(DATA_DIR, "settings.json")
+# 每次运行一个隔离工作区：模型在这里真的写代码、真的跑测试
+WORKSPACES_DIR = os.path.join(DATA_DIR, "workspaces")
+# 「查看代码」的按需生成缓存：模拟运行没有落盘文件时生成一次存这里，之后只读不调模型
+PREVIEW_CACHE_DIR = os.path.join(DATA_DIR, "preview_cache")
+# 默认只跑模拟工作流。真实代码写盘/命令执行必须通过环境变量显式启用。
+LOCAL_CODE_EXECUTION_ENABLED = os.environ.get("AUTFLOW_ENABLE_LOCAL_CODE_EXECUTION") == "1"
+# 同一个审核节点连续退回达到这个次数就结束本次运行，避免"退回→重跑→再退回"无限循环
+MAX_APPROVAL_RETURNS = 3
+
+sys.path.insert(0, BASE_DIR)
+import llm_client                                    # noqa: E402  模型接入与密钥管理
+import spec_import                                   # noqa: E402  设计规格文档解析
+import symbols as symbol_index                       # noqa: E402  通用符号切分
+import tool_agent                                    # noqa: E402  带工具的真实执行器
+import test_unit                                     # noqa: E402  测试生成/执行/报告
+import multi_agent                                   # noqa: E402  多智能体规划讨论
+import review_agent                                  # noqa: E402  AI 代码评审（可行性与质量）
+
+SETTINGS = llm_client.SettingsStore(SETTINGS_PATH)
+LLM = llm_client.LLMClient(SETTINGS)
+PLANNER = multi_agent.PlanManager(LLM, SETTINGS)
+
+# --------------------------------------------------------------------------
+# 种子工作流定义（首次启动写入仓库，作为 v1 发布版本）
+# --------------------------------------------------------------------------
+WORKFLOW = {
+    "workflow_id": "wf_login_001",
+    "name": "登录功能开发工作流",
+    "version": "v1",
+    "description": "需求 → 设计 → 并行实现/扫描 → 质量门判定 → 分支 → 汇聚 → 人工审批 → 交付",
+    "requirement": "为系统实现用户名密码登录：支持记住登录态、失败重试锁定、登录日志审计",
+    "concurrency_limit": 3,
+    "nodes": [
+        {"id": "N1", "type": "start", "name": "需求输入", "role": "system", "deps": []},
+        {"id": "N2", "type": "agent", "name": "接口与数据模型设计", "role": "architect",
+         "deps": ["N1"], "out_schema": "design-v1", "max_retries": 2, "timeout": 300},
+        {"id": "N3", "type": "agent", "name": "登录接口实现", "role": "coder",
+         "deps": ["N2"], "out_schema": "code-result-v1", "max_retries": 3, "timeout": 600},
+        {"id": "N4", "type": "agent", "name": "安全基线扫描", "role": "qa",
+         "deps": ["N2"], "out_schema": "scan-v1", "max_retries": 2, "timeout": 300},
+        {"id": "N5", "type": "condition", "name": "质量门判定", "role": "qa",
+         "deps": ["N3", "N4"], "expression": "qa_score >= 80", "max_retries": 0},
+        {"id": "N6", "type": "agent", "name": "回归测试", "role": "qa",
+         "deps": ["N5"], "branch": "true", "out_schema": "test-v1", "max_retries": 2},
+        {"id": "N7", "type": "agent", "name": "按评审意见重构", "role": "coder",
+         "deps": ["N5"], "branch": "false", "out_schema": "code-result-v1", "max_retries": 2},
+        {"id": "N8", "type": "agent", "name": "合并验证", "role": "qa",
+         "deps": ["N6", "N7"], "join": "any", "out_schema": "verify-v1", "max_retries": 2},
+        {"id": "N9", "type": "approval", "name": "上线审批", "role": "human",
+         "deps": ["N8"], "risk": "high"},
+        {"id": "N10", "type": "end", "name": "交付完成", "role": "system", "deps": ["N9"]},
+    ],
+    "edges": [
+        {"source": "N1", "target": "N2"},
+        {"source": "N2", "target": "N3"},
+        {"source": "N2", "target": "N4"},
+        {"source": "N3", "target": "N5"},
+        {"source": "N4", "target": "N5"},
+        {"source": "N5", "target": "N6", "label": "true"},
+        {"source": "N5", "target": "N7", "label": "false"},
+        {"source": "N6", "target": "N8"},
+        {"source": "N7", "target": "N8"},
+        {"source": "N8", "target": "N9"},
+        {"source": "N9", "target": "N10"},
+    ],
+}
+
+ROLE_META = {
+    "system":    {"label": "系统",     "color": "#64748b", "base_sec": 0.6},
+    "pm":        {"label": "产品经理", "color": "#8b5cf6", "base_sec": 1.2},
+    "architect": {"label": "架构师",   "color": "#0ea5e9", "base_sec": 1.8},
+    "coder":     {"label": "开发者",   "color": "#2563eb", "base_sec": 2.6},
+    "tester":    {"label": "测试工程师", "color": "#14b8a6", "base_sec": 1.6},
+    "reviewer":  {"label": "代码评审", "color": "#a855f7", "base_sec": 1.2},
+    "qa":        {"label": "质量工程师", "color": "#f59e0b", "base_sec": 1.4},
+    "human":     {"label": "人工审批", "color": "#d97706", "base_sec": 0.0},
+}
+
+TERMINAL = {"SUCCESS", "FAILED", "SKIPPED", "CANCELLED"}
+# 会让下游无法继续推进的上游状态（含重启恢复期的“待核对”）
+BLOCKING = {"FAILED", "WAITING_HUMAN", "WAITING_REVIEW", "CANCELLED", "UNCERTAIN"}
+
+NODE_FIELDS = ("id", "type", "name", "role", "deps", "status", "retry_count", "attempts",
+               "gate", "output", "logs", "duration", "message", "expression", "branch",
+               "duration_base", "phase_started_at",
+               "join", "max_retries", "out_schema", "started_at", "finished_at", "branch_taken",
+               "return_to", "return_count", "approval_history", "review_items", "rework",
+               # 测试失败受控回退：只保存目标与运行轮次，不在 DAG 中增加反向边
+               "rollback_to", "max_rollbacks", "rollback_count", "rollback_history",
+               # 任务清单字段（由规格分解而来）：进快照后前端右栏才能显示验收条款与规格出处
+               "task_id", "module", "spec_ref", "priority", "estimate", "acceptance",
+               "acceptance_sources", "kind", "spec_revision", "spec_hash",
+               # 任务分组（part）与这个节点指定的 AI（ai 为空表示按分组/默认走）
+               "part", "part_label", "ai",
+               # 逐功能人工审核：实现节点跑完后先停在这里，等人看证据再放行
+               "review_required", "review_status", "review_history", "review_risk",
+               "artifact_hash", "review_comment",
+               # 这个节点落盘的文件清单（路径/行数/哈希/是否存在），审核与查看都看它
+               "files",
+               # 逐子步骤生成的状态：每步的文件、行区间、当前片段与人工反馈历史
+               "steps_state",
+               # AI 评审报告：评审节点跑完留下的结论，人工据此通过或退回
+               "ai_report",
+               # 阶段 3 测试单元：生成/审查/执行、回退熔断与结构化报告
+               "test_phase", "test_review", "test_stage", "test_files", "test_report",
+               "test_report_path", "test_timeout",
+               "test_review_required", "test_command", "test_feedback",
+               "uncovered_acceptance", "rework_context", "rework_history")
+
+
+# 任务分组：比"阶段"更细的一层，画布上同组节点用同色底框圈起来
+PARTS = [
+    {"id": "skeleton", "label": "工程骨架", "color": "#64748b"},
+    {"id": "data", "label": "数据模型", "color": "#0ea5e9"},
+    {"id": "api", "label": "接口实现", "color": "#8b5cf6"},
+    {"id": "feature", "label": "功能实现", "color": "#22c55e"},
+    {"id": "test", "label": "测试验证", "color": "#f59e0b"},
+    {"id": "review", "label": "代码评审", "color": "#ef4444"},
+    {"id": "integrate", "label": "集成验收", "color": "#14b8a6"},
+    {"id": "delivery", "label": "交付", "color": "#a855f7"},
+]
+PART_BY_ID = {p["id"]: p for p in PARTS}
+# 模板自带的流程节点没有 task 记录，按名字/角色归入分组
+PART_NAME_HINTS = (
+    ("需求输入", "skeleton"), ("需求分析", "skeleton"), ("架构", "skeleton"),
+    ("质量门", "test"), ("回归测试", "test"), ("修复", "feature"),
+    ("合并验证", "integrate"), ("安全", "review"), ("合规评审", "review"),
+    ("任务确认", "skeleton"), ("交付审核", "delivery"),
+    ("上线审批", "delivery"), ("交付", "delivery"),
+)
+PART_ROLE_HINTS = {"pm": "skeleton", "architect": "skeleton", "tester": "test",
+                   "reviewer": "review", "ops": "delivery", "human": "delivery",
+                   "system": "skeleton", "coder": "feature"}
+KIND_PART = {"foundation": "skeleton", "design": "skeleton",
+             "implementation": "feature", "verification": "test",
+             "review": "review", "integration": "integrate",
+             "delivery": "delivery"}
+
+
+def part_of_task(task):
+    """任务属于哪个分组：先看显式 part，再按标题细化，最后按 kind 回落。"""
+    raw = (task.get("part") or "").strip()
+    if raw in PART_BY_ID:
+        return raw
+    title = (task.get("title") or "") + " " + (task.get("what") or "")
+    if "数据模型" in title or "迁移" in title:
+        return "data"
+    if "接口" in title:
+        return "api"
+    return KIND_PART.get(task.get("kind") or "", "feature")
+
+
+def part_label(part_id):
+    return PART_BY_ID.get(part_id, {}).get("label") or "其他"
+
+
+def annotate_parts(nodes):
+    """给没有分组的节点补上 part（任务节点在 plan_from_tasks 里已带）。"""
+    for n in nodes:
+        if n.get("part"):
+            continue
+        name = n.get("name") or ""
+        pid = ""
+        for kw, cand in PART_NAME_HINTS:
+            if kw in name:
+                pid = cand
+                break
+        n["part"] = pid or PART_ROLE_HINTS.get(n.get("role") or "", "feature")
+        n["part_label"] = part_label(n["part"])
+
+
+# 内置演示流程是手写常量，没有 task 记录：进内存时补一次分组
+annotate_parts(WORKFLOW["nodes"])
+
+
+# --------------------------------------------------------------------------
+# DAG 校验
+# --------------------------------------------------------------------------
+def validate_workflow(wf):
+    """返回 (ok, errors[], warnings[], stats)。错误定位到具体节点或边。"""
+    errors, warnings = [], []
+    nodes = {n["id"]: n for n in wf.get("nodes", [])}
+    edges = wf.get("edges", [])
+
+    if not nodes:
+        errors.append({"code": "E-EMPTY", "msg": "工作流没有任何节点"})
+        return False, errors, warnings, {}
+
+    seen = set()
+    for e in edges:
+        s, t = e.get("source"), e.get("target")
+        if s not in nodes:
+            errors.append({"code": "E-EDGE", "msg": "边 %s→%s 的源节点不存在" % (s, t)})
+        if t not in nodes:
+            errors.append({"code": "E-EDGE", "msg": "边 %s→%s 的目标节点不存在" % (s, t)})
+        if (s, t) in seen:
+            errors.append({"code": "E-DUP-EDGE", "msg": "重复的边 %s→%s" % (s, t)})
+        seen.add((s, t))
+
+    for nid, n in nodes.items():
+        deps = list(n.get("deps", []))
+        for d in deps:
+            if d not in nodes:
+                errors.append({"code": "E-DANGLING", "msg": "节点 %s 依赖了不存在的节点 %s" % (nid, d)})
+            elif (d, nid) not in seen:
+                errors.append({"code": "E-INCONSISTENT",
+                               "msg": "节点 %s 声明依赖 %s，但缺少对应边 %s→%s" % (nid, d, d, nid)})
+        for e in edges:
+            if e.get("target") == nid and e.get("source") not in deps:
+                errors.append({"code": "E-INCONSISTENT",
+                               "msg": "存在边 %s→%s，但 %s 的 deps 未声明该依赖"
+                                      % (e.get("source"), nid, nid)})
+
+    indeg = {nid: 0 for nid in nodes}
+    adj = {nid: [] for nid in nodes}
+    for e in edges:
+        s, t = e.get("source"), e.get("target")
+        if s in nodes and t in nodes:
+            adj[s].append(t)
+            indeg[t] += 1
+
+    # rollback_to 是运行时受控回退目标，不是图上的反向边。目标必须已经位于
+    # 当前测试节点上游，否则回退会绕过依赖或把无关分支重置。
+    for nid, n in nodes.items():
+        target = n.get("rollback_to")
+        if not target:
+            continue
+        if target not in nodes:
+            errors.append({"code": "E-ROLLBACK",
+                           "msg": "节点 %s 的回退目标 %s 不存在" % (nid, target)})
+            continue
+        seen_from_target, stack = set(), [target]
+        while stack:
+            cur = stack.pop()
+            if cur in seen_from_target:
+                continue
+            seen_from_target.add(cur)
+            stack.extend(adj.get(cur, []))
+        if nid not in seen_from_target:
+            errors.append({"code": "E-ROLLBACK",
+                           "msg": "节点 %s 的回退目标 %s 不是其上游节点" % (nid, target)})
+        try:
+            max_rollbacks = int(n.get("max_rollbacks", 2))
+        except (TypeError, ValueError):
+            max_rollbacks = -1
+        if max_rollbacks < 0 or max_rollbacks > 20:
+            errors.append({"code": "E-ROLLBACK",
+                           "msg": "节点 %s 的 max_rollbacks 必须在 0 到 20 之间" % nid})
+
+    q = queue.Queue()
+    for nid, d in indeg.items():
+        if d == 0:
+            q.put(nid)
+    order = []
+    while not q.empty():
+        cur = q.get()
+        order.append(cur)
+        for nxt in adj[cur]:
+            indeg[nxt] -= 1
+            if indeg[nxt] == 0:
+                q.put(nxt)
+    if len(order) != len(nodes):
+        cyc = [nid for nid, d in indeg.items() if d > 0]
+        errors.append({"code": "E-CYCLE",
+                       "msg": "检测到环依赖：" + " → ".join(cyc) + " → …", "nodes": cyc})
+
+    if order:
+        reachable = set()
+        stack = [n for n in nodes if not nodes[n].get("deps")]
+        while stack:
+            cur = stack.pop()
+            if cur in reachable:
+                continue
+            reachable.add(cur)
+            stack.extend(adj[cur])
+        orphan = [n for n in nodes if n not in reachable]
+        if orphan:
+            warnings.append({"code": "W-ORPHAN", "msg": "不可达节点：" + "、".join(orphan)})
+
+    for nid, n in nodes.items():
+        if n.get("type") == "condition":
+            labels = {e.get("label") for e in edges if e.get("source") == nid}
+            if not {"true", "false"} <= labels:
+                errors.append({"code": "E-BRANCH",
+                               "msg": "条件节点 %s 的出边必须分别标注 true / false" % nid})
+        if n.get("type") == "approval" and n.get("return_to"):
+            target = str(n["return_to"]).strip()
+            if target not in nodes:
+                errors.append({"code": "E-APPROVAL-RETURN",
+                               "msg": "审批节点 %s 的 return_to 指向不存在的节点 %s"
+                                      % (nid, target)})
+            elif target == nid:
+                errors.append({"code": "E-APPROVAL-RETURN",
+                               "msg": "审批节点 %s 不能退回自身" % nid})
+            else:
+                ancestors, stack = set(), list(n.get("deps") or [])
+                while stack:
+                    cur = stack.pop()
+                    if cur in ancestors or cur not in nodes:
+                        continue
+                    ancestors.add(cur)
+                    stack.extend(nodes[cur].get("deps") or [])
+                if target not in ancestors:
+                    errors.append({"code": "E-APPROVAL-RETURN",
+                                   "msg": "审批节点 %s 只能退回到它的上游节点，%s 不在上游"
+                                          % (nid, target)})
+
+    errors.extend(_validate_task_graph(wf, nodes))
+    stats = {"nodes": len(nodes), "edges": len(edges),
+             "tasks": len(wf.get("tasks") or []),
+             "critical_path": _critical_path(nodes, adj, order)}
+    return len(errors) == 0, errors, warnings, stats
+
+
+def _validate_task_graph(wf, nodes):
+    """任务清单与 DAG 任务节点必须一一对应，避免编辑后引用悬空。"""
+    tasks = wf.get("tasks")
+    if tasks is None:
+        return []
+    if not isinstance(tasks, list):
+        return [{"code": "E-TASK", "msg": "tasks 必须是数组"}]
+    errors = []
+    task_ids = set()
+    for task in tasks:
+        tid = task.get("id") if isinstance(task, dict) else None
+        if not tid:
+            errors.append({"code": "E-TASK", "msg": "任务缺少 id"})
+            continue
+        if tid in task_ids:
+            errors.append({"code": "E-TASK-DUP", "msg": "任务 ID 重复：%s" % tid})
+        task_ids.add(tid)
+        criteria = task.get("acceptance") or []
+        sources = task.get("acceptance_sources")
+        if sources is not None and len(sources) != len(criteria):
+            errors.append({
+                "code": "E-TASK-SOURCE",
+                "msg": "任务 %s 的验收标准与规格出处数量不一致" % tid,
+            })
+        if task.get("out_schema") and not isinstance(task.get("out_schema"), str):
+            errors.append({"code": "E-TASK-SCHEMA", "msg": "任务 %s 的 out_schema 不合法" % tid})
+
+    node_of_task = {}
+    for nid, node in nodes.items():
+        tid = node.get("task_id")
+        if not tid:
+            continue
+        if tid not in task_ids:
+            errors.append({"code": "E-TASK-ORPHAN",
+                           "msg": "节点 %s 引用了不存在的任务 %s" % (nid, tid)})
+        if tid in node_of_task:
+            errors.append({"code": "E-TASK-NODE-DUP",
+                           "msg": "任务 %s 对应多个节点：%s、%s"
+                                  % (tid, node_of_task[tid], nid)})
+        node_of_task[tid] = nid
+
+    for task in tasks:
+        if not isinstance(task, dict) or not task.get("id"):
+            continue
+        tid = task["id"]
+        if tid not in node_of_task:
+            errors.append({"code": "E-TASK-NODE",
+                           "msg": "任务 %s 没有对应的 DAG 节点" % tid})
+        for dep in task.get("depends_on") or []:
+            if dep not in task_ids:
+                errors.append({"code": "E-TASK-DEP",
+                               "msg": "任务 %s 依赖了不存在的任务 %s" % (tid, dep)})
+    return errors
+
+
+def _critical_path(nodes, adj, order):
+    if not order:
+        return []
+    dist = {nid: 0 for nid in nodes}
+    prev = {}
+    for cur in order:
+        for nxt in adj[cur]:
+            if dist[cur] + 1 > dist[nxt]:
+                dist[nxt] = dist[cur] + 1
+                prev[nxt] = cur
+    end = max(dist, key=lambda k: dist[k])
+    path = [end]
+    while path[-1] in prev:
+        path.append(prev[path[-1]])
+    return list(reversed(path))
+
+
+# --------------------------------------------------------------------------
+# 需求 → DAG 草稿生成器（模板驱动）
+#
+# 能力域词典、风险词和流程骨架都放在 templates/*.json，生成器只负责"解释执行"
+# 模板：同一个函数换模板就换一整套 SE 流程，不需要改代码。原型阶段不接大模型，
+# 确定性生成保证同样的需求每次得到同样的图、且一定能通过 validate_workflow。
+# 接 LLM 时只需替换本函数的返回（同样返回 definition + trace），下游的
+# 编辑/校验/发布/运行都不用改。
+# --------------------------------------------------------------------------
+TEMPLATES_DIR = os.path.join(BASE_DIR, "templates")
+_TEMPLATE_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+# 阶段种类 → 节点 type；未列出的按 agent 处理
+_KIND_TYPES = {"start": "start", "agent": "agent", "fanout": "agent",
+               "risk_agent": "agent", "branch": "agent", "join": "agent",
+               "condition": "condition", "approval": "approval", "end": "end"}
+# 允许从模板阶段声明直接透传到节点的字段
+_NODE_PASSTHROUGH = ("out_schema", "expression", "join", "timeout", "review_items",
+                     "rollback_to", "max_rollbacks")
+
+
+class TemplateError(Exception):
+    """模板缺失、损坏或声明非法。"""
+
+
+def template_names():
+    try:
+        files = os.listdir(TEMPLATES_DIR)
+    except OSError:
+        return []
+    return sorted(f[:-5] for f in files if f.endswith(".json") and not f.startswith("."))
+
+
+def load_template(name="default"):
+    name = (name or "default").strip() or "default"
+    if not _TEMPLATE_NAME_RE.match(name):
+        raise TemplateError("模板名不合法：%s" % name)
+    path = os.path.join(TEMPLATES_DIR, name + ".json")
+    if not os.path.isfile(path):
+        raise TemplateError("找不到模板 %s（可用：%s）"
+                            % (name, "、".join(template_names()) or "无"))
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            tpl = json.load(f)
+    except Exception as exc:
+        raise TemplateError("模板 %s 解析失败：%s" % (name, exc))
+    if not isinstance(tpl, dict):
+        raise TemplateError("模板 %s 结构非法：顶层必须是对象" % name)
+    if not isinstance(tpl.get("pipeline"), list) or not tpl["pipeline"]:
+        raise TemplateError("模板 %s 缺少 pipeline 阶段列表" % name)
+    for step in tpl["pipeline"]:
+        if not isinstance(step, dict) or step.get("kind") not in _KIND_TYPES:
+            raise TemplateError("模板 %s 存在非法阶段：%r" % (name, step))
+        if not step.get("name") and step.get("kind") != "fanout":
+            raise TemplateError("模板 %s 的阶段缺少 name：%r" % (name, step))
+    tpl["id"] = tpl.get("id") or name
+    tpl["name"] = tpl.get("name") or name
+    tpl["domains"] = tpl.get("domains") or []
+    tpl["risk_words"] = tpl.get("risk_words") or []
+    return tpl
+
+
+def list_templates():
+    """返回可用模板的摘要，供前端/接口展示可切换的流程形态。"""
+    out = []
+    for name in template_names():
+        try:
+            tpl = load_template(name)
+        except TemplateError as exc:
+            out.append({"id": name, "name": name, "error": str(exc), "stages": 0})
+            continue
+        out.append({"id": tpl["id"], "name": tpl["name"],
+                    "description": tpl.get("description", ""),
+                    "stages": len(tpl["pipeline"]),
+                    "domains": len(tpl["domains"]),
+                    "concurrency_limit": tpl.get("concurrency_limit", 3)})
+    return out
+
+
+def _match_domains(tpl, text):
+    matched = []
+    for d in tpl["domains"]:
+        words = [w for w in (d.get("keywords") or []) if w]
+        if any(w in text for w in words):
+            matched.append(d)
+    return matched
+
+
+def _walk_pipeline(tpl, text, trace, segment, risk=False):
+    """按模板 pipeline 逐阶段建图，返回 (nodes, edges, index, info)。
+
+    fanout 阶段是唯一可插拔的一段：由 segment 决定这一段放哪些节点、返回新的
+    前沿节点。领域骨架（关键词命中）和任务清单（spec 分解）走同一套解释器，
+    所以换模板就换流程形状，换规格就换任务内容。
+    """
+    nodes, edges, index = [], [], {}
+
+    def link(src, dst, label=None):
+        for e in edges:
+            if e["source"] == src and e["target"] == dst:
+                return
+        edge = {"source": src, "target": dst}
+        if label:
+            edge["label"] = label
+        edges.append(edge)
+        index[dst]["deps"].append(src)
+
+    def add(step, label, role, deps):
+        kind = step["kind"]
+        node = {"id": "N%d" % (len(nodes) + 1), "type": _KIND_TYPES[kind],
+                "role": role, "name": label, "deps": [],
+                "max_retries": step.get("max_retries", 2)}
+        for key in _NODE_PASSTHROUGH:
+            if key in step:
+                node[key] = step[key]
+        if kind == "start":
+            node["description"] = text
+        nodes.append(node)
+        index[node["id"]] = node
+        for src in deps:
+            link(src, node["id"])
+        if kind == "approval":
+            target = step.get("return_to")
+            if target == "@previous":
+                target = deps[0] if deps else ""
+            if target:
+                node["return_to"] = target
+        return node["id"]
+
+    heads, branch_ids, branch_map, cond = [], [], {}, None
+    fanout_line = None
+
+    for step in tpl["pipeline"]:
+        kind = step["kind"]
+        if kind == "start":
+            heads = [add(step, step["name"], step.get("role", "system"), [])]
+        elif kind == "fanout":
+            heads, fanout_line = segment(step, heads, add, link, index)
+        elif kind == "condition":
+            heads = [add(step, step["name"], step.get("role", "qa"), heads)]
+            cond = heads[0]
+        elif kind == "branch":
+            if cond is None:
+                raise TemplateError("模板 %s 的 branch 阶段前必须先有 condition" % tpl["id"])
+            new_id = add(step, step["name"], step.get("role", "qa"), [])
+            link(cond, new_id, step.get("label"))
+            branch_ids.append(new_id)
+            branch_map[step.get("label") or "else"] = index[new_id]["name"]
+        elif kind == "join":
+            deps = branch_ids or heads
+            new_id = add(step, step["name"], step.get("role", "qa"), [])
+            for src in deps:
+                link(src, new_id)
+            if len(deps) > 1:
+                index[new_id]["join"] = step.get("join", "any")
+            heads, branch_ids = [new_id], []
+        elif kind == "risk_agent":
+            if not risk:
+                continue
+            heads = [add(step, step["name"], step.get("role", "qa"), heads)]
+        else:  # agent / approval / end
+            heads = [add(step, step["name"], step.get("role", "agent"), heads)]
+
+    return nodes, edges, index, {"cond": cond, "branch_map": branch_map,
+                                 "fanout_line": fanout_line}
+
+
+def generate_workflow(requirement, name=None, template="default"):
+    """按模板把一句需求展开成可执行的 DAG 草稿，并返回生成依据。"""
+    text = (requirement or "").strip()
+    tpl = load_template(template)
+    trace = []
+
+    matched = _match_domains(tpl, text)
+    risk = [w for w in tpl["risk_words"] if w and w in text]
+    trace.append("解析需求：文本 %d 字，识别能力域 %d 个%s"
+                 % (len(text), len(matched),
+                    "（" + "、".join(d["label"] for d in matched) + "）" if matched
+                    else "（未命中词典，走通用骨架）"))
+    # 风险词是否有落点，取决于是这个模板里配了 risk_agent 阶段
+    has_risk_stage = any(s["kind"] == "risk_agent" for s in tpl["pipeline"])
+    if risk:
+        trace.append("风险识别：命中 " + "、".join(risk)
+                     + ("，追加安全评审与交付审核" if has_risk_stage
+                        else "（本模板无安全评审阶段，仅记录风险）"))
+    else:
+        trace.append("风险识别：未命中高风险词"
+                     + ("，仍保留交付审核节点" if has_risk_stage else ""))
+    trace.append("套用模板「%s」：%d 个阶段，%d 个能力域，并发上限 %s"
+                 % (tpl["name"], len(tpl["pipeline"]), len(tpl["domains"]),
+                    tpl.get("concurrency_limit", 3)))
+
+    def segment(step, heads, add, link, index):
+        items = matched[:max(1, int(step.get("max") or 3))]
+        if not items:
+            items = [step.get("fallback") or {"name": "核心功能实现", "role": "coder"}]
+        made = []
+        for item in items:
+            label = item.get("name") or (item.get("label", "功能") + step.get("suffix", ""))
+            made.append(add(step, label, item.get("role") or step.get("role", "coder"), heads))
+        return made, ("并行实现：" + "、".join(index[i]["name"] for i in made)
+                      + "（同一层，受并发上限约束）")
+
+    nodes, edges, index, info = _walk_pipeline(tpl, text, trace, segment, risk=bool(risk))
+    # 模板节点也要有分组，否则画布上只剩任务节点有色框
+    annotate_parts(nodes)
+    fanout_line = info["fanout_line"]
+    cond, branch_map = info["cond"], info["branch_map"]
+
+    if fanout_line:
+        trace.append(fanout_line)
+    if cond is not None and branch_map:
+        trace.append("质量门：%s → %s"
+                     % (index[cond].get("expression", "条件"),
+                        "，".join("%s 走 %s" % (k, v) for k, v in branch_map.items())))
+    trace.append("收尾：" + " → ".join(n["name"] for n in nodes[-3:]))
+    trace.append("共生成 %d 个节点 / %d 条边" % (len(nodes), len(edges)))
+
+    title = (name or "").strip()
+    if not title:
+        flat = " ".join(text.split())
+        title = (flat[:16] + "…") if len(flat) > 16 else (flat or "未命名需求")
+        title = title + " · 工作流"
+    definition = {
+        "workflow_id": "",
+        "name": title,
+        "version": "v0+草稿",
+        "description": text or "由需求生成的工作流草稿",
+        "requirement": text,
+        "concurrency_limit": tpl.get("concurrency_limit", 3),
+        "template": tpl["id"],
+        "nodes": nodes,
+        "edges": edges,
+    }
+    return definition, {"trace": trace, "matched": [d["label"] for d in matched],
+                        "risk": risk, "nodes": len(nodes), "edges": len(edges),
+                        "template": tpl["id"]}
+
+
+TASK_ROLE_TO_AGENT = {
+    "架构师": "architect", "前端": "coder", "后端": "coder",
+    "测试": "tester", "评审": "reviewer", "运维": "coder",
+}
+
+
+def plan_from_tasks(spec, tasks, template="default"):
+    """任务清单 → 可执行 DAG（编排入口）。
+
+    模板负责前后两段流程：起始 / PM / 架构，以及质量门、合并、审批、收尾；
+    fanout 那一段换成由 tasks[].depends_on 决定的真实任务子图。规格里有多少
+    模块、模块之间怎么依赖，画出来就是什么样——同一模板下不同规格得到不同结构。
+    """
+    tpl = load_template(template)
+    review_step = next((step for step in tpl["pipeline"]
+                        if step.get("placement") == "after_design_tasks"), None)
+    test_review_step = next((step for step in tpl["pipeline"]
+                             if step.get("placement") == "after_verification_tasks"), None)
+    walk_template = dict(tpl)
+    if review_step or test_review_step:
+        walk_template["pipeline"] = [step for step in tpl["pipeline"]
+                                     if step is not review_step and step is not test_review_step]
+    text = (spec.get("summary") or spec.get("body") or spec.get("name") or "").strip()
+    haystack = " ".join([text, spec.get("body") or ""])
+    risk = [w for w in tpl["risk_words"] if w and w in haystack]
+    trace = ["读取规格「%s」：%d 个模块 / %d 条约束 → %d 条任务"
+             % (spec.get("name") or spec.get("id"),
+                len(spec.get("modules") or []),
+                len(spec.get("constraints") or []), len(tasks))]
+
+    node_of = {}
+    reviewed_design_tasks = set()
+    reviewed_verification_tasks = set()
+
+    def _task_ancestors(task_by_id, ids):
+        """在**任务图**上收集祖先（不含 ids 本身）：用来判断去掉哪条边才不会成环。"""
+        seen, stack = set(), [i for i in ids if i in task_by_id]
+        while stack:
+            cur = stack.pop()
+            for dep in (task_by_id.get(cur, {}).get("depends_on") or []):
+                if dep not in seen:
+                    seen.add(dep)
+                    stack.append(dep)
+        return seen
+
+    def segment(step, heads, add, link, index):
+        for t in tasks:
+            role = TASK_ROLE_TO_AGENT.get(t.get("role") or "", "coder")
+            nid = add(step, "%s %s" % (t["id"], t["title"]), role, [])
+            node = index[nid]
+            node["task_id"] = t["id"]
+            node["module"] = t.get("module")
+            node["spec_ref"] = t.get("spec_ref")
+            node["priority"] = t.get("priority")
+            node["estimate"] = t.get("estimate")
+            node["acceptance"] = list(t.get("acceptance") or [])
+            node["acceptance_sources"] = list(t.get("acceptance_sources") or [])
+            node["kind"] = t.get("kind")
+            node["part"] = part_of_task(t)
+            node["part_label"] = part_label(node["part"])
+            node["ai"] = (t.get("ai") or "").strip()
+            node["spec_revision"] = t.get("spec_revision")
+            node["spec_hash"] = t.get("spec_hash")
+            node["out_schema"] = t.get("out_schema") or step.get("out_schema")
+            for key in ("test_review_required", "test_timeout", "max_rollbacks",
+                        "test_command"):
+                if key in t:
+                    node[key] = t[key]
+            node_of[t["id"]] = nid
+
+        design_tasks = [t for t in tasks if t.get("phase") == "设计"]
+        other_tasks = [t for t in tasks if t.get("phase") != "设计"]
+        for t in design_tasks:
+            deps = [node_of[d] for d in (t.get("depends_on") or []) if d in node_of]
+            for src in (deps or heads):
+                link(src, node_of[t["id"]])
+
+        review_id = None
+        if review_step:
+            design_deps = [node_of[t["id"]] for t in design_tasks] or list(heads)
+            design_node = next((node_id for node_id in heads
+                                if index[node_id].get("role") == "architect"), "")
+            gate_step = dict(review_step)
+            if design_node:
+                gate_step["return_to"] = design_node
+            review_id = add(gate_step, gate_step["name"], "human", design_deps)
+            reviewed_design_tasks.update(t["id"] for t in design_tasks)
+            index[review_id]["part"] = "review"
+            index[review_id]["part_label"] = part_label("review")
+
+        # 技术方案评审是"所有编码任务的前置"。但模块划分表里的依赖列可能把某个实现
+        # 任务排在设计任务之前——这时它已经是评审的上游，再让它反向等待评审就成环了。
+        # 在**任务图**上先算出设计任务的全部上游，这些任务不再连 review 边，并记账。
+        task_by = {t["id"]: t for t in tasks}
+        review_blocked = _task_ancestors(task_by, [t["id"] for t in design_tasks])
+        already_before = []
+        # 只把技术方案评审连到每条执行链的入口。测试、代码评审、集成和交付
+        # 已经通过任务依赖间接等待该审核，再重复直连只会制造大量跨阶段长边，
+        # 不会增加任何调度约束。这里做一次任务图的传递约简，执行语义保持不变。
+        post_review_ids = {t["id"] for t in other_tasks
+                           if t["id"] not in review_blocked}
+        direct_review_targets = []
+        for t in other_tasks:
+            deps = [node_of[d] for d in (t.get("depends_on") or []) if d in node_of]
+            for src in (deps or heads):
+                link(src, node_of[t["id"]])
+            if not review_id:
+                continue
+            if t["id"] in review_blocked:
+                already_before.append(t["id"])
+                continue
+            ancestors = _task_ancestors(task_by, [t["id"]])
+            if ancestors & post_review_ids:
+                continue
+            link(review_id, node_of[t["id"]])
+            direct_review_targets.append(t["id"])
+        if already_before:
+            trace.append("%d 条任务本身是技术评审的前置（模块依赖），不再反向等待评审：%s"
+                         % (len(already_before), "、".join(already_before[:6])))
+        if review_id:
+            trace.append("技术方案评审仅连接 %d 条任务链入口，省略下游重复依赖边"
+                         % len(direct_review_targets))
+
+        task_by_id = task_by
+        verification_tasks = [t for t in tasks if t.get("kind") == "verification"]
+        review_tasks = [t for t in tasks if t.get("kind") == "review"]
+        test_review_id = None
+        if test_review_step:
+            verification_deps = [node_of[t["id"]] for t in verification_tasks] or list(heads)
+            gate_step = dict(test_review_step)
+            if verification_tasks:
+                gate_step["return_to"] = node_of[verification_tasks[0]["id"]]
+            test_review_id = add(gate_step, gate_step["name"], "human", verification_deps)
+            index[test_review_id]["part"] = "review"
+            index[test_review_id]["part_label"] = part_label("review")
+            # 功能评审只等各自功能的验证节点，不再等“测试结果审核”汇总门：
+            # 某个功能的测试一过，它的代码评审就能开，不会被别的功能卡住。
+            # 汇总门只挡集成阶段（集成前所有测试结果必须已人工审核）。
+            for t in tasks:
+                if t.get("kind") == "integration":
+                    link(test_review_id, node_of[t["id"]])
+            reviewed_verification_tasks.update(t["id"] for t in verification_tasks)
+
+        for t in tasks:
+            if t.get("kind") != "verification":
+                continue
+            # 第一阶段只支持“一个测试任务对应一个直接编码任务”。多上游场景不猜，
+            # 留给工作流定义显式配置 rollback_to。
+            candidates = [d for d in (t.get("depends_on") or [])
+                          if d in node_of
+                          and task_by_id.get(d, {}).get("kind") in ("implementation", "foundation")
+                          and index[node_of[d]].get("role") == "coder"]
+            if len(candidates) == 1:
+                node = index[node_of[t["id"]]]
+                node["rollback_to"] = node_of[candidates[0]]
+                raw = t.get("max_rollbacks")
+                # max_rollbacks 是实际允许的回退修复次数；达到上限后的
+                # 下一次失败才转人工，见 _handle_test_failure。
+                node["max_rollbacks"] = 3 if raw in (None, "") else max(0, int(raw))
+        depended = set()
+        for t in tasks:
+            depended.update(t.get("depends_on") or [])
+        depended.update(reviewed_design_tasks)
+        depended.update(reviewed_verification_tasks)
+        sinks = [node_of[t["id"]] for t in tasks if t["id"] not in depended]
+        trace.append("依赖连边：%d 条任务、%d 条依赖关系，%d 条任务汇入下游流程"
+                     % (len(tasks),
+                        sum(len(t.get("depends_on") or []) for t in tasks), len(sinks)))
+        return sinks, ("任务并行：%d 条任务中 %d 条无前置依赖，可同时开工"
+                       % (len(tasks),
+                          len([t for t in tasks if not t.get("depends_on")])))
+
+    nodes, edges, index, info = _walk_pipeline(
+        walk_template, text, trace, segment, risk=bool(risk))
+    annotate_parts(nodes)
+    if info["fanout_line"]:
+        trace.append(info["fanout_line"])
+    gate = info["cond"]
+    if gate is not None and info["branch_map"]:
+        trace.append("质量门：%s → %s"
+                     % (index[gate].get("expression", "条件"),
+                        "，".join("%s 走 %s" % (k, v) for k, v in info["branch_map"].items())))
+    if risk:
+        trace.append("风险识别：命中 " + "、".join(risk) + "，追加安全评审")
+    trace.append("收尾：" + " → ".join(n["name"] for n in nodes[-3:]))
+    trace.append("共编排 %d 个节点 / %d 条边" % (len(nodes), len(edges)))
+
+    title = spec.get("name") or "未命名规格"
+    definition = {
+        "workflow_id": "",
+        "name": title + " · 任务编排",
+        "version": "v0+草稿",
+        "description": text or "由设计规格编排的工作流草稿",
+        "requirement": text,
+        "spec_id": spec.get("id"),
+        "spec_revision": int(spec.get("revision") or 1),
+        "spec_hash": spec.get("content_hash") or _spec_hash(spec),
+        "spec_snapshot": _clone(spec),
+        "tasks": tasks,
+        "concurrency_limit": tpl.get("concurrency_limit", 3),
+        "template": tpl["id"],
+        "nodes": nodes,
+        "edges": edges,
+    }
+    return definition, {"trace": trace, "risk": risk, "tasks": len(tasks),
+                        "nodes": len(nodes), "edges": len(edges), "template": tpl["id"]}
+
+
+# --------------------------------------------------------------------------
+# 运行归档：历史查看
+# --------------------------------------------------------------------------
+class RunArchive:
+    """保存已结束的运行快照，供历史回看（保留最近 20 次）。"""
+
+    LIMIT = 20
+
+    def __init__(self, path):
+        self.lock = threading.RLock()
+        self.path = path
+        self.runs = []
+        self._load()
+
+    def _load(self):
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                self.runs = json.load(f)
+        except Exception:
+            self.runs = []
+
+    def _flush(self):
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        tmp = self.path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(self.runs, f, ensure_ascii=False)
+        os.replace(tmp, self.path)
+
+    def add(self, snap):
+        with self.lock:
+            run = snap.get("run", {})
+            item = {
+                "run_id": run.get("run_id"),
+                "workflow_id": run.get("workflow_id"),
+                "workflow_name": run.get("workflow_name"),
+                "workflow_version": run.get("workflow_version"),
+                "requirement": run.get("requirement", ""),
+                "status": run.get("status"),
+                "started_at": run.get("started_at"),
+                "finished_at": run.get("finished_at"),
+                "ended_ts": time.time(),
+                "elapsed": run.get("elapsed"),
+                "stats": run.get("stats", {}),
+                "approval_history": run.get("approval_history", []),
+                "failure_reason": run.get("failure_reason", ""),
+                "nodes": snap.get("nodes", []),
+                "edges": snap.get("edges", []),
+                "events": snap.get("events", []),
+                "definition": snap.get("workflow", {}),
+            }
+            self.runs = [r for r in self.runs if r.get("run_id") != item["run_id"]]
+            self.runs.insert(0, item)
+            self.runs = self.runs[:self.LIMIT]
+            self._flush()
+
+    def list(self):
+        with self.lock:
+            return [{
+                "run_id": r.get("run_id"),
+                "workflow_name": r.get("workflow_name"),
+                "workflow_version": r.get("workflow_version"),
+                "requirement": r.get("requirement", ""),
+                "status": r.get("status"),
+                "started_at": r.get("started_at"),
+                "ended_ts": r.get("ended_ts"),
+                "elapsed": r.get("elapsed"),
+                "stats": r.get("stats", {}),
+                "node_count": len(r.get("nodes", [])),
+                "event_count": len(r.get("events", [])),
+            } for r in self.runs]
+
+    def get(self, run_id):
+        with self.lock:
+            for r in self.runs:
+                if r.get("run_id") == run_id:
+                    return _clone(r)
+            return None
+
+
+# --------------------------------------------------------------------------
+# 工作流定义仓库：草稿 + 不可变发布版本
+# --------------------------------------------------------------------------
+def _now_iso():
+    return time.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def _clone(obj):
+    return json.loads(json.dumps(obj))
+
+
+def _spec_hash(spec):
+    """规格内容指纹：不包含 ID、时间和 revision 等元数据。"""
+    payload = {
+        "name": spec.get("name", ""),
+        "summary": spec.get("summary", ""),
+        "body": spec.get("body", ""),
+        "modules": spec.get("modules", []),
+        "constraints": spec.get("constraints", []),
+    }
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+class Store:
+    """保存工作流草稿与已发布版本。
+
+    原型阶段用单个 JSON 文件落盘（原子替换），接口与后续换 SQLite 时保持一致：
+    草稿可反复修改，发布后的版本不可变；运行只引用已发布版本或当前草稿的快照。
+    """
+
+    def __init__(self, path=STORE_PATH):
+        self.lock = threading.RLock()
+        self.path = path
+        self.workflows = {}
+        self._load()
+
+    # ---- 持久化 ----
+    def _load(self):
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                self.workflows = json.load(f)
+        except Exception:
+            self.workflows = {}
+            self._seed()
+            self._flush()
+
+    def _seed(self):
+        base = _clone(WORKFLOW)
+        base["version"] = "v1"
+        wid = base["workflow_id"]
+        self.workflows[wid] = {
+            "id": wid,
+            "name": base["name"],
+            "requirement": base.get("requirement", ""),
+            "versions": [{"version": "v1", "created_at": _now_iso(),
+                          "note": "初始版本", "definition": base}],
+            "draft": {"definition": _clone(base), "base_version": "v1",
+                      "dirty": False, "updated_at": _now_iso()},
+        }
+
+    def _flush(self):
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        tmp = self.path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(self.workflows, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, self.path)
+
+    # ---- 查询 ----
+    def default_id(self):
+        with self.lock:
+            return next(iter(self.workflows), None)
+
+    def list(self):
+        with self.lock:
+            return [{
+                "id": w["id"], "name": w["name"],
+                "latest": w["versions"][-1]["version"] if w["versions"] else None,
+                "versions": [v["version"] for v in w["versions"]],
+                "dirty": bool(w["draft"].get("dirty")),
+            } for w in self.workflows.values()]
+
+    def get(self, wf_id):
+        with self.lock:
+            wf = self.workflows.get(wf_id)
+            return _clone(wf) if wf else None
+
+    def version(self, wf_id, label):
+        with self.lock:
+            wf = self.workflows.get(wf_id)
+            if not wf:
+                return None
+            for v in wf["versions"]:
+                if v["version"] == label:
+                    return _clone(v["definition"])
+            return None
+
+    # ---- 写入 ----
+    def save_draft(self, wf_id, definition, name=None, requirement=None, dirty=True):
+        with self.lock:
+            wf = self.workflows.get(wf_id)
+            if not wf:
+                return None, "工作流不存在"
+            base = wf["draft"].get("base_version") or "v0"
+            definition["workflow_id"] = wf_id
+            definition["version"] = base + "+草稿"
+            wf["draft"] = {"definition": definition, "base_version": base,
+                           "dirty": dirty, "updated_at": _now_iso()}
+            if name:
+                wf["name"] = name
+            if requirement is not None:
+                wf["requirement"] = requirement
+                definition["requirement"] = requirement
+            self._flush()
+            return _clone(wf["draft"]), None
+
+    def publish(self, wf_id, note=""):
+        with self.lock:
+            wf = self.workflows.get(wf_id)
+            if not wf:
+                return None, "工作流不存在"
+            label = "v%d" % (len(wf["versions"]) + 1)
+            definition = _clone(wf["draft"]["definition"])
+            definition["workflow_id"] = wf_id
+            definition["version"] = label
+            wf["versions"].append({"version": label, "created_at": _now_iso(),
+                                   "note": note or "发布", "definition": definition})
+            wf["draft"] = {"definition": _clone(definition), "base_version": label,
+                           "dirty": False, "updated_at": _now_iso()}
+            self._flush()
+            return {"version": label, "definition": definition}, None
+
+    def create(self, name, definition):
+        with self.lock:
+            wid = "wf_" + uuid.uuid4().hex[:8]
+            definition["workflow_id"] = wid
+            definition["version"] = "v0+草稿"
+            definition.setdefault("name", name)
+            self.workflows[wid] = {
+                "id": wid, "name": name, "versions": [],
+                "draft": {"definition": definition, "base_version": "v0",
+                          "dirty": True, "updated_at": _now_iso()},
+            }
+            self._flush()
+            return self.get(wid)
+
+
+# --------------------------------------------------------------------------
+# 设计规格仓库：SE 流程的入口（spec → tasks → DAG）
+#
+# 规格回答"要做什么"，模板回答"按什么流程做"，编排器把两者合成一张 DAG。
+# 规格与工作流分开存：同一份规格可以被不同模板反复编排，产物各自成为草稿。
+# --------------------------------------------------------------------------
+SPEC_MODULE_PRIORITIES = ("P0", "P1", "P2")
+
+
+class SpecError(ValueError):
+    """规格字段不合法；message 直接回给前端。"""
+
+
+def _lines(value):
+    """把数组 / 多行文本统一成"去空行、去空白"的字符串列表。"""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        parts = [value]
+    elif isinstance(value, (list, tuple)):
+        parts = [v for v in value if v is not None]
+    else:
+        parts = [value]
+    out = []
+    for item in parts:
+        text = item if isinstance(item, str) else str(item)
+        for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+            line = line.strip()
+            if line:
+                out.append(line)
+    return out
+
+
+def normalize_spec(body, spec_id=None):
+    """把前端提交的规格整理成规范结构；不合法时抛 SpecError。"""
+    name = (body.get("name") or "").strip()
+    if not name:
+        raise SpecError("请填写规格名称")
+    if len(name) > 80:
+        raise SpecError("规格名称太长（最多 80 字）")
+
+    raw_modules = body.get("modules") or []
+    if not isinstance(raw_modules, list):
+        raise SpecError("modules 必须是数组")
+    if len(raw_modules) > 20:
+        raise SpecError("一份规格最多 20 个模块")
+    modules = []
+    used_ids = set()
+    for i, m in enumerate(raw_modules, 1):
+        if isinstance(m, str):
+            m = {"name": m}
+        if not isinstance(m, dict):
+            raise SpecError("第 %d 个模块格式不正确" % i)
+        mname = (m.get("name") or "").strip()
+        if not mname:
+            raise SpecError("第 %d 个模块缺少名称" % i)
+        if len(mname) > 60:
+            raise SpecError("第 %d 个模块名称太长（最多 60 字）" % i)
+        module_id = (m.get("id") or "").strip()
+        if not re.match(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$", module_id) or module_id in used_ids:
+            module_id = "M%d" % i
+            suffix = 2
+            while module_id in used_ids:
+                module_id = "M%d-%d" % (i, suffix)
+                suffix += 1
+        used_ids.add(module_id)
+        priority = (m.get("priority") or "P1").strip().upper()
+        if priority not in SPEC_MODULE_PRIORITIES:
+            priority = "P1"
+        modules.append({
+            "id": module_id,
+            "name": mname,
+            "goal": (m.get("goal") or "").strip()[:200],
+            "priority": priority,
+            "acceptance": _lines(m.get("acceptance"))[:10],
+            # 文档里的「模块划分表」带依赖列：保留下来，分解任务时据此排先后
+            "deps": [d for d in _lines(m.get("deps"))
+                     if re.match(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$", d)][:20],
+        })
+
+    text = (body.get("body") or "").strip()
+    if not text and not modules:
+        raise SpecError("设计规格至少要写正文，或者列一个模块")
+
+    summary = (body.get("summary") or "").strip()[:200]
+    if not summary:
+        first = next((ln.strip() for ln in text.split("\n") if ln.strip()), "")
+        summary = first[:60] or name
+
+    return {
+        "id": spec_id,
+        "name": name,
+        "summary": summary,
+        "body": text,
+        "modules": modules,
+        "constraints": _lines(body.get("constraints"))[:20],
+    }
+
+
+class SpecStore:
+    """设计规格落盘仓库（data/specs.json）。
+
+    与工作流仓库分开：规格是输入，工作流是产物；改规格不影响已发布的流程图。
+    """
+
+    def __init__(self, path=SPEC_PATH):
+        self.lock = threading.RLock()
+        self.path = path
+        self.specs = {}
+        self._load()
+
+    def _load(self):
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                self.specs = json.load(f)
+            for spec in self.specs.values():
+                spec.setdefault("revision", 1)
+                spec["content_hash"] = _spec_hash(spec)
+        except Exception:
+            self.specs = {}
+            self._seed()
+            self._flush()
+
+    def _seed(self):
+        spec = normalize_spec({
+            "name": "登录功能设计规格",
+            "summary": WORKFLOW.get("requirement", ""),
+            "body": "为系统实现用户名密码登录：支持记住登录态、失败重试锁定、登录日志审计。",
+            "modules": [
+                {"name": "账号与登录", "goal": "用户名密码登录、记住登录态", "priority": "P0",
+                 "acceptance": ["连续 5 次输错锁定 15 分钟", "登录态可保持 7 天"]},
+                {"name": "安全审计", "goal": "登录日志与异常告警", "priority": "P1",
+                 "acceptance": ["每次登录写入审计日志"]},
+            ],
+            "constraints": ["不新增第三方依赖", "密码只存哈希"],
+        }, spec_id="SP1")
+        spec["created_at"] = _now_iso()
+        spec["updated_at"] = spec["created_at"]
+        spec["revision"] = 1
+        spec["content_hash"] = _spec_hash(spec)
+        self.specs["SP1"] = spec
+
+    def _flush(self):
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        tmp = self.path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(self.specs, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, self.path)
+
+    # ---- 查询 ----
+    def list(self):
+        with self.lock:
+            items = sorted(self.specs.values(), key=lambda s: s.get("updated_at") or "",
+                           reverse=True)
+            return [{
+                "id": s["id"], "name": s["name"], "summary": s.get("summary", ""),
+                "module_count": len(s.get("modules", [])),
+                "modules": [m["name"] for m in s.get("modules", [])],
+                "revision": s.get("revision", 1),
+                "content_hash": s.get("content_hash") or _spec_hash(s),
+                "updated_at": s.get("updated_at"),
+            } for s in items]
+
+    def get(self, spec_id):
+        with self.lock:
+            spec = self.specs.get(spec_id)
+            return _clone(spec) if spec else None
+
+    def _next_id(self):
+        n = len(self.specs) + 1
+        while ("SP%d" % n) in self.specs:
+            n += 1
+        return "SP%d" % n
+
+    # ---- 写入 ----
+    def create(self, body):
+        spec = normalize_spec(body)
+        with self.lock:
+            spec["id"] = self._next_id()
+            spec["created_at"] = spec["updated_at"] = _now_iso()
+            spec["revision"] = 1
+            spec["content_hash"] = _spec_hash(spec)
+            self.specs[spec["id"]] = spec
+            self._flush()
+            return _clone(spec)
+
+    def update(self, spec_id, body):
+        spec = normalize_spec(body, spec_id=spec_id)
+        with self.lock:
+            old = self.specs.get(spec_id)
+            if not old:
+                return None, "规格不存在"
+            spec["created_at"] = old.get("created_at") or _now_iso()
+            spec["updated_at"] = _now_iso()
+            spec["revision"] = int(old.get("revision") or 1) + 1
+            spec["content_hash"] = _spec_hash(spec)
+            self.specs[spec_id] = spec
+            self._flush()
+            return _clone(spec), None
+
+
+STORE = Store()
+ARCHIVE = RunArchive(os.path.join(DATA_DIR, "runs.json"))
+SPECS = SpecStore()
+
+
+# --------------------------------------------------------------------------
+# PM Agent：设计规格 → 任务清单（T3）
+#
+# 输入是规格里的模块、验收条款与全局约束，输出是可直接编排的 tasks[]。
+# 这里是确定性的规则式分解：可解释、可复现、不依赖外部模型；将来接真实模型
+# 时只换 decompose_spec 的实现，tasks 的字段契约不变。
+# --------------------------------------------------------------------------
+TASK_ROLE_RULES = (
+    ("前端", ("前端", "页面", "界面", "交互", "组件", "样式", "小程序", "客户端", "表单")),
+    ("后端", ("接口", "服务", "数据库", "存储", "后端", "api", "并发", "幂等", "算法", "回调", "任务")),
+    ("测试", ("测试", "用例", "回归", "压测")),
+    ("运维", ("部署", "监控", "运维", "容量", "扩容")),
+)
+TASK_PRIORITY_ESTIMATE = {"P0": 5, "P1": 3, "P2": 2}
+TASK_DESIGN_WORDS = ("接口", "数据模型", "数据表", "流程", "架构", "算法", "协议",
+                     "状态机", "对账", "回调")
+
+
+def _project_profile(spec):
+    """从完整规格识别项目技术形态，供 PM 分割和测试编排共用。
+
+    这里只对规格中有明确排除语句的“纯前端静态工具”做强判定；其余项目
+    保持原来的 Python/通用分割规则，避免仅因出现“页面”二字就误伤全栈项目。
+    """
+    parts = [spec.get("name"), spec.get("summary"), spec.get("body")]
+    parts.extend(spec.get("constraints") or [])
+    for module in (spec.get("modules") or []):
+        parts.extend([module.get("name"), module.get("goal")])
+        parts.extend(module.get("acceptance") or [])
+    text = " ".join(str(item or "") for item in parts).lower()
+    frontend = any(mark in text for mark in (
+        "纯前端", "前端单页", "浏览器本地", "浏览器端", "客户端本地",
+    ))
+    no_backend = any(mark in text for mark in (
+        "无后端", "不依赖后端", "无需后端", "不上传服务器", "不上传服务端",
+        "无服务器", "no backend",
+    ))
+    if frontend and no_backend:
+        return {
+            "project_type": "frontend_static",
+            "language": "javascript",
+            "test_runner": "node",
+        }
+    return {
+        "project_type": "python_service",
+        "language": "python",
+        "test_runner": "pytest",
+    }
+
+
+def _task_role(text, profile=None):
+    """按任务描述猜执行角色；猜不到就归后端。"""
+    if (profile or {}).get("project_type") == "frontend_static":
+        return "前端"
+    low = (text or "").lower()
+    for role, words in TASK_ROLE_RULES:
+        if any(w in low for w in words):
+            return role
+    return "后端"
+
+
+def _needs_design(module):
+    """P0 模块，或描述里带接口/数据模型这类词的模块，单独出一条设计任务。"""
+    if module.get("priority") == "P0":
+        return True
+    text = ((module.get("name") or "") + " " + (module.get("goal") or "")).lower()
+    return any(w in text for w in TASK_DESIGN_WORDS)
+
+
+def _task_depth(tasks):
+    """最长依赖链层数；顺带找出没有后继的收尾任务。"""
+    by_id = {t["id"]: t for t in tasks}
+    memo = {}
+
+    def depth(tid):
+        if tid in memo:
+            return memo[tid]
+        task = by_id.get(tid)
+        if not task:
+            return 0
+        memo[tid] = 1 + max([depth(d) for d in task["depends_on"]] or [0])
+        return memo[tid]
+
+    return max([depth(t["id"]) for t in tasks] or [0])
+
+
+# 五段式工程阶段：设计 → 编码 → 测试 → 评审 → 交付
+PHASES = ("设计", "编码", "测试", "评审", "交付")
+PHASE_OF = {
+    "foundation": "设计", "design": "设计", "implementation": "编码",
+    "verification": "测试", "review": "评审", "integration": "测试", "delivery": "交付",
+}
+
+
+def _module_slug(module):
+    """给文件路径用的稳定短名：优先 ASCII，中文名退回 M1/M2。"""
+    raw = (module.get("name") or "").strip().lower()
+    ascii_part = re.sub(r"[^a-z0-9]+", "-", raw).strip("-")
+    if len(ascii_part) >= 3:
+        return ascii_part[:24]
+    return (module.get("id") or "m1").lower()
+
+
+def _impl_files(module, role, profile=None):
+    """按角色给出该模块的落地文件——写代码的 Agent 需要明确的落点。"""
+    slug = _module_slug(module)
+    if (profile or {}).get("project_type") == "frontend_static":
+        return ["src/modules/%s.js" % slug, "src/styles/%s.css" % slug]
+    if role == "前端":
+        return ["src/%s/view.js" % slug, "src/%s/style.css" % slug]
+    if role == "运维":
+        return ["deploy/%s.md" % slug, "src/%s/healthcheck.py" % slug]
+    return ["src/%s/service.py" % slug, "src/%s/models.py" % slug, "src/api/%s.py" % slug]
+
+
+def _impl_how(module, role, acceptance, profile=None):
+    slug = _module_slug(module)
+    if (profile or {}).get("project_type") == "frontend_static":
+        base = ("原生 JavaScript + HTML/CSS 在浏览器本地实现；业务能力通过 ES module "
+                "导出，不创建 Python/FastAPI 后端，不发起文件上传请求")
+    elif role == "前端":
+        base = ("原生 JS + SVG 直接操作 DOM，不引入构建链；先写静态结构与样式，"
+                "再接 src/%s/service.py 暴露的接口" % slug)
+    elif role == "运维":
+        base = "写部署说明与健康检查脚本，用 python 跑一次自检"
+    else:
+        base = ("Python 标准库实现：models.py 放数据模型与校验，service.py 放业务逻辑与接口路由，"
+                "不引第三方依赖")
+    if acceptance:
+        base += "；完成后按验收条款逐条自查，测试留给后面的测试节点"
+    return base
+
+
+def _impl_what(module, acceptance):
+    name = module.get("name") or "模块"
+    goal = (module.get("goal") or "").strip()
+    text = "交付「%s」的可运行实现" % name
+    if goal:
+        text += "：%s" % goal[:80]
+    if acceptance:
+        text += "；满足 %d 条验收（%s）" % (
+            len(acceptance), "；".join(str(a)[:30] for a in acceptance[:2]))
+    return text
+
+
+# 常见实体词表：中文名 → (单数, 复数)。命中时表名/符号名才像 users，
+# 而不是把模块 id 当表名；没命中就退化成模块 slug。
+ENTITY_GLOSS = {
+    "用户": ("user", "users"), "账号": ("account", "accounts"), "会员": ("member", "members"),
+    "订单": ("order", "orders"), "商品": ("product", "products"), "库存": ("stock", "stock"),
+    "支付": ("payment", "payments"), "退款": ("refund", "refunds"), "对账": ("reconcile", "reconciles"),
+    "账单": ("bill", "bills"), "审核": ("review", "reviews"), "审批": ("approval", "approvals"),
+    "消息": ("message", "messages"), "通知": ("notice", "notices"), "邮件": ("mail", "mails"),
+    "文件": ("file", "files"), "角色": ("role", "roles"), "权限": ("permission", "permissions"),
+    "日志": ("log", "logs"), "任务": ("task", "tasks"), "项目": ("project", "projects"),
+    "评论": ("comment", "comments"), "优惠券": ("coupon", "coupons"), "购物车": ("cart", "carts"),
+    "信息流": ("feed", "feeds"), "推荐": ("feed", "feeds"), "笔记": ("note", "notes"),
+    "点赞": ("like", "likes"), "关注": ("follow", "follows"), "告警": ("alert", "alerts"),
+    "草稿": ("draft", "drafts"), "内容": ("post", "posts"), "风控": ("risk", "risks"),
+}
+ENTITY_SUFFIX = ("功能实现", "功能", "实现", "模块", "管理", "服务", "接口", "页面", "系统", "流程", "设计")
+
+
+def _entity_of(module):
+    """猜这个模块围绕哪个实体：优先常见词表，其次剥掉“功能/模块/实现”这类后缀。"""
+    name = (module.get("name") or "").strip()
+    text = name + " " + (module.get("goal") or "")
+    for cn, pair in ENTITY_GLOSS.items():
+        if cn in text:
+            return cn, pair[0], pair[1]
+    base = name
+    for suffix in ENTITY_SUFFIX:
+        if base.endswith(suffix) and len(base) > len(suffix):
+            base = base[:-len(suffix)]
+            break
+    base = base.strip() or (module.get("name") or "业务")
+    fallback = _module_slug(module).replace("-", "_")
+    if re.match(r"^m\d+$", fallback):
+        fallback = "item"
+    plural = fallback if fallback.endswith("s") else fallback + "s"
+    return base, fallback, plural
+
+
+def _step_files(steps):
+    """子步骤里显式写到的文件，按出现顺序去重。"""
+    seen, files = set(), []
+    for step in steps or []:
+        path = str(step.get("file") or "").strip()
+        if path and path not in seen:
+            seen.add(path)
+            files.append(path)
+    return files
+
+
+# 能力词表：一条“要做什么”的小句命中这里，就得到落点文件、计划符号和判定标准。
+# 它描述的是“代码形态”（校验/鉴权/状态机/查询…），不是某个具体功能，
+# 所以换一个规格仍然适用；没命中的小句退回 service.py，由标题去定位。
+CAPABILITIES = [
+    (("登录", "认证", "鉴权"), "service.py",
+     ["login()", "issue_token()"], "正确凭证能换到令牌，错误凭证被拒",
+     "校验凭证 → 签发令牌，失败分支与错误码明确"),
+    (("密码", "哈希", "加密"), "security.py",
+     ["hash_password()", "verify_password()"], "明文不落库，正确密码可通过",
+     "加盐后单向哈希；校验复用同一算法"),
+    (("验证码", "短信", "邮件"), "notify.py",
+     ["send_code()", "verify_code()"], "验证码可发送、可校验、会过期",
+     "生成带有效期的码，校验成功后作废"),
+    (("令牌", "会话", "登录态", "token"), "service.py",
+     ["issue_token()", "verify_token()"], "有效期内可换到令牌，过期被拒",
+     "签发与校验成对出现，过期时间可配置"),
+    (("锁定", "失败次数", "限流"), "service.py",
+     ["record_failure()", "is_locked()"], "达到阈值后拒绝，冷却后恢复",
+     "失败计数 + 冷却窗口"),
+    (("注册", "查重", "唯一"), "service.py",
+     ["create_{s}()", "exists_{s}()"], "重复输入被拒，且不写脏数据",
+     "先查重再写入"),
+    (("支付", "扣款", "收款"), "service.py",
+     ["create_payment()", "mark_paid()"], "金额与状态正确",
+     "金额用最小货币单位，状态单向流转"),
+    (("退款",), "service.py",
+     ["refund()"], "退款后状态可回滚",
+     "记录原单号、金额与原因"),
+    (("对账",), "service.py",
+     ["reconcile()"], "差异能逐条列出来",
+     "按日切分，输出差异清单"),
+    (("回调", "幂等"), "service.py",
+     ["handle_callback()"], "重复回调不重复入账",
+     "按事件 id 去重"),
+    (("审核", "审批", "驳回"), "service.py",
+     ["approve()", "reject()"], "非法状态流转被拒",
+     "状态机限定合法边"),
+    (("列表", "分页", "搜索", "筛选"), "service.py",
+     ["list_{p}()"], "空结果与越界页不报错",
+     "参数边界收紧，返回总数"),
+    (("导入", "导出"), "service.py",
+     ["import_rows()", "export_rows()"], "格式错误有明确提示",
+     "逐行校验后入库"),
+    (("权限", "角色", "越权"), "security.py",
+     ["check_permission()"], "越权请求被拒",
+     "按角色与资源判定"),
+    (("日志", "审计", "留痕"), "audit.py",
+     ["log_event()"], "事件字段完整、可按条件查询",
+     "只追加不改写"),
+    (("通知", "推送", "消息"), "notify.py",
+     ["send_notice()"], "发送失败有重试与记录",
+     "失败落库，可重放"),
+    (("缓存",), "cache.py",
+     ["get_cache()", "set_cache()"], "命中、失效都符合预期",
+     "带 TTL 与显式失效"),
+    (("定时", "调度", "重试"), "jobs.py",
+     ["run_job()"], "重复执行不产生重复数据",
+     "带幂等键"),
+    (("上传", "文件"), "storage.py",
+     ["save_file()"], "类型与大小被校验",
+     "白名单 + 大小上限"),
+    (("清理", "过期", "保留"), "jobs.py",
+     ["purge_expired()"], "过期数据被清掉，未过期保留",
+     "按时间阈值扫描"),
+    (("模型", "字段", "实体", "表结构"), "models.py",
+     ["class {cls}", "validate_{s}()"], "非法字段被拒",
+     "数据类 + 校验函数"),
+]
+
+
+def _brief(text, limit=80):
+    """单行摘要：去掉换行与多余空白，超长截断并加省略号。"""
+    line = re.sub(r"\s+", " ", str(text or "")).strip()
+    return line if len(line) <= limit else line[:limit - 1] + "…"
+
+
+def _clauses(text):
+    """把目标拆成可执行的小句：逗号/分号/句号/“并且”切开，去掉序号与空白。"""
+    parts = re.split(r"[，,；;。\n]+|(?:并且|同时|以及)", str(text or ""))
+    out = []
+    for p in parts:
+        p = p.strip(" \t\u3000·、0123456789.（）()")
+        if len(p) >= 2 and p not in out:
+            out.append(p)
+    return out
+
+
+def _cap_of(clause, hint=""):
+    """小句 → 能力条目。
+
+    同一个词可能命中多条（“登录日志”既能算登录也能算审计），所以先看
+    模块名里有没有这个词——模块叫“安全审计”时，日志优先于登录。
+    """
+    low = clause.lower()
+    hint_low = (hint or "").lower()
+    best, best_key = None, None
+    for item in CAPABILITIES:
+        for k in item[0]:
+            k_low = k.lower()
+            if k_low not in low:
+                continue
+            pos = [hint_low.index(x) for x in item[0] if x in hint_low]
+            key = (1 if pos else 0, -(min(pos) if pos else 10 ** 6),
+                   -low.index(k_low), len(k_low))
+            if best_key is None or key > best_key:
+                best, best_key = item, key
+    return best
+
+
+def _impl_steps(module, role, acceptance, has_data=False, has_api=False, profile=None):
+    """功能实现类任务的子步骤：从“这个模块要做什么”拆，不套固定模板。
+
+    - 每个小句一步，标题就是那句话，做到哪写到哪；
+    - 命中能力词表时给出落点文件、计划符号、判定标准；
+    - 测试不在这里做（单元测试是后面测试节点的事），
+      已经单独拆出数据任务/接口任务时，这里也不重复建表、写路由。
+    """
+    cn, single, plural = _entity_of(module)
+    slug = _module_slug(module)
+    svc = "src/%s/service.py" % slug
+    api = "src/api/%s.py" % slug
+    cls = "".join(part.capitalize() for part in single.split("_"))
+
+    if role != "后端" or (profile or {}).get("project_type") == "frontend_static":
+        files = _impl_files(module, role, profile)
+        view = files[0]
+        css = files[1] if len(files) > 1 else files[0]
+        frontend_static = (profile or {}).get("project_type") == "frontend_static"
+        interaction_how = (
+            "在 %s 实现并导出可独立测试的本地业务函数，由 mount(root) 接入 DOM；"
+            "输入、返回值和错误分支逐条满足验收，压缩/处理必须在浏览器本地完成，"
+            "禁止 fetch/XHR 上传或依赖后端" % view
+            if frontend_static else "写 %s：渲染、事件、异常提示" % view)
+        return [{"title": "搭%s的页面结构" % cn, "how": "写 %s：骨架、空态、加载态" % css,
+                 "file": css, "symbols": [], "assertion": "页面能打开且结构完整",
+                 "est_lines": 40},
+                {"title": "接%s的数据与交互" % cn, "how": interaction_how,
+                 "file": view,
+                 "symbols": (["mount(root)", "可独立测试的本地业务函数"]
+                             if frontend_static else []),
+                 "assertion": "交互有反馈，异常态可见",
+                 "est_lines": 40}]
+
+    goal = module.get("goal") or ""
+    clauses = _clauses(goal)[:5] or [module.get("name") or "业务逻辑"]
+    steps, used_models = [], False
+    hint = module.get("name") or ""
+    for clause in clauses:
+        cap = _cap_of(clause, hint)
+        if cap:
+            fname = cap[1]
+            used_models = used_models or fname == "models.py"
+            steps.append({
+                "title": _brief(clause, 40),
+                "how": cap[4],
+                "file": "src/%s/%s" % (slug, fname),
+                "symbols": [s.replace("{s}", single).replace("{p}", plural) for s in cap[2]],
+                "assertion": cap[3],
+                "est_lines": 25,
+            })
+        else:
+            steps.append({"title": _brief(clause, 40),
+                          "how": "写 %s：把这条行为落成函数，入参、返回值、失败分支写清楚" % svc,
+                          "file": svc, "symbols": [], "assertion": _brief(clause, 40),
+                          "est_lines": 25})
+    if not has_data and not used_models:
+        steps.insert(0, {"title": "定义%s的数据结构" % cn,
+                         "how": "写 src/%s/models.py：数据类 + 字段校验" % slug,
+                         "file": "src/%s/models.py" % slug,
+                         "symbols": ["class %s" % cls, "validate_%s()" % single],
+                         "assertion": "字段与规格一致，非法输入被拒",
+                         "est_lines": 25})
+    if not has_api:
+        steps.append({"title": "接通%s的调用入口" % cn,
+                      "how": "写 %s：入参校验 → 调服务 → 统一返回体" % api,
+                      "file": api, "symbols": ["POST /api/%s" % plural],
+                      "assertion": "成功与失败两类返回结构一致",
+                      "est_lines": 30})
+    if len(steps) < 2:
+        steps.append({"title": "补齐%s的失败分支" % cn,
+                      "how": "写 %s：把拒绝、未找到、冲突各类错误码补齐" % svc,
+                      "file": svc, "symbols": ["handle_error()"],
+                      "assertion": "失败路径都有明确错误码", "est_lines": 15})
+    return steps
+
+
+def _test_steps(module, acceptance, profile=None):
+    """测试节点：一条验收条款一条用例，最后统一跑一遍。"""
+    slug = _module_slug(module)
+    node_test = (profile or {}).get("test_runner") == "node"
+    test = ("tests/%s.test.mjs" % slug if node_test else "tests/test_%s.py" % slug)
+    steps = []
+    for i, a in enumerate((acceptance or [])[:6]):
+        case_id = ("AC-%d" % (i + 1) if node_test else "test_ac%d_case" % (i + 1))
+        steps.append({"title": "用例 AC-%d：%s" % (i + 1, _brief(a, 40)),
+                      "how": (("写 %s：test('AC-%d ...', ...)；使用 node:test 与 "
+                               "node:assert，只断言这一条") % (test, i + 1)
+                              if node_test else
+                              "写 %s::%s，上方标注 # acceptance: AC-%d，只断言这一条"
+                              % (test, case_id, i + 1)),
+                      "file": test, "symbols": [case_id if node_test else case_id + "()"],
+                      "acceptance_id": "AC-%d" % (i + 1),
+                      "assertion": str(a)[:80], "est_lines": 12})
+    if not steps:
+        steps = [{"title": "用例：正常路径",
+                  "how": (("写 %s：node:test 正常路径") if node_test else
+                          ("写 %s::test_ok")) % test,
+                  "file": test, "symbols": ["smoke" if node_test else "test_ok()"], "assertion": "主流程通过",
+                  "est_lines": 15},
+                 {"title": "用例：异常路径",
+                  "how": (("写 %s：node:test 异常路径") if node_test else
+                          ("写 %s::test_bad")) % test,
+                  "file": test, "symbols": ["bad input" if node_test else "test_bad()"], "assertion": "错误处理正确",
+                  "est_lines": 15}]
+    steps.append({"title": "运行测试并记录证据",
+                  "how": (("node --test %s，把通过/失败/跳过数写进产物" % test)
+                          if node_test else
+                          "python -m pytest -q，把通过/失败/跳过数写进产物"),
+                  "file": test, "symbols": [], "assertion": "退出码 0 且用例数大于 0",
+                  "est_lines": 0})
+    return steps
+
+
+def _review_steps(module, acceptance):
+    """评审节点：一条验收条款核对一项，最后给结论。"""
+    steps = [{"title": "核对：%s" % _brief(a, 36),
+              "how": "读实现与用例，标出未满足项与证据位置",
+              "assertion": str(a)[:60]} for a in (acceptance or [])[:5]]
+    steps.append({"title": "检查代码质量",
+                  "how": "重复逻辑、异常处理、硬编码、越界与注入风险"})
+    steps.append({"title": "给出评审结论", "how": "pass/fail + 阻塞问题清单，必须可执行"})
+    return steps
+
+
+def _design_steps(module, acceptance, profile=None):
+    """设计节点：把模块目标翻成接口/字段/错误码约定，不写实现。"""
+    slug = _module_slug(module)
+    doc = "docs/design-%s.md" % slug
+    frontend = (profile or {}).get("project_type") == "frontend_static"
+    steps = [{"title": "约定「%s」的%s" % (_brief(c, 34),
+                                             "模块输入输出" if frontend else "接口与字段"),
+              "how": ("写 %s：浏览器事件、模块函数、输入输出与异常状态" % doc
+                      if frontend else "写 %s：请求/响应字段、类型、必填项" % doc),
+              "file": doc, "assertion": "字段与规格一致，无遗漏"}
+             for c in (_clauses(module.get("goal"))[:3] or [module.get("name") or "模块"])]
+    steps.append({"title": "定义错误处理与返回结构",
+                  "how": (("写 %s：成功、无效图片、浏览器不支持、压缩失败的界面状态" % doc)
+                          if frontend else
+                          ("写 %s：成功/参数错误/冲突/未授权各自的码与体" % doc)),
+                  "file": doc, "assertion": "每个失败分支都有唯一错误码"})
+    steps.append({"title": "对齐 %d 条验收条款" % len(acceptance or []),
+                  "how": "逐条标注由哪个接口或字段满足，缺口单列"})
+    return steps
+
+
+def _steps_for(kind, module, role, acceptance, has_data=False, has_api=False, profile=None):
+    """把任务拆成子步骤：每一步都写清"做什么 + 怎么做"，实现类尽量落到符号。"""
+    slug = _module_slug(module)
+    if kind == "foundation":
+        if (profile or {}).get("project_type") == "frontend_static":
+            return [
+                {"title": "声明前端工程与测试命令", "file": "package.json",
+                 "how": "写合法 JSON：type=module，scripts.test=node --test"},
+                {"title": "建立浏览器单页入口", "file": "index.html",
+                 "how": "写可直接打开的 HTML，加载 src/app.js 与 src/styles.css"},
+                {"title": "建立前端启动模块", "file": "src/app.js",
+                 "how": "使用 ES module 装配各功能模块，不调用后端 API"},
+                {"title": "建立基础样式", "file": "src/styles.css",
+                 "how": "写布局、状态提示、响应式和可访问性基础样式"},
+                {"title": "写本地运行说明", "file": "README.md",
+                 "how": "说明如何打开页面以及如何运行 node --test"},
+            ]
+        return [{"title": "建立目录与运行入口", "how": "创建 src/、tests/ 目录与 README，给出启动命令"},
+                {"title": "建立测试基线", "how": "python -m pytest -q 能跑起来（哪怕只有 1 条用例）"}]
+    if kind == "design":
+        return _design_steps(module, acceptance, profile)
+    if kind == "implementation":
+        return _impl_steps(module, role, acceptance, has_data, has_api, profile)
+    if kind == "verification":
+        return _test_steps(module, acceptance, profile)
+    if kind == "review":
+        return _review_steps(module, acceptance)
+    if kind == "integration":
+        if (profile or {}).get("project_type") == "frontend_static":
+            return [{"title": "加载完整单页入口",
+                     "how": "确认 index.html 能加载 src/app.js 与各功能 ES module"},
+                    {"title": "验证本地处理与下载链路",
+                     "how": "使用 Node 测试可执行的纯函数，并人工核对浏览器无上传请求"},
+                    {"title": "全量回归",
+                     "how": "node --test 执行全部 *.test.mjs 并记录通过数"}]
+        return [{"title": "装配各模块入口", "how": "确认一份入口能同时加载所有模块的接口"},
+                {"title": "端到端跑主流程", "how": "按第一个模块的目标串一条完整链路"},
+                {"title": "全量回归", "how": "python -m pytest -q 跑一遍，对比改动前后"}]
+    if kind == "delivery":
+        return [{"title": "写运行说明", "how": "启动命令、端口、依赖版本"},
+                {"title": "写配置项说明", "how": "环境变量、数据目录、默认值"},
+                {"title": "列出已知风险与回滚", "how": "遗留问题、影响范围、怎么退回上一版"}]
+    return [{"title": "执行任务", "how": "按验收标准完成"}]
+
+
+ENDPOINT_RE = re.compile(r"\b(GET|POST|PUT|PATCH|DELETE)\s+(/api/[\w/{}\-.:]+)", re.I)
+TABLE_HEAD_RE = re.compile(r"^\*\*\s*([A-Za-z_][\w]*)\s+([^*]{1,20}?表)\s*\*\*", re.M)
+ENDPOINT_OWNER_ALIASES = {
+    "auth": "认证 登录 用户", "login": "登录 认证 用户",
+    "users": "用户 账号", "items": "物品 商品",
+    "tasks": "任务", "audits": "审计 记录 日志",
+    "trades": "交易 订单", "messages": "消息 会话",
+    "reports": "举报 审核", "reviews": "评价 评审",
+    "health": "健康检查 基础支撑",
+}
+
+def _bigrams(text):
+    text = re.sub(r"[\s，,。.;；:：()（）\[\]/、*_`|-]+", "", text or "")
+    return {text[i:i + 2] for i in range(len(text) - 1)}
+
+
+BOLD_HEAD_RE = re.compile(r"^\*\*\s*([^*]{1,30}?)\s*\*\*\s*$")
+
+
+def _doc_profile(spec):
+    """从规格正文里抽"能变成任务"的证据：接口、数据表、模块细节段。
+
+    这是"节点会随文档变"的关键：没有接口的规格不会凭空长出接口任务；
+    文档里写了几张表、几个接口，任务里就能看到对应的工作项。
+    """
+    body = spec.get("body") or ""
+    endpoints = []
+    recent = ""
+    for line in body.splitlines():
+        mb = BOLD_HEAD_RE.match(line.strip())
+        if mb:
+            recent = mb.group(1)
+        for m in ENDPOINT_RE.finditer(line):
+            path = m.group(2).rstrip(".,;")
+            item = (m.group(1).upper(), path)
+            if item not in [(e[0], e[1]) for e in endpoints]:
+                endpoints.append(item + (recent or path.split("/")[-1],))
+    tables = []
+    for m in TABLE_HEAD_RE.finditer(body):
+        tables.append((m.group(1), m.group(2)))
+    sections = {}
+    for level, head, lines in _doc_sections(body):
+        sections[head] = "\n".join(lines)[:4000]
+    return {"endpoints": endpoints[:12], "tables": tables[:10], "sections": sections}
+
+
+def _doc_sections(text):
+    """(level, title, lines) —— 只需要标题与紧随其后的正文。"""
+    out, cur = [], None
+    for line in text.splitlines():
+        m = re.match(r"^(#{1,6})\s+(.*\S)\s*$", line)
+        if m:
+            cur = (len(m.group(1)), m.group(2).strip(), [])
+            out.append(cur)
+        elif cur is not None:
+            cur[2].append(line)
+    return out
+
+
+def _owner_of(label, modules):
+    """这个接口/表属于哪个模块：模块名命中权重 2，目标描述命中权重 1。"""
+    if not modules:
+        return None
+    lb = _bigrams(label)
+    best, score = None, 0
+    for m in modules:
+        sc = (2 * len(lb & _bigrams(m.get("name") or ""))
+              + len(lb & _bigrams(m.get("goal") or "")))
+        if sc > score:
+            best, score = m, sc
+    return best if score >= 1 else None
+
+
+def _endpoint_owner_label(label, path):
+    """给英文 REST 路径补中文语义，避免 audits 被错误归到第一个模块。"""
+    tokens = [part.lower() for part in re.split(r"[/{}_.:-]+", path or "") if part]
+    aliases = [ENDPOINT_OWNER_ALIASES[token]
+               for token in tokens if token in ENDPOINT_OWNER_ALIASES]
+    return " ".join([str(label or ""), str(path or "")] + aliases)
+
+
+def _claim(label, modules, used):
+    """一个接口/表只能归一个模块：已经认领过的不再重复分给别的模块。"""
+    owner = _owner_of(label, modules)
+    if owner is None or owner["id"] in used:
+        return None
+    used.add(owner["id"])
+    return owner
+
+
+def _endpoint_label(method, path):
+    return "%s %s" % (method, path)
+
+
+def _step_target_file(task, step, step_index):
+    files = [str(p).replace("\\", "/").strip() for p in (task.get("files") or []) if p]
+    explicit = []
+    for key in ("file", "path"):
+        if step.get(key):
+            explicit.append(str(step[key]).replace("\\", "/").strip())
+    explicit.extend(str(p).replace("\\", "/").strip() for p in (step.get("files") or []) if p)
+    description = " ".join(str(step.get(k) or "") for k in ("title", "how"))
+    explicit.extend(re.findall(r"(?:[\w.-]+/)*[\w.-]+\.(?:py|js|ts|tsx|jsx|html|css|json|md|sql)", description))
+    for path in explicit:
+        if path in files:
+            return path
+    if files:
+        return files[min(step_index, len(files) - 1)]
+    return ""
+
+
+def _valid_run_id(run_id):
+    """运行编号只允许字母数字与 ._-，防止把 ../ 拼进工作区路径。"""
+    text = str(run_id or "")
+    return bool(re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]*$", text)) and ".." not in text
+
+
+def _workspace_path(ws_dir, rel):
+    """把任务里的相对路径解析到运行工作区内；越界或路径非法时返回空串（不判断文件是否存在）。"""
+    if not ws_dir or not rel:
+        return ""
+    root = os.path.realpath(ws_dir)
+    parts = [p for p in str(rel).replace("\\", "/").split("/") if p not in ("", ".")]
+    if not parts or any(p == ".." for p in parts) or re.match(r"^[A-Za-z]:", parts[0]):
+        return ""
+    target = os.path.realpath(os.path.join(root, *parts))
+    if target != root and not target.startswith(root + os.sep):
+        return ""
+    return target
+
+
+def _preview_cache_file(run_id, task_id, step_index, target):
+    """一条子步骤的生成结果缓存路径：同一次运行、同一个子步骤只生成一次。"""
+    key = "%s__%s__%s" % (task_id, step_index, str(target).replace("/", "_"))
+    key = re.sub(r"[^\w.\-]", "_", key)
+    run_key = re.sub(r"[^\w.\-]", "_", str(run_id or "draft"))
+    return os.path.join(PREVIEW_CACHE_DIR, run_key, key)
+
+
+def _preview_file_cache(run_id, task_id, target):
+    """一个任务文件的整份代码缓存：子步骤预览直接从这里切片，不需要再调模型。"""
+    key = "%s__file__%s" % (task_id, str(target).replace("/", "_"))
+    key = re.sub(r"[^\w.\-]", "_", key)
+    run_key = re.sub(r"[^\w.\-]", "_", str(run_id or "draft"))
+    return os.path.join(PREVIEW_CACHE_DIR, run_key, key)
+
+
+def _write_cache_file(path, text):
+    """原子写缓存：预览与后台预生成并发时，读到的永远是完整文件。"""
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "wb") as f:
+            f.write(text.encode("utf-8"))
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        return False
+
+
+def _read_text(path):
+    """读文本文件；不存在或读失败返回 None（空文件返回 ""）。"""
+    if not path or not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            return fh.read()
+    except OSError:
+        return None
+
+
+def _write_text(path, text):
+    """原子写文本：先写 .tmp 再替换，审核时不会读到写了一半的文件。"""
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        return False
+
+
+HISTORY_DIR = os.path.join(DATA_DIR, "file_history")
+
+
+def _history_version_path(run_id, round_no, rel):
+    """某一轮修改前的文件快照：data/file_history/<run>/v<round>/<rel>。"""
+    run_key = re.sub(r"[^\w.\-]", "_", str(run_id or "draft"))
+    parts = [p for p in str(rel).replace("\\", "/").split("/") if p not in ("", ".")]
+    if not parts or any(p == ".." for p in parts):
+        return ""
+    return os.path.join(HISTORY_DIR, run_key, "v%d" % max(1, int(round_no or 1)), *parts)
+
+
+def _latest_history_text(run_id, rel):
+    """返回（版本号, 文本）：这个文件最近一次修改前的内容。"""
+    run_key = re.sub(r"[^\w.\-]", "_", str(run_id or "draft"))
+    root = os.path.join(HISTORY_DIR, run_key)
+    if not os.path.isdir(root):
+        return 0, ""
+    versions = []
+    for name in os.listdir(root):
+        m = re.match(r"^v(\d+)$", name)
+        if m:
+            versions.append(int(m.group(1)))
+    for ver in sorted(versions, reverse=True):
+        text = _read_text(os.path.join(root, "v%d" % ver, *str(rel).replace("\\", "/").split("/")))
+        if text is not None:
+            return ver, text
+    return 0, ""
+
+
+# 逐步骤审核：未通过的代码先放在 staging，通过后才合并进工作区（物理文件）
+STAGING_DIR = os.path.join(DATA_DIR, "staging")
+
+
+def _staging_path(run_id, rel):
+    run_key = re.sub(r"[^\w.\-]", "_", str(run_id or "draft"))
+    parts = [p for p in str(rel).replace("\\", "/").split("/") if p not in ("", ".")]
+    if not parts or any(p == ".." for p in parts):
+        return ""
+    return os.path.join(STAGING_DIR, run_key, *parts)
+
+
+# 代码预生成：运行开始时在后台把每个任务文件按模型生成一次，之后查看代码直接命中缓存
+PREFETCH = {}
+PREFETCH_LOCK = threading.Lock()
+MAX_PREFETCH_FILES = 60
+
+
+def _prefetch_status(run_id):
+    if not run_id:
+        return None
+    with PREFETCH_LOCK:
+        state = PREFETCH.get(run_id)
+        return dict(state) if state else None
+
+
+def _prefetch_targets(definition):
+    """按任务挑出要预生成的文件：优先子步骤显式声明的落点，其余任务文件次之。"""
+    items, seen = [], set()
+    for task in (definition.get("tasks") or []):
+        files = [str(f) for f in (task.get("files") or []) if str(f).strip()]
+        if not files:
+            continue
+        targets = []
+        for step in (task.get("steps") or []):
+            name = str((step or {}).get("file") or "").strip()
+            if name in files and name not in targets:
+                targets.append(name)
+        for name in files:
+            if name not in targets:
+                targets.append(name)
+        for name in targets[:6]:
+            key = (str(task.get("id")), name)
+            if key in seen:
+                continue
+            seen.add(key)
+            items.append((task, name))
+    return items[:MAX_PREFETCH_FILES]
+
+
+def _prefetch_worker(run_id, items, ai_by_task):
+    state = PREFETCH.get(run_id)
+    if not state:
+        return
+    ws_dir = state.get("workspace") or ""
+    while True:
+        with PREFETCH_LOCK:
+            if state.get("cancelled"):
+                break
+            index = state.get("cursor", 0)
+            if index >= len(items):
+                break
+            state["cursor"] = index + 1
+            task, target = items[index]
+            state["current"] = "%s · %s" % (task.get("id"), target)
+        try:
+            cache = _preview_file_cache(run_id, str(task.get("id")), target)
+            file_path = _workspace_path(ws_dir, target) if ws_dir else ""
+            if (file_path and os.path.isfile(file_path)) or os.path.isfile(cache):
+                with PREFETCH_LOCK:
+                    state["done"] += 1
+                continue
+            ai_id = ai_by_task.get(str(task.get("id"))) or None
+            try:
+                code = _generate_step_code(
+                    task,
+                    {"title": task.get("title") or "", "how": task.get("how") or ""},
+                    target, ai_id)
+            except llm_client.LLMNotConfigured:
+                if not ai_id:
+                    raise
+                # 指定 AI 没配好时退回默认接入点，别让整个任务组都预生成失败
+                code = _generate_step_code(
+                    task,
+                    {"title": task.get("title") or "", "how": task.get("how") or ""},
+                    target, None)
+            _write_cache_file(cache, code)
+            with PREFETCH_LOCK:
+                state["done"] += 1
+            if ENGINE.run.get("run_id") == run_id:
+                with ENGINE.lock:
+                    ENGINE._emit("preview.ready", None, "代码已预生成：%s" % target)
+        except Exception as exc:                    # 单个文件失败不影响其它文件
+            with PREFETCH_LOCK:
+                state["failed"] += 1
+                state["last_error"] = str(exc)[:200]
+    with PREFETCH_LOCK:
+        state["workers_left"] = int(state.get("workers_left") or 1) - 1
+        if state["workers_left"] <= 0:
+            state["state"] = "done"
+            state["current"] = ""
+
+
+def _prefetch_start(run_id, definition, workspace, ai_by_task):
+    items = _prefetch_targets(definition or {})
+    with PREFETCH_LOCK:
+        existing = PREFETCH.get(run_id)
+        if existing and existing.get("state") == "running":
+            return dict(existing)
+        workers = min(2, len(items)) or 1
+        state = {"state": "running", "total": len(items), "done": 0, "failed": 0,
+                 "current": "", "workspace": workspace, "run_id": run_id,
+                 "started_at": time.time(), "cancelled": False, "last_error": "",
+                 "cursor": 0, "workers_left": workers}
+        if not items:
+            state["state"] = "done"
+            state["workers_left"] = 0
+        PREFETCH[run_id] = state
+    for _ in range(workers if items else 0):
+        threading.Thread(target=_prefetch_worker,
+                         args=(run_id, items, dict(ai_by_task or {})),
+                         daemon=True).start()
+    return _prefetch_status(run_id)
+
+
+def _prefetch_cancel(run_id):
+    with PREFETCH_LOCK:
+        state = PREFETCH.get(run_id)
+        if state:
+            state["cancelled"] = True
+
+
+def _attach_symbols(payload, code, target):
+    """给代码预览响应挂上符号索引：前端据此按符号查看，同时保留整文件。"""
+    try:
+        info = symbol_index.split_symbols(code, target)
+        syms = info.get("symbols") or []
+        payload["symbols"] = syms
+        payload["strategy"] = info.get("strategy") or "none"
+        payload["symbol_confidence"] = info.get("confidence") or "none"
+        payload["symbol_note"] = info.get("note") or ""
+        payload["granularity"] = "symbol" if syms else "file"
+    except Exception as exc:            # 切分失败不能挡住看代码
+        payload["symbols"] = []
+        payload["strategy"] = "none"
+        payload["symbol_confidence"] = "none"
+        payload["symbol_note"] = "符号切分失败：%s" % exc
+        payload["granularity"] = "file"
+    return payload
+
+
+def _norm_symbol_name(name):
+    """把「class User」「create_user()」「POST /api/register」都收敛成可比较的名字。"""
+    text = str(name or "").strip().lower()
+    text = re.sub(r"\((.*?)\)", " ", text)
+    text = text.split("/")[-1]
+    text = re.sub(r"\b(post|get|put|patch|delete|class|def|function|func|fn|struct|"
+                  r"interface|type|export|public|private|static|async|const|let|var)\b",
+                  " ", text)
+    text = re.sub(r"[^a-z0-9_]+", " ", text)
+    return re.sub(r"[^a-z0-9]+", "", text)
+
+
+def _step_code_slice(step, code, symbols):
+    """按子步骤计划产出的符号，从整份代码里切出这一步对应的片段。"""
+    planned = [_norm_symbol_name(s) for s in (step.get("symbols") or [])]
+    planned = [p for p in planned if p]
+    if not planned or not symbols:
+        return None
+    hits = []
+    for sym in symbols:
+        name = _norm_symbol_name(sym.get("name"))
+        if not name:
+            continue
+        for want in planned:
+            if name == want or (len(want) >= 3 and want in name) \
+                    or (len(name) >= 3 and name in want):
+                hits.append(sym)
+                break
+    if not hits:
+        return None
+    lines = code.split("\n")
+    start = min(int(s.get("start") or 1) for s in hits)
+    end = max(int(s.get("end") or start) for s in hits)
+    start = max(1, start)
+    end = min(len(lines), end)
+    if end < start:
+        return None
+    return {"code": "\n".join(lines[start - 1:end]), "start": start, "end": end,
+            "names": [str(s.get("name") or "") for s in hits]}
+
+
+def _preview_payload(payload, step, code, target, whole=False):
+    """子步骤默认只返回这一步的代码；whole=1 时才返回整份文件。"""
+    payload = _attach_symbols(payload, code, target)
+    sliced = None if whole else _step_code_slice(step, code, payload.get("symbols") or [])
+    if sliced:
+        payload["code"] = sliced["code"]
+        payload["slice"] = {"start": sliced["start"], "end": sliced["end"],
+                            "names": sliced["names"]}
+        payload["granularity"] = "symbol"
+    else:
+        payload["slice"] = None
+        payload["granularity"] = "file"
+    return payload
+
+
+def _strip_fences(text):
+    """剥离 Markdown 代码围栏。围栏不配对时返回空串，由调用方报错，绝不把脏代码落盘。"""
+    raw = (text or "").strip()
+    if not raw:
+        return ""
+    blocks = re.findall(r"```[a-zA-Z0-9_+.-]*[ \t]*\r?\n(.*?)```", raw, re.S)
+    if blocks:
+        return "\n".join(b.strip("\n") for b in blocks).strip()
+    if "```" in raw:
+        return ""
+    return raw
+
+
+def _normalize_generated_code(target, text):
+    """去掉 JSON 源码前偶发的裸语言标签；其他内容保持原样严格校验。"""
+    code = _strip_fences(text)
+    if str(target or "").lower().endswith(".json"):
+        code = re.sub(r"^json\s*\r?\n(?=\s*[\{\[])", "", code,
+                      count=1, flags=re.I)
+    return code
+
+
+def _syntax_error(target, code):
+    """Python 用 ast、JavaScript 用 Node --check 做落盘前语法自检。"""
+    lower = str(target or "").lower()
+    if lower.endswith(".py"):
+        try:
+            ast.parse(code)
+        except SyntaxError as exc:
+            return "第 %s 行：%s" % (exc.lineno or "?", exc.msg)
+    elif lower.endswith((".js", ".mjs", ".cjs")):
+        try:
+            proc = subprocess.run(
+                ["node", "--check", "--input-type=module"], input=str(code or ""),
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, encoding="utf-8", errors="replace", timeout=15,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            return "无法执行 JavaScript 语法检查：%s" % exc
+        if proc.returncode:
+            detail = next((line.strip() for line in (proc.stdout or "").splitlines()
+                           if "SyntaxError:" in line), "JavaScript 语法错误")
+            return detail
+    elif lower.endswith(".json"):
+        try:
+            json.loads(str(code or ""))
+        except ValueError as exc:
+            return "JSON 格式错误：%s" % exc
+    return ""
+
+
+def _javascript_module_runtime_error(target, code):
+    """用 Node 导入候选源码，捕获语法检查发现不了的模块初始化错误。
+
+    临时文件放在目标文件同目录，保证相对 import 仍按原路径解析；只检查
+    候选文件，不执行浏览器入口或启动 HTTP 服务。
+    """
+    lower = str(target or "").lower()
+    if not lower.endswith((".js", ".mjs")):
+        return ""
+    folder = os.path.dirname(os.path.abspath(target)) or "."
+    temp_path = ""
+    try:
+        os.makedirs(folder, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", newline="\n",
+                prefix=".autflow-check-", suffix=".mjs",
+                dir=folder, delete=False) as stream:
+            stream.write(str(code or ""))
+            temp_path = stream.name
+        script = ("import { pathToFileURL } from 'node:url'; "
+                  "await import(pathToFileURL(process.argv[1]).href);")
+        proc = subprocess.run(
+            ["node", "--input-type=module", "-e", script, temp_path],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            encoding="utf-8", errors="replace", timeout=15,
+        )
+        if proc.returncode:
+            output = proc.stdout or ""
+            # 这些浏览器全局在 Node 下本来就不存在；它们在模块顶层的使用
+            # 不等于拼接错误，真实页面运行时仍由浏览器提供。
+            if (re.search(r"\b(?:document|window|FileReader|navigator|localStorage|"
+                          r"sessionStorage|HTMLElement) is not defined\b", output)
+                    or re.search(r"Unknown file extension ['\"]\.css['\"]", output)):
+                return ""
+            detail = output.strip().splitlines()
+            error_line = next((line.strip() for line in reversed(detail)
+                               if re.search(r"(?:ReferenceError|TypeError|SyntaxError|Error):",
+                                            line)), "")
+            return "JavaScript 模块初始化失败：%s" % (
+                (error_line or (detail[-1] if detail else "Node 导入失败"))[:240])
+    except (OSError, subprocess.SubprocessError) as exc:
+        return "无法执行 JavaScript 模块运行检查：%s" % exc
+    finally:
+        if temp_path:
+            try:
+                os.remove(temp_path)
+            except OSError:
+                pass
+    return ""
+
+
+_STDLIB_NAMES = {
+    "os", "sys", "re", "json", "time", "datetime", "hashlib", "hmac", "uuid", "random",
+    "typing", "collections", "itertools", "functools", "math", "base64", "secrets",
+    "pathlib", "dataclasses", "enum", "abc", "logging", "sqlite3", "http", "urllib",
+    "unittest", "pytest", "asyncio", "threading", "subprocess", "shutil", "tempfile",
+    "contextlib", "decimal", "string", "copy", "traceback", "inspect", "types",
+    "fastapi", "pydantic", "sqlalchemy", "flask", "requests", "jwt", "bcrypt",
+}
+
+
+def _defined_names(code):
+    """文件里已经定义/导入的名字，用于判断缺不缺 import。"""
+    names = set()
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return names
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, ast.Assign):
+            for t in node.targets:
+                if isinstance(t, ast.Name):
+                    names.add(t.id)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for a in node.names:
+                names.add(a.asname or a.name.split(".")[0])
+    return names
+
+
+def _module_path(rel):
+    """src/m1/models.py → src.m1.models"""
+    parts = [p for p in str(rel or "").replace("\\", "/").split("/") if p]
+    if parts and parts[-1].endswith(".py"):
+        parts[-1] = parts[-1][:-3]
+    if parts and parts[-1] == "__init__":
+        parts = parts[:-1]
+    return ".".join(parts)
+
+
+def _auto_import(code, target, index):
+    """把片段里用到、但既没定义也没导入的已知符号补上 import。
+
+    index: {符号名: 相对文件路径}，只包含工作区里真实存在的符号，避免瞎猜。
+    """
+    if not str(target or "").lower().endswith(".py"):
+        return code
+    defined = _defined_names(code)
+    used = set()
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return code
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            used.add(node.id)
+    missing = []
+    for name in sorted(used - defined - _STDLIB_NAMES):
+        rel = index.get(name)
+        if not rel or rel == target:
+            continue
+        module = _module_path(rel)
+        if not module:
+            continue
+        missing.append((module, name))
+    if not missing:
+        return code
+    lines = code.splitlines()
+    head = ["from %s import %s" % (m, n) for m, n in sorted(set(missing))]
+    # 插在模块 docstring 之后，保持文件头整洁
+    at = 0
+    if lines and lines[0].lstrip().startswith(('"""', "'''")):
+        quote = lines[0].lstrip()[:3]
+        at = 1
+        while at < len(lines) and quote not in lines[at]:
+            at += 1
+        at = min(at + 1, len(lines))
+    block = head + ([""] if at < len(lines) else [])
+    return "\n".join(lines[:at] + block + lines[at:])
+
+
+def _append_snippet(text, snippet):
+    body = (text or "").rstrip()
+    piece = (snippet or "").strip("\n")
+    if not body:
+        return piece + "\n"
+    return body + "\n\n\n" + piece + "\n"
+
+
+def _replace_range(text, start, end, snippet):
+    """把 1 起闭区间的代码替换成 snippet。"""
+    lines = (text or "").splitlines()
+    if start < 1 or end < start or start > len(lines):
+        return ""
+    new = lines[:start - 1] + (snippet or "").strip("\n").splitlines() + lines[end:]
+    return "\n".join(new) + "\n"
+
+
+STEP_LANG = {".py": "python", ".js": "javascript", ".ts": "typescript",
+             ".java": "java", ".go": "go", ".sql": "sql", ".rb": "ruby",
+             ".php": "php", ".cs": "csharp", ".rs": "rust", ".vue": "vue"}
+
+
+def _generate_step_code(task, step, target, ai_id=None, prior="", feedback="",
+                        previous="", mode="file", workspace=None,
+                        design_context=""):
+    """让模型生成一段代码。
+
+    mode="snippet"：只生成当前子步骤的片段，prompt 里带上同文件已生成的代码、
+    上一步的错误代码和人工反馈，并强约束“不越权写别的子步骤”。
+    """
+    conf = SETTINGS.spec(ai_id) if ai_id else SETTINGS.data
+    if not (conf.get("base_url") and conf.get("api_key")):
+        raise llm_client.LLMNotConfigured(
+            "还没配置模型：点右上角「模型」填好 base_url 与 API Key，再重试这个子步骤")
+    doing = step.get("what") or step.get("title") or ""
+    how = step.get("how") or ""
+    done = step.get("done_when") or step.get("assertion") or ""
+    symbols = "、".join(str(s) for s in (step.get("symbols") or [])[:6])
+    acceptance = "；".join(str(a) for a in (task.get("acceptance") or [])[:4])
+    ext = os.path.splitext(str(target or ""))[1].lower()
+    lang = STEP_LANG.get(ext, "")
+    interface_context = []
+    if workspace and ext == ".py":
+        target_rel = str(target or "").replace("\\", "/")
+        candidates = [str(path).replace("\\", "/")
+                      for path in (task.get("files") or [])]
+        if target_rel.startswith("src/api/"):
+            module_name = os.path.splitext(os.path.basename(target_rel))[0]
+            module_dir = _workspace_path(workspace, "src/%s" % module_name)
+            if module_dir and os.path.isdir(module_dir):
+                for name in sorted(os.listdir(module_dir)):
+                    if name.endswith(".py"):
+                        candidates.append("src/%s/%s" % (module_name, name))
+        elif target_rel.startswith("src/"):
+            module_dir = os.path.dirname(target_rel)
+            full_dir = _workspace_path(workspace, module_dir)
+            if full_dir and os.path.isdir(full_dir):
+                for name in sorted(os.listdir(full_dir)):
+                    if name.endswith(".py"):
+                        candidates.append(module_dir + "/" + name)
+        seen_interfaces = set()
+        for rel in candidates:
+            rel = rel.replace("\\", "/")
+            if rel == target_rel or rel in seen_interfaces or not rel.endswith(".py"):
+                continue
+            full = _workspace_path(workspace, rel)
+            source = _read_text(full) if full and os.path.isfile(full) else ""
+            if source.strip():
+                seen_interfaces.add(rel)
+                interface_context.append("### %s\n```python\n%s\n```" %
+                                         (rel, source[:5000]))
+            if len(seen_interfaces) >= 4:
+                break
+    interface_text = "\n\n".join(interface_context)
+    interface_rule = (
+        "必须以已生成的相关源码为真实接口契约：调用前核对函数、类、方法是否实际存在；"
+        "若业务模块只提供工厂函数/类方法，必须按其真实构造和方法调用，禁止假定存在同名模块级函数；"
+        "禁止通过修改异常类 __bases__ 等运行时篡改类型继承关系。"
+    )
+    if mode == "snippet":
+        system = ("你是资深工程师。只输出当前子步骤这一段代码，不要整文件、不要解释、"
+                  "不要 Markdown 围栏。不要重复已经存在的代码，也不要实现别的子步骤。")
+        parts = [
+            "目标文件：%s" % target,
+            "任务：%s" % (task.get("title") or ""),
+            "当前子步骤：%s" % doing,
+            "怎么做：%s" % how,
+            "必须产出：%s" % (symbols or "完成该子步骤所需的最小代码"),
+            "局部验收：%s" % (done or acceptance or "无"),
+            "硬性约束：只写这个子步骤；不要写 import 以外的其他子步骤；"
+            "不要输出解释；不要写测试；不超过 60 行。"
+            "同一模块后续片段必须延续已有代码的作用域：DOM 查询结果、按钮等局部变量"
+            "只能在已存在的 mount/init 函数或回调内部使用；事件监听器必须在该函数内注册，"
+            "禁止把引用这些局部变量的语句追加到模块顶层。"
+            "跨包 import（src./app./lib. 开头）只能引用工作区里真实存在的文件，"
+            "不确定就不要 import，直接在本文件实现，严禁臆造模块或函数。",
+            interface_rule,
+        ]
+        if prior.strip():
+            parts.append("同一个文件里已经写好的代码（不要重复，直接复用其中的名字）：\n"
+                         "```%s\n%s\n```" % (lang, prior.strip()[-6000:]))
+        if design_context.strip():
+            parts.append("该模块已审核的设计契约（必须遵守，不要另造接口）：\n"
+                         "```text\n%s\n```" % design_context.strip()[-8000:])
+        if interface_text:
+            parts.append("本任务相关的现有源码接口（只读；调用必须与这些真实定义一致）：\n%s"
+                         % interface_text[-16000:])
+        if previous.strip():
+            parts.append("你上一次为这个子步骤生成的代码（有问题，需要改）：\n"
+                         "```%s\n%s\n```" % (lang, previous.strip()[-4000:]))
+        if feedback.strip():
+            parts.append("人工修改意见（必须逐条落实）：%s" % feedback.strip()[:1500])
+        parts.append("只输出要追加到 %s 的这一段代码。" % target)
+        messages = [{"role": "system", "content": system},
+                    {"role": "user", "content": "\n\n".join(parts)}]
+    else:
+        messages = [
+            {"role": "system", "content": "你是资深工程师。只输出目标文件的完整源码，"
+                                          "不要解释、不要 Markdown 围栏。"},
+            {"role": "user", "content":
+                "目标文件：%s\n任务：%s\n这一步：%s\n怎么做：%s\n验收：%s\n完成标准：%s\n"
+                "%s\n\n%s\n\n"
+                "跨包 import（src./app./lib. 开头）只能引用工作区里真实存在的文件，"
+                "不确定就不要 import，直接在本文件实现，严禁臆造模块或函数。\n\n"
+                "请给出可直接写入 %s 的完整代码。"
+                % (target, task.get("title") or "", doing, how, acceptance, done,
+                   interface_rule, interface_text[-16000:], target)},
+        ]
+    finish = ""
+    saw_reasoning = False
+    for attempt in range(2):
+        if attempt and mode != "snippet":
+            messages = [
+                {"role": "system", "content": "只输出完整源码，不要任何解释。"},
+                {"role": "user", "content": "文件：%s\n要求：%s\n%s\n%s\n%s\n"
+                                            "直接输出文件内容。"
+                                            % (target, doing, how, interface_rule,
+                                               interface_text[-16000:])},
+            ]
+        reply = LLM.chat(messages, timeout=120, temperature=0.2,
+                         max_tokens=16000, ai_id=ai_id)
+        finish = reply.get("finish") or ""
+        if reply.get("reasoning"):
+            saw_reasoning = True
+        content = (reply.get("content") or "").strip()
+        code = _normalize_generated_code(target, content)
+        if not code and content and "```" in content:
+            raise llm_client.LLMError(
+                "E-FORMAT", "模型返回的 Markdown 围栏不完整（finish_reason=%s），已拒绝写入。"
+                            "再点一次重试，或换一个模型。" % (finish or "unknown"))
+        if code and workspace:
+            bad = test_unit.validate_local_imports(code, workspace)
+            if bad:
+                hint = ("你引用的这些模块在工作区里不存在：%s。只能 import 工作区里真实存在的"
+                        "文件对应的模块；没有的就直接在本文件实现，严禁臆造。"
+                        % "、".join(bad[:6]))
+                if attempt == 0:
+                    messages = [
+                        {"role": "system", "content": "只输出完整源码，不要解释。"},
+                        {"role": "user", "content":
+                            "目标文件：%s\n%s\n\n你刚才的代码：\n```\n%s\n```\n"
+                            "请重写这个文件，只使用真实存在的本地模块。"
+                            % (target, hint, code[-4000:])},
+                    ]
+                    continue
+                raise llm_client.LLMError(
+                    "E-FORMAT", "生成的代码引用了工作区不存在的模块：%s" % "、".join(bad[:6]))
+        if code:
+            return code
+    raise llm_client.LLMError(
+        "E-FORMAT", "模型返回了空内容（finish_reason=%s）%s。可以把「模型」里的 max_tokens 调大，"
+                    "或换一个非思考模型再点一次。"
+        % (finish or "unknown",
+           "，只返回了思考内容、没有正文" if saw_reasoning else ""))
+
+
+def decompose_spec(spec):
+    """设计规格 → (tasks, trace, stats)：三级结构（阶段 → 任务 → 子步骤）。
+
+    分解规则（可解释、可复现）：
+      P1 设计：工程骨架打头；P0 或涉及接口/数据模型的模块追加「方案与接口设计」
+      P2 编码：每个模块一条「功能实现」，写明目标文件、技术路线、验收条款
+      P3 测试：每个模块一条「单元测试与回归」，要求 pytest 用例矩阵
+      P4 评审：每个模块一条「代码评审」，对照验收条款给结论
+      P5 交付：集成联调 + 交付清单，收所有分支
+    每条任务都带 what（做什么）/ how（怎么做）/ files（落在哪）/ steps（子步骤），
+    `plan_from_tasks` 再把它们变成 DAG 节点。
+    """
+    modules = [dict(m) for m in (spec.get("modules") or [])]
+    constraints = list(spec.get("constraints") or [])
+    project_profile = _project_profile(spec)
+    frontend_static = project_profile["project_type"] == "frontend_static"
+    trace = []
+
+    if not modules:
+        modules = [{"id": "M1", "name": spec.get("summary") or spec.get("name") or "整体功能",
+                    "goal": "", "priority": "P1", "acceptance": []}]
+        trace.append("规格没有列模块，按整体功能当作单模块处理")
+    trace.append("读取规格「%s」：%d 个模块、%d 条全局约束"
+                 % (spec.get("name") or spec.get("id"), len(modules), len(constraints)))
+    trace.append("技术栈识别：%s / %s / %s"
+                 % (project_profile["project_type"], project_profile["language"],
+                    project_profile["test_runner"]))
+
+    tasks = []
+    seq = [0]
+    spec_rev = int(spec.get("revision") or 1)
+    spec_fingerprint = spec.get("content_hash") or _spec_hash(spec)
+
+    def add(title, module, role, priority, estimate, deps, acceptance=None,
+            kind="implementation", out_schema="code-result-v1", acceptance_sources=None,
+            source_label=None, what="", how="", files=None, steps=None, level=2,
+            part="", test_command=""):
+        seq[0] += 1
+        module_id = module.get("id") if module else ""
+        module_name = module.get("name") if module else ""
+        spec_ref = ("%s/%s" % (spec["id"], module_id)) if module else spec["id"]
+        criteria = list(acceptance or [])
+        source_refs = list(acceptance_sources or [])
+        if len(source_refs) < len(criteria):
+            fallback = source_label or "%s/derived/%s" % (spec_ref, kind)
+            source_refs.extend([fallback] * (len(criteria) - len(source_refs)))
+        phase = PHASE_OF.get(kind, "编码")
+        task = {
+            "id": "T%d" % seq[0],
+            "title": title,
+            "phase": phase,
+            "phase_id": "P%d" % (PHASES.index(phase) + 1),
+            "level": level,
+            "what": what or title,
+            "how": how or "按验收标准实现",
+            "files": list(files or []),
+            "steps": list(steps or _steps_for(
+                kind, module or {}, role, criteria, profile=project_profile)),
+            "module": module_name,
+            "module_id": module_id,
+            "role": role,
+            "priority": priority,
+            "estimate": estimate,
+            "depends_on": list(deps),
+            "acceptance": criteria,
+            "acceptance_sources": source_refs[:len(criteria)],
+            "spec_ref": spec_ref,
+            "spec_revision": spec_rev,
+            "spec_hash": spec_fingerprint,
+            "kind": kind,
+            "out_schema": out_schema,
+            "project_type": project_profile["project_type"],
+            "language": project_profile["language"],
+            "test_runner": project_profile["test_runner"],
+            **({"test_command": test_command} if test_command else {}),
+            # 测试任务先进入人工审查；默认 60 秒超时，失败回退最多 3 次。
+            **({"test_review_required": True, "test_timeout": 60,
+                "max_rollbacks": test_unit.DEFAULT_MAX_ROLLBACKS}
+               if kind == "verification" else {}),
+            # 任务分组：分解时显式给，没给就按标题/kind 归一
+            "part": part or part_of_task({"title": title, "kind": kind, "what": what}),
+            "source": {
+                "spec_id": spec["id"],
+                "revision": spec_rev,
+                "module_id": module_id,
+                "module_name": module_name,
+            },
+        }
+        tasks.append(task)
+        return task
+
+    if frontend_static:
+        skeleton = add(
+            "工程骨架与环境搭建", None, "前端", "P0", 1, [],
+            ["浏览器可直接打开单页入口", "node --test 可执行前端测试"],
+            kind="foundation", part="skeleton",
+            what="建立纯前端单页项目：HTML 入口、ES modules、样式和 Node 测试基线",
+            how="创建 index.html、src/app.js、src/styles.css 与 package.json；不创建后端服务",
+            files=["README.md", "index.html", "src/app.js", "src/styles.css", "package.json"],
+            source_label="%s/derived/engineering-skeleton" % spec["id"])
+    else:
+        skeleton = add("工程骨架与环境搭建", None, "后端", "P0", 1, [],
+                       ["构建脚本可一键起服务", "目录结构与模板、规格存放就位"],
+                       kind="foundation", part="skeleton",
+                       what="把项目骨架立起来：目录、入口、测试基线",
+                       how="建 src/、tests/ 目录与 README；确保 python -m pytest -q 能跑",
+                       files=["README.md", "src/__init__.py", "tests/__init__.py"],
+                       source_label="%s/derived/engineering-skeleton" % spec["id"])
+
+    # 文档证据 → 归属模块（按接口/表的标题与模块名做字面匹配）
+    doc_profile = (_doc_profile(spec) if not frontend_static
+                   else {"endpoints": [], "tables": []})
+    doc_eps, doc_tbls = {}, {}
+    claimed = set()
+    for method, path, label in doc_profile["endpoints"]:
+        owner = _owner_of(_endpoint_owner_label(label, path), modules)
+        if owner:
+            doc_eps[label or path] = (method, path, owner["id"])
+            claimed.add(owner["id"])
+    claimed_tbl = set()
+    for name, label in doc_profile["tables"]:
+        owner = _claim("%s %s" % (name, label), modules, claimed_tbl)
+        if owner:
+            doc_tbls["%s %s" % (name, label)] = (name, owner["id"])
+    if doc_eps or doc_tbls:
+        trace.append("文档证据：%d 个接口、%d 张表，按名称归到相关模块"
+                     % (len(doc_eps), len(doc_tbls)))
+
+    design_count = 0
+    data_count = 0
+    api_count = 0
+    review_of = {}
+    for m in modules:
+        priority = m.get("priority") or "P1"
+        acc = list(m.get("acceptance") or [])
+        role = _task_role((m.get("name") or "") + " " + (m.get("goal") or ""),
+                          project_profile)
+        estimate = TASK_PRIORITY_ESTIMATE.get(priority, 3) + (1 if len(acc) >= 3 else 0)
+        module_ref = "%s/%s" % (spec["id"], m["id"])
+        acc_sources = ["%s/acceptance/%d" % (module_ref, i + 1) for i in range(len(acc))]
+
+        deps = [skeleton["id"]]
+        if _needs_design(m):
+            design = add(("「%s」交互与模块设计" if frontend_static
+                          else "「%s」方案与接口设计") % m["name"],
+                         m, "架构师", priority, 2, deps,
+                         (["输出浏览器模块输入输出与交互状态", "与规格验收条款逐条对齐"]
+                          if frontend_static else
+                          ["输出接口与数据结构说明", "与规格验收条款逐条对齐"]),
+                         kind="design", part="skeleton", out_schema="design-v1",
+                         what=(("给出「%s」的浏览器事件、模块函数、输入输出与异常状态约定"
+                               if frontend_static else
+                               "给出「%s」的接口、数据结构与错误码约定") % m["name"]),
+                         how=(("写 docs/design-%s.md：DOM 事件、模块导出、状态与异常分支"
+                              if frontend_static else
+                              "写 docs/design-%s.md：接口表、字段表、异常分支")
+                             % _module_slug(m)),
+                         files=["docs/design-%s.md" % _module_slug(m)],
+                         acceptance_sources=["%s/derived/design" % module_ref,
+                                              "%s/acceptance" % module_ref])
+            design_count += 1
+            deps = [design["id"]]
+
+        # 文档证据：这个模块自己的接口与数据表 → 单独成任务（文档没写就不会有）
+        slug = _module_slug(m)
+        mine_eps = [(method, path) for (method, path, oid) in doc_eps.values()
+                    if oid == m["id"]]
+        mine_tbls = [name for (name, oid) in doc_tbls.values() if oid == m["id"]]
+        if mine_tbls:
+            data = add("「%s」数据模型与迁移" % m["name"], m, "后端", priority,
+                       1 + (1 if len(mine_tbls) > 2 else 0), deps,
+                       ["表结构与规格一致（%s）" % "、".join(mine_tbls[:3]),
+                        "字段类型/约束/索引可落地，迁移脚本可重复执行"],
+                       kind="implementation", part="data", out_schema="code-result-v1",
+                       what="按规格建「%s」的数据模型：%s" % (m["name"], "、".join(mine_tbls)),
+                       how="写 models；建表/改表脚本放 migrations/，含唯一键与外键",
+                       files=["src/models/%s.py" % slug,
+                              "migrations/001_%s.sql" % slug],
+                       steps=[{"title": "建表 %s" % t,
+                               "how": "按规格字段表定义类型、约束与索引",
+                               "file": "migrations/001_%s.sql" % slug,
+                               "symbols": ["CREATE TABLE %s" % t],
+                               "assertion": "表结构与规格一致",
+                               "est_lines": 15}
+                              for t in mine_tbls[:4]]
+                             + [{"title": "迁移可重复执行",
+                                 "how": "写 up/down 脚本并跑两遍，确认幂等",
+                                 "file": "migrations/001_%s.sql" % slug,
+                                 "assertion": "连跑两次结果一致",
+                                 "est_lines": 10}],
+                       acceptance_sources=["%s/derived/data-model" % module_ref])
+            deps = [data["id"]]
+            data_count += 1
+        impl_steps = _steps_for("implementation", m, role, acc,
+                                has_data=bool(mine_tbls), has_api=bool(mine_eps),
+                                profile=project_profile)
+        # 全局约束里如果点名了某种代码形态（例如“密码只存哈希”），补成一条实现步骤，
+        # 已经覆盖到的就不重复加。
+        used_syms = {sym for st in impl_steps for sym in (st.get("symbols") or [])}
+        module_text = " ".join([(m.get("name") or ""), (m.get("goal") or "")]
+                               + [str(a) for a in acc])
+        for c in constraints:
+            if frontend_static:
+                break
+            text_c = str(c)
+            # “差异率 < 0.01% 才算通过验收”这类是验收口径，不是代码形态，跳过
+            if re.search(r"验收|通过|%|率|ms|毫秒|秒", text_c):
+                continue
+            cap = _cap_of(text_c, module_text)
+            if not cap or not any(k in module_text for k in cap[0]):
+                continue
+            syms = [x.replace("{s}", _entity_of(m)[1]).replace("{p}", _entity_of(m)[2])
+                    for x in cap[2]]
+            if any(x in used_syms for x in syms):
+                continue
+            impl_steps.append({"title": "满足约束：%s" % _brief(c, 34),
+                               "how": cap[4],
+                               "file": "src/%s/%s" % (slug, cap[1]),
+                               "symbols": syms,
+                               "assertion": cap[3],
+                               "est_lines": 15})
+            used_syms.update(syms)
+        impl_files = _step_files(impl_steps) or _impl_files(m, role, project_profile)
+        impl = add("「%s」功能实现" % m["name"], m, role, priority, estimate, deps, acc,
+                   kind="implementation", part="feature", out_schema="code-result-v1",
+                   what=_impl_what(m, acc), how=_impl_how(m, role, acc, project_profile),
+                   files=impl_files, steps=impl_steps, acceptance_sources=acc_sources)
+
+        # 路由/API 必须建立在本模块已经落成的业务接口上。以前先生成 API、再生成
+        # 功能实现，API Agent 只能猜 AuditService 在哪个模块、有哪些方法，最终会
+        # 出现“导入不存在的类 / 调用不存在的方法”。现在固定为：
+        # 数据/设计 → 功能实现 → API → 测试 → 评审。
+        api = None
+        if mine_eps:
+            api = add("「%s」接口实现" % m["name"], m, "后端", priority,
+                      1 + (1 if len(mine_eps) > 2 else 0), [impl["id"]],
+                      ["%s 可调用且返回统一结构" % _endpoint_label(*mine_eps[0])]
+                      + ["错误码与规格一致"],
+                      kind="implementation", part="api", out_schema="code-result-v1",
+                      what="实现「%s」的 %d 个接口：%s"
+                           % (m["name"], len(mine_eps),
+                              "、".join(_endpoint_label(*e) for e in mine_eps[:4])),
+                      how="读取本模块已经生成的业务层公开接口，再按规格实现请求校验、调用与统一返回体",
+                      files=["src/api/%s.py" % slug],
+                      steps=[{"title": _endpoint_label(*e),
+                              "how": "先核对本模块业务层真实导出 → 请求校验 → 调业务方法 → 统一返回体",
+                              "file": "src/api/%s.py" % slug,
+                              "symbols": [_endpoint_label(*e)],
+                              "assertion": "成功分支返回统一结构且只调用真实存在的业务方法",
+                              "est_lines": 25}
+                             for e in mine_eps[:4]]
+                            + [{"title": "统一返回体与错误码",
+                                "how": "复用现有错误类型与返回函数，不得臆造不存在的错误码或服务类",
+                                "file": "src/api/%s.py" % slug,
+                                "symbols": ["_respond()"],
+                                "assertion": "三类返回结构一致且导入符号真实存在",
+                                "est_lines": 10}],
+                      acceptance_sources=["%s/derived/api" % module_ref])
+            api_count += 1
+
+        test_file = ("tests/%s.test.mjs" % _module_slug(m) if frontend_static
+                     else "tests/test_%s.py" % _module_slug(m))
+        test_command = ("node --test %s" % test_file if frontend_static else "")
+        test = add("「%s」单元测试与回归" % m["name"], m, "测试", priority,
+                   1 + (1 if len(acc) >= 3 else 0),
+                   [api["id"] if api else impl["id"]],
+                   acc or ["按规格正文逐条验证"],
+                   kind="verification", part="test", out_schema="test-v1",
+                   what="为「%s」补用例并跑通：正常 / 边界 / 异常" % m["name"],
+                   how=(("Node 内置测试：%s，命令 %s" % (test_file, test_command))
+                        if frontend_static else
+                        "pytest：%s，命令 python -m pytest -q" % test_file),
+                   files=[test_file], test_command=test_command,
+                   acceptance_sources=acc_sources or ["%s/body" % module_ref])
+
+        review = add("「%s」代码评审" % m["name"], m, "评审", priority, 1, [test["id"]],
+                     acc or ["实现与验收条款一致"],
+                     kind="review", part="review", out_schema="review-v1",
+                     what="对照验收条款评审「%s」的实现，给出问题清单与结论" % m["name"],
+                     how="读实现与测试，检查重复逻辑/异常处理/硬编码/越界；阻塞问题必须列出",
+                     files=[], acceptance_sources=acc_sources or ["%s/body" % module_ref])
+        review_of[m["id"]] = review
+
+    # 模块划分表里的依赖列 → 真正的任务依赖：被依赖模块的入口任务先做。
+    # 加边前先查可达性，成环的边直接不加（并在 trace 里记账）。
+    by_id = {t["id"]: t for t in tasks}
+    entry = {}
+    for t in tasks:
+        if not t["module_id"]:
+            continue
+        if t["kind"] in ("design", "implementation"):
+            prev = entry.get(t["module_id"])
+            if prev is None or t["kind"] == "design":
+                entry[t["module_id"]] = t
+
+    def _reaches(src_id, dst_id, seen=None):
+        seen = seen or set()
+        if src_id == dst_id:
+            return True
+        if src_id in seen:
+            return False
+        seen.add(src_id)
+        return any(_reaches(d, dst_id, seen) for d in by_id[src_id].get("depends_on", []) if d in by_id)
+
+    edge_n, cycle_n = 0, 0
+    for m in modules:
+        tgt = entry.get(m.get("id"))
+        if not tgt:
+            continue
+        for dep in (m.get("deps") or []):
+            src = entry.get(dep)
+            if not src or src["id"] == tgt["id"]:
+                continue
+            if src["id"] in tgt["depends_on"]:
+                continue
+            if _reaches(src["id"], tgt["id"]):
+                cycle_n += 1      # 依赖反向成环：丢掉这条，不硬塞
+                continue
+            tgt["depends_on"].append(src["id"])
+            edge_n += 1
+    if edge_n:
+        trace.append("模块依赖落成 %d 条任务先后关系%s"
+                     % (edge_n, "（另有 %d 条成环已丢弃）" % cycle_n if cycle_n else ""))
+
+    if design_count:
+        trace.append("P0 或涉及接口的模块追加「方案与接口设计」：%d 条" % design_count)
+    if data_count or api_count:
+        trace.append("按文档证据追加：数据模型 %d 条、接口实现 %d 条（没写接口/表的规格不会有这些）"
+                     % (data_count, api_count))
+    trace.append("每个模块固定四段：功能实现 → 单元测试 → 代码评审 → 汇入集成")
+    trace.append("实现任务按优先级估时：P0 5 人日 / P1 3 人日 / P2 2 人日，验收条款 ≥3 条再 +1")
+
+    tails = [t["id"] for t in tasks
+             if not any(t["id"] in other["depends_on"] for other in tasks)]
+    integ_acc = ["端到端跑通主流程", "回归既有功能无退化"] + constraints
+    integ_sources = [
+        "%s/derived/integration-e2e" % spec["id"],
+        "%s/derived/integration-regression" % spec["id"],
+    ] + ["%s/constraints/%d" % (spec["id"], i + 1) for i in range(len(constraints))]
+    integ = add("集成联调与整体验收", None, "测试", "P0", 2, tails, integ_acc,
+                kind="integration", part="integrate", out_schema="test-v1",
+                what="把所有模块装到一起，跑端到端主流程并回归",
+                how=("node --test 跑全量前端用例；按约束逐条核对" if frontend_static
+                     else "python -m pytest -q 跑全量用例；按约束逐条核对"),
+                files=(["tests/integration.test.mjs"] if frontend_static
+                       else ["tests/test_integration.py"]),
+                test_command=("node --test" if frontend_static else ""),
+                acceptance_sources=integ_sources)
+    add("交付清单与上线说明", None, "架构师", "P1", 1, [integ["id"]],
+        ["启动方式、配置文件、遗留风险写清楚"],
+        kind="delivery", part="delivery", out_schema="verify-v1",
+        what="输出交付清单：怎么启动、怎么配置、还有哪些风险",
+        how="写 README 的「运行方式」与「已知限制」两节",
+        files=["README.md"],
+        source_label="%s/derived/delivery" % spec["id"])
+    if constraints:
+        trace.append("%d 条全局约束并入整体验收清单" % len(constraints))
+
+    phases = {}
+    for t in tasks:
+        phases.setdefault(t["phase"], []).append(t["id"])
+    trace.append("阶段划分：" + "；".join("%s %d 条" % (p, len(phases.get(p, [])))
+                                        for p in PHASES if phases.get(p)))
+
+    stats = {
+        "modules": len(modules),
+        "tasks": len(tasks),
+        "p0": len([t for t in tasks if t["priority"] == "P0"]),
+        "estimate": sum(t["estimate"] for t in tasks),
+        "depth": _task_depth(tasks),
+        "phases": {p: len(phases.get(p, [])) for p in PHASES},
+        "steps": sum(len(t["steps"]) for t in tasks),
+        "endpoints": len(doc_eps),
+        "tables": len(doc_tbls),
+    }
+    trace.append("共 %d 条任务 / %d 个子步骤，最长依赖链 %d 层，合计 %d 人日"
+                 % (stats["tasks"], stats["steps"], stats["depth"], stats["estimate"]))
+    return {"tasks": tasks, "trace": trace, "stats": stats}
+
+
+class PMAgent:
+    """PM 分解契约：实现可替换，但 tasks[] 的字段必须保持稳定。"""
+
+    name = "rule"
+
+    def decompose(self, spec, context=None):
+        return decompose_spec(spec)
+
+
+PM_AGENT = PMAgent()
+
+
+# --------------------------------------------------------------------------
+# 可替换的 Agent 执行器接口（B 任务）
+#
+# 编排器只依赖 `Agent.run(node, context) -> AgentResult` 这一个契约，不关心
+# 具体实现是模拟器还是真实模型。MockAgent 用确定性模拟器产出可复现的结果，
+# 保证 Mock 模式下全流程无需任何外部 API；LLMAgent 是可选的真实模型适配器，
+# 通过环境变量/配置接入 OpenAI 兼容端点，失败时返回可分类、可重试的错误。
+#
+# 接入其它实现只需实现 run() 并注册到 AGENTS，编排器与前端都不用改。
+# --------------------------------------------------------------------------
+# 错误分类：code 是稳定错误码，category 是归类，retryable 决定是否自动重试。
+AGENT_ERR = {
+    "E-TIMEOUT": {"category": "timeout", "label": "执行超时", "retryable": True},
+    "E-FORMAT":  {"category": "format",  "label": "格式门",   "retryable": True},
+    "E-COMPILE": {"category": "compile", "label": "编译门",   "retryable": True},
+    "E-REVIEW":  {"category": "review",  "label": "评审门",   "retryable": True},
+    # 只有确认是用例/验收失败时才触发 rollback_to；测试环境问题仍使用 E-REVIEW。
+    "E-TEST-FAIL": {"category": "test", "label": "测试未通过", "retryable": True},
+    "E-NETWORK": {"category": "network", "label": "网络/服务", "retryable": True},
+    "E-QUOTA":   {"category": "quota",   "label": "模型额度", "retryable": False},
+    "E-AGENT":   {"category": "agent",   "label": "执行器",   "retryable": False},
+    # 阶段 3 测试单元的稳定分级；这些错误都由测试单元逻辑决定回退目标。
+    "FAILED_ENV":       {"category": "environment", "label": "环境阻断", "retryable": False},
+    "FAILED_TEST":      {"category": "test_code",  "label": "测试代码错误", "retryable": False},
+    "FAILED_IMPORT":    {"category": "implementation", "label": "实现导入错误", "retryable": False},
+    "FAILED_ASSERTION": {"category": "assertion",  "label": "断言失败", "retryable": False},
+    "FAILED_TIMEOUT":   {"category": "timeout",    "label": "测试超时", "retryable": False},
+    # 执行器说成功、却拿不出报告：这是假绿，必须与测试失败区分开
+    "FAILED_REPORT_MISSING": {"category": "report", "label": "报告缺失", "retryable": False},
+    "FAILED_COVERAGE":  {"category": "coverage",   "label": "验收未覆盖", "retryable": False},
+    # 进程崩溃/重启导致在途节点结果未知，只用于 _recover 标记，不走重试
+    "E-INTERRUPT": {"category": "interrupt", "label": "运行中断", "retryable": False},
+}
+
+# Agent 节点未显式声明 timeout 时的兜底时限（秒）。执行在独立线程里进行，
+# 超时由调度循环判定，线程本身无法被杀掉，其迟到结果按 token 丢弃。
+EXEC_TIMEOUT_DEFAULT = 60.0
+# 评审节点要读多个文件再跑一遍模型，单独给一个更宽的兜底时限
+REVIEW_TIMEOUT_DEFAULT = 180
+# 评审要输出结构化 JSON（结论 + 问题清单 + 验收对照），比一般节点更费输出预算：
+# 用户配置小于下限时按下限给（思考类模型常把 token 花在 reasoning 上，正文本就吃紧）
+REVIEW_MIN_TOKENS = 4000
+REVIEW_MAX_TOKENS = 16000
+
+
+def make_error(code, reason, gate=None):
+    meta = AGENT_ERR.get(code, {"category": "agent", "label": "执行器", "retryable": False})
+    return {"code": code, "category": meta["category"], "label": meta["label"],
+            "retryable": meta["retryable"], "reason": reason, "gate": gate or {}}
+
+
+class AgentResult:
+    def __init__(self, ok, output=None, error=None):
+        self.ok = ok
+        self.output = output or {}
+        self.error = error
+
+    @classmethod
+    def success(cls, output):
+        return cls(True, output=output)
+
+    @classmethod
+    def failure(cls, error, output=None):
+        return cls(False, output=output, error=error)
+
+
+# 交付物契约：声明了什么 schema，产物就必须长得像这个 schema。
+# 之前格式门只把名字写进日志、从不校验内容，pm 节点产出 verify-v1 也照样"通过"。
+OUTPUT_SCHEMAS = {
+    "prd-v1": (("summary", str), ("requirements", list), ("tasks", list)),
+    "design-v1": (("endpoints", list), ("entities", list)),
+    "code-result-v1": (("loc", int),),          # 重构产物没有 files，只认代码量
+    "scan-v1": (("score", int),),
+    "test-v1": (("passed", int), ("total", int)),
+    "verify-v1": (("merged", bool),),
+    # AI 评审报告：结论、分数、问题清单三样缺一不可
+    "review-v1": (("verdict", str), ("score", int), ("findings", list)),
+}
+
+
+def check_output_schema(schema, output):
+    """返回 (是否合格, 原因)。未登记的自定义 schema 一律放行，避免卡住扩展。"""
+    if not schema or schema not in OUTPUT_SCHEMAS:
+        return True, ""
+    if not isinstance(output, dict):
+        return False, "产物不是 JSON 对象"
+    artifact = output.get("artifact")
+    if artifact != schema:
+        return False, "产物声明的是 %r，节点要求 %r" % (artifact, schema)
+    for key, expect in OUTPUT_SCHEMAS[schema]:
+        if key not in output:
+            return False, "缺少必填字段 %s" % key
+        if not isinstance(output[key], expect):
+            return False, "字段 %s 应为 %s，实际是 %s" % (
+                key, expect.__name__, type(output[key]).__name__)
+    return True, ""
+
+
+class Agent:
+    name = "base"
+
+    def run(self, node, context):
+        """执行一个 agent 节点，返回 AgentResult。context 由编排器注入。"""
+        raise NotImplementedError
+
+
+def _mock_output(n, context=None):
+    """确定性模拟产物：**按节点声明的 out_schema 产出**，保证"声明什么就给什么"。
+
+    旧版按节点 id（N4/N6/N7）分支，只对内置那套流程成立；一旦换成生成的图，
+    N4 可能是"认证与账号实现"，却会拿到安全扫描的产物。改成契约驱动后，
+    格式门校验才有意义（否则永远名不副实）。
+    """
+    context = context or {}
+    role = n.get("role")
+    name = n.get("name") or ""
+    schema = n.get("out_schema") or {
+        "pm": "prd-v1", "architect": "design-v1",
+        "coder": "code-result-v1", "tester": "test-v1", "reviewer": "verify-v1",
+        "qa": "verify-v1",
+    }.get(role, "verify-v1")
+
+    if schema == "prd-v1":
+        tasks = context.get("tasks") or []
+        if tasks:
+            requirements = _clone(tasks)
+        else:
+            requirements = [{"id": "R1", "title": "梳理范围与关键交互"},
+                            {"id": "R2", "title": "拆分模块与依赖"},
+                            {"id": "R3", "title": "定义验收标准"}]
+        return {"artifact": "prd-v1",
+                "summary": (context.get("requirement") or name)[:80],
+                "requirements": requirements,
+                "tasks": _clone(tasks),
+                "acceptance": ["每条任务有验收标准", "依赖关系完整、无环"]}
+    if schema == "design-v1":
+        entities = [
+            {"id": "user", "name": "用户账户", "kind": "model"},
+            {"id": "session", "name": "登录会话", "kind": "model"},
+            {"id": "auth", "name": "认证服务", "kind": "service"},
+        ]
+        endpoints = [
+            {"id": "E1", "method": "POST", "path": "/api/login", "name": "登录", "entity": "user"},
+            {"id": "E2", "method": "POST", "path": "/api/logout", "name": "登出", "entity": "session"},
+            {"id": "E3", "method": "GET", "path": "/api/me", "name": "当前用户", "entity": "user"},
+        ]
+        relations = [
+            {"from": "E1", "to": "user", "label": "验证并写入"},
+            {"from": "E1", "to": "auth", "label": "调用"},
+            {"from": "E2", "to": "session", "label": "失效"},
+            {"from": "E3", "to": "user", "label": "读取"},
+        ]
+        return {"artifact": "design-v1", "entities": entities, "endpoints": endpoints,
+                "relations": relations, "tables": 2, "planned_cases": 6}
+    if schema == "code-result-v1":
+        return {"artifact": "code-result-v1", "loc": 0,
+                "summary": "模拟运行：未生成文件，也未在本机执行代码"}
+    if schema == "scan-v1":
+        return {"artifact": "scan-v1", "critical": 0, "high": 1, "score": 92,
+                "findings": ["口令未加盐（中危）"]}
+    if schema == "test-v1":
+        criteria = list(n.get("acceptance") or [])
+        results = [{
+            "criterion": item,
+            "status": "pass",
+            "evidence": "mock://%s/acceptance/%d" % (n.get("task_id") or n.get("id"), i + 1),
+        } for i, item in enumerate(criteria)]
+        if not results:
+            return {"artifact": "test-v1", "passed": 12, "total": 12,
+                    "duration_ms": 1840, "acceptance_results": []}
+        return {"artifact": "test-v1", "passed": len(results), "total": len(results),
+                "duration_ms": 1840, "acceptance_results": results}
+    if schema == "verify-v1":
+        return {"artifact": "verify-v1", "merged": True, "regression": "pass", "coverage": 0.84}
+    if schema == "review-v1":
+        # 没接 AI 评审时的占位结论：**明确标注是模拟**，不冒充真实评审
+        return {"artifact": "review-v1", "kind": "mock-review", "verdict": "pass",
+                "score": 88, "findings": [], "blocking": [], "suggestions": [],
+                "summary": "模拟评审：本次没有接入 AI 评审（未配置模型或已关闭），"
+                           "只占位走流程，不代表代码质量结论",
+                "ai": {"available": False, "note": "模拟执行器"}}
+    # 自定义 schema：至少把声明的名字回给格式门，具体结构由使用者自己约定
+    return {"artifact": schema, "note": "模拟执行器产物", "node": n.get("id")}
+
+
+class MockAgent(Agent):
+    """确定性模拟执行器：无外部依赖，现场演示与测试的默认实现。"""
+
+    name = "mock"
+
+    def run(self, node, context):
+        fault = context.get("fault")
+        if fault:
+            return AgentResult.failure(fault)
+        output = _mock_output(node, context)
+        # 审核退回后的重跑：把退回意见带进产物，避免"内容没有任何改变"
+        rework = context.get("rework") or {}
+        if rework:
+            note = str(rework.get("note") or "").strip()
+            round_no = int(rework.get("round") or 1)
+            output["rework_note"] = note
+            output["revision"] = round_no
+            output["revised"] = True
+            summary = output.get("summary")
+            if isinstance(summary, str):
+                output["summary"] = (summary + "｜已按第 %d 轮退回意见修订" % round_no)[:200]
+            output.setdefault("changes", []).append(
+                "第 %d 轮退回意见：%s" % (round_no, note))
+        return AgentResult.success(output)
+
+
+def _llm_prompt(node, context):
+    schema = node.get("out_schema", "default")
+    required = {
+        "prd-v1": 'artifact="prd-v1"、summary 字符串、requirements 数组、tasks 数组',
+        "design-v1": 'artifact="design-v1"、endpoints 数组、entities 数组',
+        "code-result-v1": 'artifact="code-result-v1"、loc 整数、files 数组、summary 字符串',
+        "scan-v1": 'artifact="scan-v1"、score 整数',
+        "test-v1": (
+            'artifact="test-v1"、passed 整数、total 整数、failed 整数、'
+            'skipped 整数、collect_errors 整数、acceptance_results 数组'
+        ),
+        "verify-v1": (
+            'artifact="verify-v1"、merged 布尔值、regression 字符串、'
+            'summary 字符串、blocking 数组'
+        ),
+    }.get(schema)
+    parts = [
+        "你在 AutoFlow 工作流中扮演角色「%s」执行节点「%s」。" % (node.get("role"), node.get("name")),
+        "原始需求：" + (context.get("requirement") or "（无）"),
+        "请输出与该节点交付物（%s）一致的 JSON 对象，不要输出多余解释。" % schema,
+    ]
+    if required:
+        parts.append("必须包含字段：%s。" % required)
+    if node.get("acceptance"):
+        parts.append("验收条款：" + "；".join(str(item) for item in node["acceptance"][:8]))
+    deps = context.get("deps") or []
+    if deps:
+        parts.append("上游节点：" + "、".join(deps))
+    rework = context.get("rework") or {}
+    if rework.get("note"):
+        parts.append("人工已退回修改（第 %s 轮），必须落实以下意见后再输出：%s"
+                     % (rework.get("round") or 1, rework.get("note")))
+    return "\n".join(parts)
+
+
+def _is_design_node(node):
+    return node.get("kind") == "design" or node.get("out_schema") == "design-v1"
+
+
+def _parse_llm_output(content, schema):
+    """把模型 content 解析为节点声明的 JSON 产物，而不是套 llm-v1 外壳。"""
+    if isinstance(content, dict):
+        content.setdefault("artifact", schema)
+        return content
+    text = (content or "").strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.I)
+        text = re.sub(r"\s*```$", "", text)
+    try:
+        value = json.loads(text)
+    except Exception:
+        start, end = text.find("{"), text.rfind("}")
+        if start < 0 or end <= start:
+            raise ValueError("模型输出不是 JSON 对象")
+        try:
+            value = json.loads(text[start:end + 1])
+        except Exception as exc:
+            raise ValueError("模型输出 JSON 解析失败：%s" % exc)
+    if not isinstance(value, dict):
+        raise ValueError("模型输出必须是 JSON 对象")
+    value.setdefault("artifact", schema)
+    return value
+
+
+class LLMAgent(Agent):
+    """可选的真实模型适配器：通过统一 LLMClient 调用节点指派的模型。
+
+    页面保存的多 AI 配置与环境变量都由 SettingsStore 统一读取；这里仅传递
+    节点已解析出的 ``ai_id``，避免执行器另起一套配置来源。调用失败时保留
+    LLMClient 的稳定错误码，供编排器决定是否重试。
+    """
+
+    name = "llm"
+
+    def run(self, node, context):
+        timeout = int(node.get("timeout") or 60)
+        messages = [
+            {"role": "system", "content": "你是 AutoFlow 工作流中的角色 Agent，只输出 JSON。"},
+            {"role": "user", "content": _llm_prompt(node, context)},
+        ]
+        try:
+            reply = LLM.chat(messages, timeout=timeout, temperature=0.2,
+                             ai_id=context.get("ai_id") or None)
+            content = reply.get("content") or ""
+            try:
+                output = _parse_llm_output(content, node.get("out_schema") or "default")
+            except ValueError as exc:
+                return AgentResult.failure(make_error("E-FORMAT", str(exc)))
+            return AgentResult.success(output)
+        except llm_client.LLMError as exc:
+            return AgentResult.failure(make_error(exc.code, exc.message))
+        except Exception as exc:
+            return AgentResult.failure(make_error("E-AGENT", "模型调用异常：%s" % exc))
+
+
+class DesignAgent(Agent):
+    """设计节点专用：无工具，只返回可校验的 design-v1 JSON。"""
+
+    name = "design"
+
+    def __init__(self, client=None):
+        self.client = client or LLM
+
+    def run(self, node, context):
+        task = context.get("task") or {}
+        spec = context.get("spec") or {}
+        upstream = context.get("upstream") or []
+        system = "\n".join([
+            "你是架构师，只负责产出 design-v1 设计 JSON。",
+            "不要调用工具，不要创建或修改文件，不要运行命令。",
+            "只输出一个 JSON 对象，必须包含 artifact=\"design-v1\"、"
+            "endpoints 数组和 entities 数组。",
+            "可额外提供 design_notes 数组；每条说明对应的 AC、模块导出/输入输出、"
+            "状态变化和错误处理。纯前端模块不得设计服务端 API。",
+        ])
+        modules = spec.get("modules") or []
+        user = "\n".join([
+            "原始需求：" + (context.get("requirement") or "（无）"),
+            "规格名称：" + (spec.get("name") or ""),
+            "规格摘要：" + (spec.get("summary") or ""),
+            "模块：" + "；".join(
+                "%s（%s）：%s" % (
+                    item.get("name"),
+                    item.get("priority") or "P1",
+                    (item.get("goal") or "")[:120],
+                )
+                for item in modules[:8]
+            ),
+            "本次任务：" + (task.get("title") or node.get("name") or ""),
+            "做什么：" + (task.get("what") or ""),
+            "怎么做：" + (task.get("how") or node.get("description") or ""),
+            "验收条款：" + "；".join(str(item) for item in
+                                    (task.get("acceptance") or [])[:8]),
+            "设计子步骤：" + "；".join(
+                "%s：%s" % (item.get("title") or "", item.get("how") or "")
+                for item in (task.get("steps") or [])[:8]),
+            "上游摘要：" + "；".join(
+                "%s：%s" % (item.get("name"), (item.get("summary") or "")[:200])
+                for item in upstream[:4]
+            ),
+        ])
+        budget = max(8192, int(SETTINGS.data.get("max_tokens") or 4096))
+        timeout = int(node.get("timeout") or context.get("timeout")
+                      or SETTINGS.data.get("timeout") or 180)
+        messages = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ]
+        try:
+            result = self.client.chat(
+                messages, force_json=True, timeout=timeout,
+                max_tokens=budget, ai_id=context.get("ai_id") or None,
+            )
+            if result.get("finish") == "length" and budget < 16384:
+                budget = 16384
+                messages.append({
+                    "role": "user",
+                    "content": "上次输出被截断。请压缩描述，但保留全部 endpoints/entities，只输出 JSON。",
+                })
+                result = self.client.chat(
+                    messages, force_json=True, timeout=timeout,
+                    max_tokens=budget, ai_id=context.get("ai_id") or None,
+                )
+            if result.get("finish") == "length":
+                return AgentResult.failure(make_error(
+                    "E-FORMAT", "design-v1 输出超过 %d token 上限" % budget))
+            output = _parse_llm_output(result.get("content") or "", "design-v1")
+        except ValueError as exc:
+            return AgentResult.failure(make_error("E-FORMAT", str(exc)))
+        except Exception as exc:
+            return AgentResult.failure(make_error(
+                getattr(exc, "code", "E-AGENT"), str(exc)))
+        if not isinstance(output.get("endpoints"), list):
+            return AgentResult.failure(make_error("E-FORMAT", "缺少 endpoints 数组"))
+        if not isinstance(output.get("entities"), list):
+            return AgentResult.failure(make_error("E-FORMAT", "缺少 entities 数组"))
+        output["artifact"] = "design-v1"
+        return AgentResult.success(output)
+
+
+AGENTS = {"mock": MockAgent(), "llm": LLMAgent(), "design": DesignAgent()}
+
+
+# --------------------------------------------------------------------------
+# 运行中状态持久化：崩溃/重启后据此恢复，而不是盲目重跑
+# --------------------------------------------------------------------------
+class RunStateStore:
+    """把当前活动运行（含节点状态与事件）原子落盘，供重启恢复。"""
+
+    def __init__(self, path):
+        self.lock = threading.RLock()
+        self.path = path
+
+    def save(self, payload):
+        with self.lock:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            # 固定的 .tmp 名在两个服务进程短暂重叠时会互相截断，最终可能把
+            # run_state.json 变成全 0/半截文件。每次写使用唯一临时文件，完整
+            # flush+fsync 后再原子替换；并保留上一份可解析快照作为灾备。
+            token = "%s.%s" % (os.getpid(), threading.get_ident())
+            tmp = self.path + ".%s.tmp" % token
+            backup = self.path + ".bak"
+            backup_tmp = backup + ".%s.tmp" % token
+            try:
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(payload, f, ensure_ascii=False)
+                    f.flush()
+                    os.fsync(f.fileno())
+                if os.path.isfile(self.path):
+                    try:
+                        with open(self.path, encoding="utf-8") as current:
+                            json.load(current)
+                        shutil.copyfile(self.path, backup_tmp)
+                        os.replace(backup_tmp, backup)
+                    except Exception:
+                        try:
+                            os.remove(backup_tmp)
+                        except OSError:
+                            pass
+                os.replace(tmp, self.path)
+            finally:
+                for stale in (tmp, backup_tmp):
+                    try:
+                        os.remove(stale)
+                    except OSError:
+                        pass
+
+    def load(self):
+        with self.lock:
+            for candidate in (self.path, self.path + ".bak"):
+                try:
+                    with open(candidate, encoding="utf-8") as f:
+                        return json.load(f)
+                except Exception:
+                    continue
+            return None
+
+    def clear(self):
+        with self.lock:
+            for candidate in (self.path, self.path + ".bak"):
+                try:
+                    os.remove(candidate)
+                except OSError:
+                    pass
+
+
+# --------------------------------------------------------------------------
+# 编排引擎
+# --------------------------------------------------------------------------
+_QA_AST_OK = (ast.Expression, ast.BoolOp, ast.Compare, ast.Name, ast.Constant,
+              ast.And, ast.Or, ast.UnaryOp, ast.Not, ast.USub, ast.Load,
+              ast.Gt, ast.GtE, ast.Lt, ast.LtE, ast.Eq, ast.NotEq,
+              ast.BinOp, ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Mod)
+
+
+def _eval_qa_expression(expression, score):
+    """按节点声明的表达式（如 qa_score >= 90）判定，而不是写死 80。
+
+    只允许 qa_score、数字、比较/布尔/四则运算；解析失败或出现其它名字时
+    退回默认阈值 80，避免表达式写错时把整条流程卡死。
+    """
+    text = str(expression or "").strip()
+    if not text:
+        return score >= 80
+    try:
+        tree = ast.parse(text, mode="eval")
+    except SyntaxError:
+        return score >= 80
+    for node in ast.walk(tree):
+        if not isinstance(node, _QA_AST_OK):
+            return score >= 80
+        if isinstance(node, ast.Name) and node.id != "qa_score":
+            return score >= 80
+    try:
+        return bool(eval(compile(tree, "<qa_score>", "eval"),
+                         {"__builtins__": {}}, {"qa_score": score}))
+    except Exception:
+        return score >= 80
+
+
+class Engine:
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.cond = threading.Condition(self.lock)
+        self.version = 0
+        self.run = None
+        self._thread = None
+        self._stop = threading.Event()
+        self._last_persist = 0.0
+        # Agent 执行在独立线程池里进行：网络调用（LLM）不能占着引擎锁，
+        # 否则一次慢请求就会把 /api/state、SSE 和编辑接口全部堵死。
+        # 工作线程只把结果丢进队列，状态迁移仍然全部发生在调度线程内。
+        self._pool = concurrent.futures.ThreadPoolExecutor(
+            max_workers=8, thread_name_prefix="agent")
+        self._results = queue.Queue()
+        self._log_q = queue.Queue()          # 工作线程的执行日志，调度线程统一落盘
+        self._exec_seq = 0
+        # 运行配置在重启后保留（start/reset 不应丢配置）
+        self.cfg = {"speed": 1.0, "demo": True, "qa_mode": "auto",
+                    "agent": ("llm" if SETTINGS.public()["active"] else "mock")
+                    if LOCAL_CODE_EXECUTION_ENABLED else "mock"}
+        self.state_store = RunStateStore(RUN_STATE_PATH)
+        # 当前运行所绑定的定义（运行时冻结，避免运行中编辑影响执行）
+        self.wf = _clone(WORKFLOW)
+        with self.lock:
+            if not self._recover():
+                self._new_run()
+
+    # ---------------- 持久化与重启恢复 ----------------
+    def persist(self):
+        """把当前活动运行整体落盘（原子替换），供崩溃/重启后恢复。"""
+        try:
+            with self.lock:
+                self.state_store.save({
+                    "saved_at": time.time(),
+                    "version": self.version,
+                    "cfg": dict(self.cfg),
+                    "wf": _clone(self.wf),
+                    "run": _clone(self.run),
+                })
+        except Exception:
+            pass
+
+    def _normalize_run(self, run):
+        run.setdefault("run_id", "RUN-recovered")
+        run.setdefault("workflow_id", self.wf.get("workflow_id"))
+        run.setdefault("workflow_name", self.wf.get("name"))
+        run.setdefault("workflow_version", self.wf.get("version"))
+        run.setdefault("requirement", self.wf.get("requirement", ""))
+        run.setdefault("tasks", self.wf.get("tasks") or [])
+        run.setdefault("spec_id", self.wf.get("spec_id"))
+        run.setdefault("spec_revision", self.wf.get("spec_revision"))
+        run.setdefault("spec_hash", self.wf.get("spec_hash"))
+        run.setdefault("status", "IDLE")
+        run.setdefault("nodes", {})
+        run.setdefault("edges", [])
+        run.setdefault("events", [])
+        run.setdefault("seq", 0)
+        run.setdefault("elapsed", 0.0)
+        run.setdefault("started_at", None)
+        run.setdefault("finished_at", None)
+        run.setdefault("speed", self.cfg["speed"])
+        run.setdefault("demo", self.cfg["demo"])
+        run.setdefault("qa_mode", self.cfg["qa_mode"])
+        run.setdefault("fail_mode", "off")
+        run.setdefault("concurrency", 3)
+        run.setdefault("stats", {"dispatched": 0, "retries": 0, "skipped": 0, "human_waits": 0})
+        run["stats"].setdefault("approval_returns", 0)
+        run["stats"].setdefault("rollbacks", 0)
+        run.setdefault("approval_history", [])
+        run.setdefault("review_policy", "off")
+        run.setdefault("ai_review_policy", "auto")
+        run.setdefault("demo_node", None)
+        run.setdefault("agent", self.cfg.get("agent", "mock"))
+        run.setdefault("mode", "llm" if SETTINGS.public()["active"] else "mock")
+        run.setdefault("workspace", "")
+        run.setdefault("artifacts", [])
+        run.setdefault("recovered", False)
+        for node in run["nodes"].values():
+            node.setdefault("duration", 0.0)
+            node.setdefault("duration_base", float(node.get("duration") or 0.0))
+            node.setdefault("phase_started_at", None)
+        run["_archived"] = False
+        return run
+
+    def _recover(self):
+        """启动时尝试恢复上一次未结束的运行。
+
+        原则：已到达终态（SUCCESS/SKIPPED/FAILED/CANCELLED）的节点保持原样；
+        崩溃时仍在 RUNNING（在途、结果未知）的节点进入 UNCERTAIN 待核对状态，
+        **不盲目重复执行**，等待人工确认/重试/跳过。
+        """
+        data = self.state_store.load()
+        if not data:
+            return False
+        wf = data.get("wf")
+        run = data.get("run")
+        if not isinstance(wf, dict) or not isinstance(run, dict):
+            return False
+        status = run.get("status")
+        if status in ("IDLE", "SUCCESS", "FAILED", "CANCELLED", None):
+            return False
+        self.wf = wf
+        self.run = self._normalize_run(run)
+        self.cfg.update(data.get("cfg") or {})
+        self.version = int(data.get("version") or self.run.get("seq") or 0)
+
+        uncertain = []
+        for n in self.run["nodes"].values():
+            n.setdefault("rollback_count", 0)
+            n.setdefault("rollback_history", [])
+            if n.get("status") == "RUNNING":
+                if n.get("attempts"):
+                    n["attempts"][-1]["result"] = "unknown"
+                    n["attempts"][-1]["error_code"] = "E-INTERRUPT"
+                n["status"] = "UNCERTAIN"
+                n["message"] = "进程中断，执行结果未知，需人工核对（不自动重复执行）"
+                n["remaining"] = 0.0
+                uncertain.append(n["id"])
+            # 异步执行标记在进程重启后一律作废（没有工作线程可能再回结果）
+            n["executing"] = False
+            n.pop("exec_token", None)
+            n.pop("exec_started", None)
+        self.run["recovered"] = True
+        # 崩溃时流程正卡在人工审批上：没有"结果未知"的节点，就保持原来的等待态，
+        # 不应该把一次正常的审批等待变成需要额外 resume 的"待核对"。
+        if uncertain:
+            self.run["status"] = "RECONCILING"
+        else:
+            # 等待态按节点现状重算：有测试/实现待审时显示 WAITING_REVIEW，
+            # 避免恢复后 run 仍显示 WAITING_HUMAN 而实际在等审核。
+            nodes = list(self.run["nodes"].values())
+            if any(x.get("status") == "WAITING_REVIEW" for x in nodes):
+                self.run["status"] = "WAITING_REVIEW"
+            elif any(x.get("status") == "WAITING_HUMAN" for x in nodes):
+                self.run["status"] = "WAITING_HUMAN"
+            else:
+                self.run["status"] = "RECONCILING"
+        if uncertain:
+            for nid in uncertain:
+                self._emit("node.uncertain", nid, "进程中断，节点执行结果待核对")
+            self._emit("run.recovered", None,
+                       "检测到未完成运行，已恢复到核对状态（%d 个节点待核对）" % len(uncertain))
+        elif status in ("WAITING_HUMAN", "WAITING_REVIEW"):
+            self._emit("run.recovered", None, "检测到等待人工处理的运行，已保持等待态")
+        else:
+            self._emit("run.recovered", None, "检测到未完成运行，已恢复到核对状态")
+        self.persist()
+        return True
+
+    def _spawn_loop(self):
+        self._stop.set()          # 旧线程在下一轮循环自行退出
+        ev = threading.Event()
+        self._stop = ev
+        self._thread = threading.Thread(target=self._loop, args=(ev,), daemon=True)
+        self._thread.start()
+
+    # ---------------- 运行生命周期 ----------------
+    def _new_run(self):
+        wf = self.wf
+        nodes = {}
+        for n in wf["nodes"]:
+            nodes[n["id"]] = dict(
+                n, status="PENDING", retry_count=0, attempts=[], gate={}, output=None,
+                logs=[], duration=0.0, duration_base=0.0, phase_started_at=None,
+                remaining=0.0, started_at=None, finished_at=None,
+                branch_taken=None, message="等待前置依赖", return_count=0,
+                approval_history=[], rollback_count=0,
+                rollback_history=[])
+        for n in nodes.values():
+            n.setdefault("max_retries", 2)
+            if n.get("kind") == "verification":
+                n["test_phase"] = "generate"
+                n["test_review"] = {"status": "pending", "comment": "", "at": None}
+                n["test_timeout"] = int(n.get("test_timeout") or 60)
+                n["max_rollbacks"] = int(
+                    3 if n.get("max_rollbacks") is None else n["max_rollbacks"])
+                n["rollback_count"] = 0
+                n["test_stage"] = ""
+                n["test_files"] = []
+                n["test_report"] = None
+                n["test_report_path"] = ""
+                n["uncovered_acceptance"] = []
+                n["rework_context"] = ""
+                n["rework_history"] = []
+        self.run = {
+            "run_id": "RUN-" + time.strftime("%Y%m%d") + "-" + uuid.uuid4().hex[:4].upper(),
+            "workflow_id": wf.get("workflow_id"),
+            "workflow_name": wf.get("name"),
+            "workflow_version": wf.get("version"),
+            "requirement": wf.get("requirement", ""),
+            "tasks": _clone(wf.get("tasks") or []),
+            "spec_id": wf.get("spec_id"),
+            "spec_revision": wf.get("spec_revision"),
+            "spec_hash": wf.get("spec_hash"),
+            "definition": _clone(wf),
+            "status": "IDLE",
+            "nodes": nodes,
+            "edges": [dict(e, active=True) for e in wf["edges"]],
+            "events": [],
+            "seq": 0,
+            "elapsed": 0.0,
+            "started_at": None,
+            "finished_at": None,
+            "speed": self.cfg["speed"],
+            "demo": self.cfg["demo"],
+            "qa_mode": self.cfg["qa_mode"],
+            "fail_mode": "off",          # 编译/超时/测试失败注入，默认关闭
+            "concurrency": int(wf.get("concurrency_limit", 3) or 3),
+            "stats": {"dispatched": 0, "retries": 0, "skipped": 0, "human_waits": 0,
+                      "approval_returns": 0, "rollbacks": 0},
+            "approval_history": [],
+            # 逐功能审核：off 不审 / risk 只审高风险 / per_feature 每个实现节点都审
+            "review_policy": "off",
+            # 评审节点是否接 AI 评审：auto 跟随模型配置 / on 强制（没模型则仅静态检查）/ off
+            "ai_review_policy": "auto",
+            "review_history": [],
+            "agent": self.cfg.get("agent", "mock") if LOCAL_CODE_EXECUTION_ENABLED else "mock",
+            "mode": ("llm" if SETTINGS.public()["active"] else "mock")
+            if LOCAL_CODE_EXECUTION_ENABLED else "mock",
+            "workspace": "",
+            "artifacts": [],
+            "recovered": False,
+        }
+        # 演示模式下"首个 Coder 节点首次失败"的落点（生成的工作流也适用）
+        demo_node = None
+        for n in wf["nodes"]:
+            if n.get("type") == "agent" and n.get("role") == "coder":
+                demo_node = n["id"]
+                break
+        if demo_node is None:
+            for n in wf["nodes"]:
+                if n.get("type") == "agent":
+                    demo_node = n["id"]
+                    break
+        self.run["demo_node"] = demo_node
+        self.run["_archived"] = False
+        self.version += 1
+        self.cond.notify_all()
+
+    def reset(self):
+        with self.lock:
+            self._stop.set()
+            old_run_id = (self.run or {}).get("run_id")
+            if old_run_id:
+                _prefetch_cancel(old_run_id)
+            self._new_run()
+            self.state_store.clear()
+            self.cond.notify_all()
+            return True, "ok"
+
+    def load(self, definition):
+        """草稿被重建后同步运行时快照。
+
+        没有这一步时会出现"画布是新图、右栏是旧图"的错位：画布画的是草稿，
+        而 /api/state 仍然返回上一次发布的定义，点节点详情会看到别的节点。
+        """
+        with self.lock:
+            if self.run["status"] in ("RUNNING", "PAUSED", "WAITING_HUMAN",
+                                      "WAITING_REVIEW", "RECONCILING"):
+                return False, "运行进行中，暂不能切换定义"
+            self.wf = _clone(definition)
+            annotate_parts(self.wf.get("nodes") or [])
+            self._new_run()
+            self._emit("workflow.loaded", None,
+                       "已载入新草稿 · " + str(self.wf.get("name")))
+            self.persist()
+            self.cond.notify_all()
+            return True, "ok"
+
+    def start(self, definition=None, review_policy=None, ai_review_policy=None):
+        with self.lock:
+            if self.run["status"] in ("RUNNING", "PAUSED", "WAITING_HUMAN",
+                                      "WAITING_REVIEW", "RECONCILING"):
+                return False, "运行已在进行中（如需放弃当前运行请先重置）"
+            if definition is not None:
+                self.wf = _clone(definition)     # 运行时冻结版本
+                annotate_parts(self.wf.get("nodes") or [])
+            old_run_id = (self.run or {}).get("run_id")
+            if old_run_id:
+                _prefetch_cancel(old_run_id)     # 上一次运行的后台预生成不再需要
+            self._new_run()
+            if review_policy is not None:
+                self.run["review_policy"] = str(review_policy or "off")
+            if ai_review_policy is not None:
+                self.run["ai_review_policy"] = str(ai_review_policy or "auto")
+            self.run["status"] = "RUNNING"
+            self.run["mode"] = ("llm" if SETTINGS.public()["active"] else "mock")
+            if not LOCAL_CODE_EXECUTION_ENABLED:
+                self.run["mode"] = "mock"
+                self.run["agent"] = "mock"
+            if LOCAL_CODE_EXECUTION_ENABLED and self.run["mode"] == "llm":
+                self._prepare_workspace()
+            elif not self.run.get("workspace"):
+                # 模拟模式也建工作区：审核要看真实文件，不能等到真实执行才有
+                self._prepare_workspace()
+            self.run["started_at"] = time.time()
+            self._emit("run.started", None, "运行已启动 · 工作流版本 " + str(self.wf.get("version")))
+            if self.run["mode"] == "llm":
+                self._emit("run.mode", None, "真实模型模式：%s / %s"
+                           % (SETTINGS.data.get("provider"), SETTINGS.data.get("model")))
+            self._spawn_loop()
+            self.persist()
+            self.cond.notify_all()
+            return True, "ok"
+
+    def _maybe_prefetch(self):
+        """代码改由节点执行时生成并落盘，这里不再做后台预生成。"""
+        return None
+
+    def _prefetch_snapshot(self):
+        return _prefetch_status(self.run.get("run_id") or "")
+
+    def _prepare_workspace(self):
+        """每次运行一个隔离工作区：真实模型在这里落盘代码、跑测试。"""
+        run_id = self.run.get("run_id") or "RUN"
+        path = os.path.join(WORKSPACES_DIR, run_id)
+        try:
+            os.makedirs(path, exist_ok=True)
+            self.run["workspace"] = path
+        except OSError as exc:
+            self.run["workspace"] = ""
+            self.run["mode"] = "mock"
+            self._emit("run.warning", None, "工作区创建失败，退回模拟模式：%s" % exc)
+
+    def pause(self):
+        with self.lock:
+            if self.run["status"] != "RUNNING":
+                return False, "当前状态不可暂停"
+            self.run["status"] = "PAUSED"
+            self._emit("run.paused", None, "人工暂停：停止派发新任务，在途任务继续收敛")
+            self.persist()
+            self.cond.notify_all()
+            return True, "ok"
+
+    def resume(self):
+        with self.lock:
+            status = self.run["status"]
+            if status == "RECONCILING":
+                uncertain = [n["id"] for n in self.run["nodes"].values()
+                             if n["status"] == "UNCERTAIN"]
+                if uncertain:
+                    return False, ("仍有 %d 个节点待核对（%s），请先确认/重试/跳过"
+                                   % (len(uncertain), "、".join(uncertain)))
+                self.run["status"] = "RUNNING"
+                self._emit("run.resumed", None, "恢复运行：已完成核对，继续调度")
+                self._spawn_loop()
+                self.persist()
+                self.cond.notify_all()
+                return True, "ok"
+            if status in ("WAITING_HUMAN", "WAITING_REVIEW"):
+                pending = [n for n in self.run["nodes"].values()
+                           if n.get("status") == "WAITING_REVIEW"]
+                if pending:
+                    return False, ("还有 %d 个功能待审核（%s），请先在「待审」里通过或退回"
+                                   % (len(pending), "、".join(
+                                       str(n.get("name") or n["id"]) for n in pending[:3])))
+                self.run["status"] = "RUNNING"
+                self._emit("run.resumed", None, "恢复运行：人工处理完毕，继续调度")
+                self._spawn_loop()
+                self.persist()
+                self.cond.notify_all()
+                return True, "ok"
+            if status != "PAUSED":
+                return False, "当前状态不可恢复"
+            self.run["status"] = "RUNNING"
+            self._emit("run.resumed", None, "运行已恢复")
+            self.persist()
+            self.cond.notify_all()
+            return True, "ok"
+
+    def cancel(self):
+        with self.lock:
+            if self.run["status"] in ("IDLE", "SUCCESS", "FAILED", "CANCELLED"):
+                return False, "当前状态不可取消"
+            for nid, n in self.run["nodes"].items():
+                # 取消时清掉异步执行标记，迟到结果会被 token 校验丢弃
+                n["executing"] = False
+                n.pop("exec_token", None)
+                n.pop("exec_started", None)
+                if n["status"] not in TERMINAL and n["status"] not in (
+                        "WAITING_HUMAN", "WAITING_REVIEW"):
+                    self._set_status(n, "CANCELLED", "运行被取消")
+            self.run["status"] = "CANCELLED"
+            self.run["finished_at"] = time.time()
+            self._emit("run.cancelled", None, "运行已取消，未开始节点不再派发")
+            self._stop.set()
+            self.cond.notify_all()
+            self._archive()
+            return True, "ok"
+
+    # ---------------- 配置与演示注入 ----------------
+    def configure(self, speed=None, demo=None, qa_mode=None, fail_mode=None, agent=None):
+        with self.lock:
+            if agent is not None:
+                if agent not in AGENTS:
+                    return False, "未知执行器：%s（可用：%s）" % (agent, "、".join(AGENTS))
+                self.cfg["agent"] = agent
+                self.run["agent"] = agent
+                self._emit("agent.switched", None, "执行器切换为 " + agent)
+            if speed is not None:
+                self.cfg["speed"] = max(0.25, min(8.0, float(speed)))
+                self.run["speed"] = self.cfg["speed"]
+            if demo is not None:
+                self.cfg["demo"] = bool(demo)
+                self.run["demo"] = self.cfg["demo"]
+            if qa_mode in ("auto", "pass", "fail"):
+                self.cfg["qa_mode"] = qa_mode
+                self.run["qa_mode"] = qa_mode
+            if fail_mode in ("off", "single", "persistent", "timeout", "timeout_persistent",
+                             "test", "test_persistent"):
+                self.run["fail_mode"] = fail_mode
+                if fail_mode != "off":
+                    label = {
+                        "single": "单次编译失败", "persistent": "持续编译失败",
+                        "timeout": "单次超时", "timeout_persistent": "持续超时",
+                        "test": "单次测试失败", "test_persistent": "持续测试失败",
+                    }.get(fail_mode, fail_mode)
+                    self._emit("demo.inject", None, "已开启故障注入（%s）" % label)
+            self.persist()
+            self.cond.notify_all()
+            return True, "ok"
+
+    def inject_failure(self):
+        with self.lock:
+            self.run["fail_mode"] = "persistent"
+            self._emit("demo.inject", None, "已开启持续故障注入：Coder 节点的编译门将持续失败")
+            self.persist()
+            self.cond.notify_all()
+            return True, "ok"
+
+    # ---------------- 人工操作 ----------------
+    def approve(self, node_id, decision, comment=""):
+        with self.lock:
+            n = self.run["nodes"].get(node_id)
+            if not n or n["status"] != "WAITING_HUMAN":
+                return False, "该节点不在待审批状态"
+            if n.get("type") != "approval":
+                return False, "该节点不是审核节点"
+            if decision not in ("approve", "reject"):
+                return False, "未知审核操作：%s" % decision
+
+            target = str(n.get("return_to") or "").strip()
+            target_node = self.run["nodes"].get(target) if target else None
+            if decision == "reject" and target:
+                if not target_node:
+                    return False, "退回目标节点不存在：%s" % target
+                if target == node_id:
+                    return False, "审核节点不能退回自身"
+
+            history_entry = {
+                "node_id": node_id, "node_name": n.get("name"),
+                "decision": "APPROVED" if decision == "approve" else "REJECTED",
+                "comment": comment,
+                "approver": "值班工程师 · 张工",
+                "at": round(self.run["elapsed"], 2),
+            }
+            if decision == "approve":
+                n["gate"]["human"] = "pass"
+                n["output"] = {"decision": "APPROVED", "approver": "值班工程师 · 张工",
+                               "comment": comment or "审核通过",
+                               "signed_at": round(self.run["elapsed"], 2)}
+                self.run.setdefault("approval_history", []).append(history_entry)
+                n.setdefault("approval_history", []).append(dict(history_entry))
+                n["logs"].append("✓ 审核通过，签署人：张工")
+                n["return_count"] = 0          # 通过后重新计数：连续退回的上限只统计一次未过审的循环
+                self._set_status(n, "SUCCESS", "审核通过")
+                self.run["status"] = "RUNNING"
+                self._emit("approval.resolved", node_id,
+                           "%s：审核通过，流程继续" % (n.get("name") or node_id))
+                self._ensure_loop()
+            else:
+                n["gate"]["human"] = "fail"
+                if target:
+                    history_entry["return_to"] = target
+                    history_entry["return_to_name"] = target_node.get("name")
+                    n["return_count"] = int(n.get("return_count") or 0) + 1
+                    rounds = n["return_count"]
+                    note = (comment or "退回修改").strip()[:500]
+                    n["logs"].append("↩ 审核退回：%s；目标 %s %s（第 %d 轮）"
+                                     % (note, target,
+                                        target_node.get("name") or "", rounds))
+                    # 退回意见挂到目标节点：重跑时进上下文与提示词，产物里能看到修订痕迹
+                    target_node["rework"] = {"note": note, "round": rounds,
+                                             "from": node_id,
+                                             "from_name": n.get("name"),
+                                             "at": round(self.run["elapsed"], 2)}
+                    self.run.setdefault("stats", {}).setdefault("approval_returns", 0)
+                    self.run["stats"]["approval_returns"] += 1
+                    self.run.setdefault("approval_history", []).append(history_entry)
+                    n.setdefault("approval_history", []).append(dict(history_entry))
+                    if rounds >= MAX_APPROVAL_RETURNS:
+                        # 同一审核连续退回达到上限：结束本次运行，避免无限循环
+                        self._terminate_by_returns(n, rounds, note)
+                        self.persist()
+                        self.cond.notify_all()
+                        return True, "ok"
+                    reset_ids = self._descendants(target)
+                    self._reset_after_return(reset_ids, target, node_id, note)
+                    self.run["status"] = "RUNNING"
+                    self._emit("approval.returned", node_id,
+                               "%s：退回修改（带意见重跑），回到 %s %s（第 %d 轮）"
+                               % (n.get("name") or node_id, target,
+                                  target_node.get("name") or "", rounds))
+                    self._ensure_loop()
+                else:
+                    n["message"] = "审核退回，当前节点保持等待"
+                    n["output"] = {"decision": "REJECTED", "approver": "值班工程师 · 张工",
+                                   "comment": comment or "退回修改",
+                                   "signed_at": round(self.run["elapsed"], 2)}
+                    n["logs"].append("✗ 审核退回：" + (comment or "退回修改"))
+                    self.run.setdefault("approval_history", []).append(history_entry)
+                    n.setdefault("approval_history", []).append(dict(history_entry))
+                    self._emit("approval.resolved", node_id,
+                               "%s：审核退回，等待人工处理"
+                               % (n.get("name") or node_id))
+            self.persist()
+            self.cond.notify_all()
+            return True, "ok"
+
+    def _terminate_by_gate(self, n, score, expression):
+        """质量门判定 FALSE：硬门终止本次运行。
+
+        以前 false 分支会继续走"修复/整改"，流程最终还能成功，看起来像
+        "72 分也通过了"。现在不通过就是失败：节点记 FAILED，未完成节点
+        取消，运行归档为 FAILED，并写清评分与阈值。
+        """
+        reason = "质量门「%s」未通过：评分 %d 未满足阈值表达式 %s" % (
+            n.get("name") or n["id"], score, expression)
+        n["message"] = reason
+        n["gate"] = {"review": "fail"}
+        n["attempts"][-1]["result"] = "failed"
+        n["attempts"][-1]["error_code"] = "E-REVIEW"
+        n["logs"].append("✗ %s，流程终止" % reason)
+        self._set_status(n, "FAILED", reason)
+        for other in self.run["nodes"].values():
+            if other["id"] == n["id"]:
+                continue
+            # 在途执行结果靠 token 失效丢弃，避免终止后又被写回
+            other["executing"] = False
+            other.pop("exec_token", None)
+            other.pop("exec_started", None)
+            if other["status"] not in ("SUCCESS", "SKIPPED", "FAILED", "CANCELLED"):
+                self._set_status(other, "CANCELLED", "质量门未通过，流程终止")
+        for e in self.run["edges"]:
+            if e["source"] == n["id"]:
+                e["active"] = False
+        self.run["status"] = "FAILED"
+        self.run["finished_at"] = time.time()
+        self.run["failure_reason"] = reason + "，流程已终止"
+        self._emit("gate.terminated", n["id"], reason + "，流程终止")
+        self._emit("run.finished", None, "运行失败结束：%s" % reason)
+        self._archive()
+
+    def _terminate_by_returns(self, n, rounds, note):
+        """同一审核连续退回达到上限：把本次运行收尾成失败，避免无限循环。"""
+        n["gate"]["human"] = "fail"
+        n["output"] = {"decision": "REJECTED", "approver": "值班工程师 · 张工",
+                       "comment": note, "return_count": rounds,
+                       "signed_at": round(self.run["elapsed"], 2)}
+        n["logs"].append("✗ 连续退回 %d 次，流程终止（最后意见：%s）" % (rounds, note))
+        self._set_status(n, "SUCCESS", "审核退回超过 %d 次，流程终止" % MAX_APPROVAL_RETURNS)
+        for other in self.run["nodes"].values():
+            if other["id"] == n["id"]:
+                continue
+            # 清掉异步执行标记：在途结果会因 token 失效被丢弃
+            other["executing"] = False
+            other.pop("exec_token", None)
+            other.pop("exec_started", None)
+            if other["status"] not in ("SUCCESS", "SKIPPED", "FAILED", "CANCELLED"):
+                self._set_status(other, "CANCELLED",
+                                 "审核连续退回 %d 次，流程终止" % rounds)
+        self.run["status"] = "FAILED"
+        self.run["finished_at"] = time.time()
+        self.run["failure_reason"] = ("审核「%s」连续退回 %d 次，流程已终止"
+                                      % (n.get("name") or n["id"], rounds))
+        self._emit("approval.terminated", n["id"],
+                   "连续退回 %d 次，流程终止（最后意见：%s）" % (rounds, note))
+        self._emit("run.finished", None,
+                   "运行失败结束：审核连续退回 %d 次" % rounds)
+        self._archive()
+
+    def review_test(self, node_id, decision, comment=""):
+        """测试代码人工门：通过后执行，带反馈则只重写测试。"""
+        with self.lock:
+            n = self.run["nodes"].get(node_id)
+            if not n or n.get("kind") != "verification":
+                return False, "该节点不是测试单元"
+            if n.get("status") != "WAITING_REVIEW":
+                return False, "测试代码不在待审查状态"
+            if decision not in ("approve", "reject"):
+                return False, "未知测试审查操作：%s" % decision
+            feedback = str(comment or "").strip()
+            if decision == "reject" and not feedback:
+                return False, "带反馈重试必须填写反馈"
+            review = {
+                "status": "approved" if decision == "approve" else "rejected",
+                "comment": str(comment or ""),
+                "at": round(self.run["elapsed"], 2),
+            }
+            n["test_review"] = review
+            if decision == "approve":
+                n["test_phase"] = "approved"
+                n["test_feedback"] = ""
+                n["gate"] = {"format": "pass", "review": "pending", "human": "pass"}
+                n["logs"].append("✓ 测试代码审查通过，开始执行 pytest")
+                self._set_status(n, "READY", "测试代码已放行，等待执行")
+                self._emit("test.reviewed", node_id, "测试代码审查通过，准备执行")
+            else:
+                n["test_phase"] = "generate"
+                n["test_feedback"] = feedback
+                n["test_stage"] = ""
+                n["uncovered_acceptance"] = []
+                n["gate"] = {"format": "pass", "review": "pending", "human": "skip"}
+                n["logs"].append("↻ 测试代码退回重写：" + feedback)
+                self._set_status(n, "READY", "根据人工反馈重写测试代码")
+                self._emit("test.review_retry", node_id,
+                           "测试代码退回重写：" + feedback[:160])
+            self.run["status"] = "RUNNING"
+            self._ensure_loop()
+            self.persist()
+            self.cond.notify_all()
+            return True, "ok"
+
+    def _descendants(self, start):
+        """返回 start 及其全部下游节点 ID；用于审核退回后的受控重跑。"""
+        seen = {start}
+        stack = [start]
+        while stack:
+            cur = stack.pop()
+            for edge in self.run["edges"]:
+                if edge.get("source") != cur:
+                    continue
+                nxt = edge.get("target")
+                if nxt in self.run["nodes"] and nxt not in seen:
+                    seen.add(nxt)
+                    stack.append(nxt)
+        return seen
+
+    def _reset_after_return(self, reset_ids, target, approval_id, comment):
+        """保留尝试历史，清掉本轮状态与产物，让目标节点可以重新执行。"""
+        def node_order(node_id):
+            suffix = node_id[1:]
+            return (0, int(suffix)) if suffix.isdigit() else (1, node_id)
+
+        for node_id in sorted(reset_ids, key=node_order):
+            node = self.run["nodes"].get(node_id)
+            if not node:
+                continue
+            node["executing"] = False
+            node.pop("exec_token", None)
+            node.pop("exec_started", None)
+            node["retry_count"] = 0
+            node["gate"] = {}
+            node["output"] = None
+            node.pop("ai_report", None)      # 重跑后旧评审结论作废，不能拿旧报告放行
+            node["duration"] = 0.0
+            node["duration_base"] = 0.0
+            node["phase_started_at"] = None
+            node["remaining"] = 0.0
+            node["started_at"] = None
+            node["finished_at"] = None
+            node["branch_taken"] = None
+            message = ("审核退回后重新执行" if node_id == target
+                       else ("等待重新审核" if node_id == approval_id
+                             else "等待上游审核退回后的重跑"))
+            self._set_status(node, "PENDING", message)
+            if node_id in (target, approval_id):
+                node.setdefault("logs", []).append(
+                    "↩ " + message + "：" + (comment or "退回修改"))
+        for edge in self.run["edges"]:
+            if edge.get("source") in reset_ids and edge.get("target") in reset_ids:
+                edge["active"] = True
+
+    def retry_node(self, node_id):
+        with self.lock:
+            if self.run.get("status") in ("SUCCESS", "FAILED", "CANCELLED"):
+                return False, "本次运行已经结束，不能重试单个节点；请点击顶部「重新运行」创建新运行"
+            n = self.run["nodes"].get(node_id)
+            if not n or n["status"] not in ("FAILED", "WAITING_HUMAN", "WAITING_REVIEW",
+                                             "UNCERTAIN"):
+                return False, "该节点当前不可重试"
+            # 重跑会让下游基于旧产物的结果失效：整段下游一起重置，
+            # 否则会出现“上游改了、下游还挂着旧结论”的假成功。
+            scope = self._descendants(node_id) - {node_id}
+            self._reset_after_return(scope | {node_id}, node_id, "", "人工重跑")
+            for did in scope:
+                node = self.run["nodes"].get(did)
+                if node:
+                    node["review_status"] = ""
+                    node["logs"].append("↻ 上游重跑，本节点结果失效，等待重新执行")
+            if n.get("kind") == "verification":
+                n["test_phase"] = "generate"
+                n["test_stage"] = ""
+                n["test_gen_retries"] = 0
+                # 人工已经介入并选择“修正后重试”，视为开启一轮新的受控尝试。
+                # 历史列表继续保留用于审计，但旧熔断计数和连续签名不能污染新一轮，
+                # 否则修好测试后遇到一次真实实现失败也会立刻再次熔断。
+                n["rollback_count"] = 0
+                n["failure_owner_history"] = []
+            n["retry_count"] = 0
+            n["gate"] = {}
+            n["message"] = "人工触发重跑"
+            n["logs"].append("↻ 人工触发重跑，尝试计数已重置")
+            self._invalidate_preview(str(n.get("task_id") or ""))
+            self._set_status(n, "READY", "人工重跑")
+            # 恢复期的核对流程保持 RECONCILING，直到显式恢复；普通挂起则直接继续
+            if self.run["status"] in ("PAUSED", "WAITING_HUMAN", "WAITING_REVIEW"):
+                self.run["status"] = "RUNNING"
+                self._ensure_loop()
+            self._emit("node.retry", node_id, "人工触发重跑")
+            self.persist()
+            self.cond.notify_all()
+            return True, "ok"
+
+    def skip_node(self, node_id):
+        with self.lock:
+            if self.run.get("status") in ("SUCCESS", "FAILED", "CANCELLED"):
+                return False, "本次运行已经结束，不能跳过单个节点；请点击顶部「重新运行」创建新运行"
+            n = self.run["nodes"].get(node_id)
+            if not n or n["status"] not in ("FAILED", "WAITING_HUMAN", "WAITING_REVIEW",
+                                             "UNCERTAIN"):
+                return False, "该节点当前不可跳过"
+            self._set_status(n, "SKIPPED", "人工跳过（操作者与理由已记录）")
+            self._deactivate_outgoing(node_id)
+            if self.run["status"] in ("WAITING_HUMAN", "WAITING_REVIEW"):
+                self.run["status"] = "RUNNING"
+                self._ensure_loop()
+            self.persist()
+            self.cond.notify_all()
+            return True, "ok"
+
+    def confirm_node(self, node_id):
+        """把恢复期 UNCERTAIN 节点核定为成功，**不重复执行**。"""
+        with self.lock:
+            n = self.run["nodes"].get(node_id)
+            if not n or n["status"] != "UNCERTAIN":
+                return False, "该节点不在待核对状态"
+            if n.get("attempts"):
+                n["attempts"][-1]["result"] = "confirmed"
+            n["gate"] = n.get("gate") or {}
+            n["output"] = n.get("output") or {}
+            n["output"]["confirmed"] = True
+            n["output"]["note"] = "人工核对确认，未重复执行"
+            n["logs"].append("✓ 人工核对确认成功（未重复执行）")
+            n["finished_at"] = round(self.run["elapsed"], 2)
+            self._set_status(n, "SUCCESS", "人工核对确认成功")
+            self._emit("node.confirmed", node_id, "人工核对确认成功，未重复执行")
+            self.persist()
+            self.cond.notify_all()
+            return True, "ok"
+
+    # ---------------- 主循环 ----------------
+    def _ensure_loop(self):
+        """确保调度线程在跑：从人工等待/暂停恢复时可能已经没有活着的循环了。"""
+        if self._thread is None or not self._thread.is_alive():
+            self._spawn_loop()
+
+    def _loop(self, ev):
+        last = time.time()
+        last_ver = -1
+        while not ev.is_set():
+            time.sleep(0.05)
+            now = time.time()
+            dt = min(0.2, now - last)
+            last = now
+            with self.lock:
+                if ev.is_set():
+                    return
+                if self.run["status"] not in ("RUNNING", "PAUSED", "WAITING_HUMAN",
+                                              "WAITING_REVIEW"):
+                    self._thread = None      # 明确标记循环已结束，便于 _ensure_loop 重新拉起
+                    return
+                waiting_but_working = (
+                    self.run["status"] in ("WAITING_HUMAN", "WAITING_REVIEW")
+                    and any(n.get("status") == "RUNNING"
+                            for n in self.run["nodes"].values())
+                )
+                if self.run["status"] == "RUNNING" or waiting_but_working:
+                    self.run["elapsed"] += dt
+                    self._sync_running_durations()
+                # 先收执行结果（工作线程已完成的任务），再推进计时与派发
+                self._drain_results()
+                self._check_exec_timeouts()
+                # 在途任务始终继续收敛（暂停只停止派发，见设计文档 3.2）
+                self._advance(dt * self.run["speed"])
+                # 等待人工期间也刷新依赖状态，让下游阻断可见
+                if self.run["status"] in ("RUNNING", "WAITING_HUMAN", "WAITING_REVIEW"):
+                    self._compute_ready()
+                # 人工等待只阻断依赖该节点的下游；其它独立分支仍应继续派发。
+                # PAUSED 才是全局停止派发。否则并行图中谁先进入待审，整张图就会
+                # 随机停在谁那里，看起来像“同一流程每次卡点不同”。
+                if self._dispatch_open():
+                    self._dispatch()
+                self._check_terminal()
+                if self.version != last_ver:
+                    last_ver = self.version
+                    self.cond.notify_all()
+                # 运行中状态持续落盘（限频），崩溃后可从最近一次快照恢复
+                if now - self._last_persist >= 0.5:
+                    self._last_persist = now
+                    self.persist()
+
+    def _sync_running_durations(self):
+        now = self.run["elapsed"]
+        for n in self.run["nodes"].values():
+            if n.get("status") != "RUNNING":
+                continue
+            started = n.get("phase_started_at")
+            if started is None:
+                continue
+            base = float(n.get("duration_base") or 0.0)
+            n["duration"] = round(base + max(0.0, now - float(started)), 2)
+
+    def _advance(self, dt):
+        for n in self.run["nodes"].values():
+            if n["status"] != "RUNNING" or n.get("executing"):
+                continue
+            n["remaining"] -= dt
+            if n["remaining"] <= 0:
+                if n["type"] in ("start", "end", "condition"):
+                    self._finish(n)          # 纯本地判定，仍在调度线程内
+                else:
+                    self._begin_agent(n)     # 交给线程池，锁外执行
+
+    def _compute_ready(self):
+        for n in sorted(self.run["nodes"].values(), key=lambda x: x["id"]):
+            # 已阻断的节点：上游恢复后重新参与调度，否则永久卡死
+            if n["status"] == "BLOCKED":
+                deps = [self.run["nodes"][d] for d in n.get("deps", [])]
+                if any(d["status"] in BLOCKING for d in deps):
+                    continue
+                n["status"] = "PENDING"
+            if n["status"] != "PENDING":
+                continue
+            if self._branch_excluded(n):
+                self._set_status(n, "SKIPPED", "条件分支未命中，跳过")
+                self.run["stats"]["skipped"] += 1
+                self._deactivate_outgoing(n["id"])
+                continue
+            deps = [self.run["nodes"][d] for d in n.get("deps", [])]
+            if not deps:
+                self._set_status(n, "READY", "无前置依赖")
+                continue
+            if any(d["status"] in BLOCKING for d in deps):
+                self._set_status(n, "BLOCKED", "上游未成功，下游阻断")
+                continue
+            if not all(d["status"] in ("SUCCESS", "SKIPPED") for d in deps):
+                continue
+            if n.get("join") == "any":
+                if any(d["status"] == "SUCCESS" for d in deps):
+                    self._set_status(n, "READY", "汇聚（any）：至少一条分支成功")
+                else:
+                    self._set_status(n, "SKIPPED", "汇聚（any）：上游分支全部跳过")
+                    self._deactivate_outgoing(n["id"])
+                continue
+            if all(d["status"] == "SKIPPED" for d in deps):
+                self._set_status(n, "SKIPPED", "上游分支全部未命中")
+                self._deactivate_outgoing(n["id"])
+            else:
+                skipped = sum(1 for d in deps if d["status"] == "SKIPPED")
+                message = ("依赖全部成功" if skipped == 0 else
+                           "依赖已满足（%d 项成功，%d 项已跳过）" %
+                           (len(deps) - skipped, skipped))
+                self._set_status(n, "READY", message)
+
+    def _dispatch_open(self):
+        """运行、待人工和待评审都允许派发不受阻断的独立分支。"""
+        return self.run.get("status") in ("RUNNING", "WAITING_HUMAN", "WAITING_REVIEW")
+
+    def _dispatch(self):
+        running = sum(1 for n in self.run["nodes"].values() if n["status"] == "RUNNING")
+        ready = sorted([n for n in self.run["nodes"].values() if n["status"] == "READY"],
+                       key=lambda n: n["id"])
+        for n in ready:
+            if running >= self.run["concurrency"]:
+                break
+            self._start_node(n)
+            running += 1
+
+    def _start_node(self, n):
+        # 新一次尝试：清掉上一轮可能残留的异步执行标记，否则该节点永远不会再被推进
+        n["executing"] = False
+        n.pop("exec_token", None)
+        n.pop("exec_started", None)
+        n["attempts"].append({"attempt": len(n["attempts"]) + 1,
+                              "started": round(self.run["elapsed"], 2), "result": "running"})
+        n["duration_base"] = round(float(n.get("duration") or 0.0), 2)
+        n["phase_started_at"] = round(self.run["elapsed"], 3)
+        n["finished_at"] = None
+        self.run["stats"]["dispatched"] += 1
+        if n["type"] == "approval":
+            n["started_at"] = round(self.run["elapsed"], 2)
+            target = n.get("return_to")
+            target_text = ("；退回后回到 " + target) if target else "；未配置自动退回目标"
+            self._set_status(n, "WAITING_HUMAN", "等待人工审核" + target_text)
+            self.run["stats"]["human_waits"] += 1
+            self.run["status"] = "WAITING_HUMAN"
+            n["logs"].append("⏸ 流程挂起：等待人工审核" + target_text)
+            self._emit("approval.requested", n["id"],
+                       "%s：等待人工审核%s" % (n.get("name") or n["id"], target_text))
+            return
+        base = ROLE_META.get(n.get("role", "system"), ROLE_META["system"])["base_sec"]
+        if n["type"] == "condition":
+            base = 1.0
+        jitter = 0.85 + (hash(n["id"] + str(len(n["attempts"]))) % 30) / 100.0
+        n["remaining"] = max(0.6, base * jitter)
+        n["started_at"] = round(self.run["elapsed"], 2)
+        n["message"] = {
+            "architect": "正在生成接口与数据模型", "coder": "正在生成代码与测试",
+            "qa": "正在执行校验与评审", "system": "系统处理中",
+        }.get(n.get("role"), "执行中")
+        if n.get("kind") == "verification":
+            n["message"] = ("正在执行已审查的测试" if n.get("test_phase") == "approved"
+                            else "正在生成测试代码到 staging")
+        self._set_status(n, "RUNNING", n["message"])
+        n["logs"].append("→ 装配上下文：" + ("、".join(n.get("deps", [])) or "用户原始需求"))
+        if n.get("kind") == "verification":
+            n["logs"].append("→ 调用 Test%sAgent" %
+                             ("Runner" if n.get("test_phase") == "approved" else "Gen"))
+        else:
+            n["logs"].append("→ 调用角色 Agent：" + ROLE_META.get(
+                n.get("role", "system"), ROLE_META["system"])["label"])
+
+    # ---------------- 完成与门禁 ----------------
+    def _finish(self, n):
+        """start / end / condition 三类节点在调度线程内直接结算。"""
+        n["finished_at"] = round(self.run["elapsed"], 2)
+        n["attempts"][-1]["ended"] = round(self.run["elapsed"], 2)
+
+        if n["type"] == "start":
+            n["output"] = {"input": self.run.get("requirement") or "为系统实现用户名密码登录",
+                           "source": "user"}
+            n["gate"] = {"format": "pass"}
+            return self._succeed(n, "需求已接收")
+
+        if n["type"] == "end":
+            n["output"] = {"delivered": True, "artifacts": 4}
+            n["gate"] = {}
+            return self._succeed(n, "全部节点完成，交付物已归档")
+
+        if n["type"] == "condition":
+            return self._evaluate_condition(n)
+
+        # 其它类型（agent 等）走异步路径；正常不会走到这里
+        return self._begin_agent(n)
+
+    # ---------------- Agent 异步执行 ----------------
+    def _ai_for(self, n):
+        """节点指派 > 分组指派 > 第一个可用 AI。"""
+        known = {a.get("id") for a in (SETTINGS.data.get("ais") or [])}
+        ai = (n.get("ai") or "").strip()
+        if ai in known:
+            return ai
+        part = (n.get("part") or "").strip()
+        mapping = SETTINGS.data.get("part_ais") or {}
+        mapped = (mapping.get(part) or "").strip()
+        if mapped in known:
+            return mapped
+        return SETTINGS.default_ai_id()
+
+    def _agent_kind(self, n):
+        """决定这一次节点由谁执行。
+
+        * 显式指定 agent=mock（默认）→ 本地确定性模拟，无密钥也能完整跑通；
+        * 显式指定 agent=llm → 走真实模型（编码/设计/测试/评审用带工具的 ToolAgent）；
+        * 用户保存配置并启用真实模型时，配置写入时会把 agent 切成 llm。
+        """
+        task = self._task_of(n)
+        kind = str(task.get("kind") or n.get("kind") or "")
+        # 设计节点走结构化设计 Agent，不走通用 ToolAgent 的逐次 write_file
+        # 调用：模板级架构节点不会抢写源码，模块设计节点由平台把结构化结果
+        # 落成设计文档，避免模型反复提交空路径/空正文。
+        if kind == "design" or (not task and _is_design_node(n)):
+            explicitly_llm = (LOCAL_CODE_EXECUTION_ENABLED
+                              and self.cfg.get("agent") == "llm")
+            if SETTINGS.public().get("active") or self._ai_for(n) or explicitly_llm:
+                return "design"
+            return "mock"
+        # 验证节点必须先进入 TestGen/TestRunner 生命周期；即使其关联任务元数据
+        # 误标为 review，或运行时打开了 AI 评审，也不能把“已放行的测试执行”
+        # 改道到代码评审器。否则评审器的普通 review-v1 输出会被误当成
+        # test-v1，最终因 test_report_path 为空而熔断到人工处理。
+        is_verification = (n.get("kind") == "verification" or kind == "verification")
+        if is_verification:
+            configured = bool(SETTINGS.public().get("active"))
+            if not LOCAL_CODE_EXECUTION_ENABLED:
+                return "tool" if configured else "mock"
+            forced = self.cfg.get("agent") or "mock"
+            if forced != "mock" or self._ai_for(n):
+                return "tool"
+            return "mock"
+        # 评审节点：先把上游真实代码读出来做「可行性 + 质量」评审，再交人工审核
+        if self._is_code_review_node(n) and self._ai_review_enabled(n):
+            return "review"
+        configured = bool(SETTINGS.public().get("active"))
+        code_node = (kind in self.CODE_KINDS or n.get("role") == "coder") and bool(task.get("files"))
+        if not LOCAL_CODE_EXECUTION_ENABLED:
+            if kind == "verification":
+                # 测试单元必须由 TestGenAgent 真生成、TestRunnerAgent 真执行；
+                # mock 只会产出 assert True，既不能审也不能跑。没配模型才退回 mock。
+                return "tool" if configured else "mock"
+            # 模拟执行：代码节点也要真的生成文件并落盘，否则审核没有代码可看
+            if code_node and configured:
+                return "codegen"
+            if self._ai_for(n):
+                return "tool" if n.get("role") in ("coder", "architect", "tester",
+                                                   "reviewer") else "llm"
+            return "mock"
+        forced = self.cfg.get("agent") or "mock"
+        if forced == "mock":
+            if self._ai_for(n):
+                if _is_design_node(n):
+                    return "design"
+                return "tool" if n.get("role") in ("coder", "architect", "tester",
+                                                   "reviewer") else "llm"
+            return "mock"
+        if _is_design_node(n):
+            return "design"
+        if n.get("role") in ("coder", "architect", "tester", "reviewer"):
+            return "tool"
+        return "llm"
+
+    def _task_of(self, n):
+        tid = n.get("task_id")
+        for t in (self.run.get("tasks") or []):
+            if t.get("id") == tid:
+                return _clone(t)
+        return {}
+
+    def _upstream_summaries(self, n):
+        """把上游产物摘要带给下游：真实执行时下游需要知道前一步干了什么。"""
+        out = []
+        for dep in (n.get("deps") or [])[:6]:
+            src = self.run["nodes"].get(dep)
+            if not src or not src.get("output"):
+                continue
+            output = src["output"] or {}
+            out.append({"name": src.get("name"),
+                        "summary": output.get("summary") or output.get("design_notes")
+                        or ("%s 个文件" % len(output.get("files") or []))})
+        return out
+
+    def _begin_agent(self, n):
+        """把一次 Agent 执行交给线程池，结果由调度线程回收。
+
+        调用方必须持有引擎锁；这里只做快照与提交。真正的 agent.run 在线程池里跑，
+        不占用 self.lock —— 慢的 LLM 请求不会堵住 /api/state、SSE 和编辑接口。
+        """
+        self._exec_seq += 1
+        token = self._exec_seq
+        n["executing"] = True
+        n["exec_token"] = token
+        n["exec_started"] = self.run["elapsed"]
+        if self._is_code_review_node(n) and not n.get("timeout"):
+            # 一次评审要把上游代码读完再过一遍模型，不能按默认 60s 判超时
+            n["timeout"] = REVIEW_TIMEOUT_DEFAULT
+        spec = (self.run.get("definition") or {}).get("spec_snapshot") or {}
+        ctx = {
+            "node": _clone(n),
+            "requirement": self.run.get("requirement", ""),
+            "timeout": n.get("timeout"),
+            "deps": list(n.get("deps") or []),
+            "tasks": self.run.get("tasks") or [],
+            "attempt": len(n.get("attempts") or []),
+            # 故障注入有副作用（单次模式会自行关闭），每次尝试只求值一次
+            "fault": self._injected_failure(n),
+            "agent": self._agent_kind(n),
+            "ai_id": self._ai_for(n),
+            "task": self._task_of(n),
+            "spec": spec,
+            "workspace": self.run.get("workspace") or "",
+            "upstream": self._upstream_summaries(n),
+            "rework": _clone(n.get("rework") or {}),
+            "test_phase": n.get("test_phase") or "",
+            "test_stage": n.get("test_stage") or "",
+            "test_files": list(n.get("test_files") or []),
+            "test_timeout": n.get("test_timeout"),
+            "test_feedback": n.get("test_feedback") or "",
+            "test_report_path": n.get("test_report_path") or "",
+            "rework_context": "\n\n".join(
+                item for item in (n.get("test_feedback") or "",
+                                  n.get("rework_context") or "") if item
+            ),
+        }
+        if ctx["agent"] == "tool" and str((ctx.get("task") or {}).get("kind") or "") == "verification":
+            try:
+                conf = SETTINGS.spec(ctx.get("ai_id")) if ctx.get("ai_id") else SETTINGS.data
+            except Exception:
+                conf = SETTINGS.data
+            self._agent_log(n["id"], "→ [%s] TestGenAgent routed to model: %s"
+                            % (n["id"], (conf or {}).get("model") or "?"))
+        self._pool.submit(self._run_agent, n["id"], token, ctx)
+
+    def _agent_log(self, node_id, message):
+        """工作线程只往队列里塞日志，落盘统一在调度线程做（避免并发写节点状态）。"""
+        self._log_q.put((node_id, message))
+
+    def _run_tool_agent(self, ctx):
+        node = ctx["node"]
+        ws_dir = ctx.get("workspace") or ""
+        if not ws_dir:
+            return AgentResult.failure(make_error("E-AGENT", "没有可用的运行工作区"))
+        ws = tool_agent.Workspace(ws_dir).ensure()
+        try:
+            agent_settings = (SETTINGS.spec(ctx.get("ai_id"))
+                              if ctx.get("ai_id") else SETTINGS.data)
+        except Exception:
+            agent_settings = SETTINGS.data
+        if node.get("kind") == "verification":
+            try:
+                if node.get("test_phase") == "approved":
+                    runner = test_unit.TestRunnerAgent(
+                        ws.root, log=lambda m: self._agent_log(node["id"], m))
+                    raw = runner.run(node, ctx)
+                else:
+                    generator = test_unit.TestGenAgent(
+                        LLM, agent_settings, ws.root,
+                        ai_id=ctx.get("ai_id"),
+                        log=lambda m: self._agent_log(node["id"], m))
+                    raw = generator.run(node, ctx)
+            except Exception as exc:
+                return AgentResult.failure(make_error(
+                    "FAILED_TEST", "测试单元异常：%s" % exc))
+            if raw.get("ok"):
+                return AgentResult.success(raw.get("output") or {})
+            err = raw.get("error") or {}
+            return AgentResult(
+                False,
+                output=raw.get("output") or {},
+                error=make_error(
+                    err.get("code") or "FAILED_TEST",
+                    err.get("reason") or "测试单元执行失败"),
+            )
+        if node.get("kind") == "review":
+            try:
+                review_ctx = dict(ctx)
+                for dep in node.get("deps") or []:
+                    source = self.run["nodes"].get(dep) or {}
+                    path = (source.get("output") or {}).get("test_report_path")
+                    if path:
+                        review_ctx["test_report_path"] = path
+                        break
+                reviewer = test_unit.TestReviewAgent(ws.root)
+                raw = reviewer.run(node, review_ctx)
+            except Exception as exc:
+                return AgentResult.failure(make_error(
+                    "E-REVIEW", "评审读取结构化报告失败：%s" % exc))
+            if raw.get("ok"):
+                return AgentResult.success(raw.get("output") or {})
+            err = raw.get("error") or {}
+            return AgentResult(
+                False,
+                output=raw.get("output") or {},
+                error=make_error(
+                    err.get("code") or "E-REVIEW",
+                    err.get("reason") or "结构化测试报告未通过"),
+            )
+        task = ctx.get("task") or {}
+        task_files = [str(path).replace("\\", "/").strip()
+                      for path in (task.get("files") or []) if str(path).strip()]
+        # 任务声明了落点时，ToolAgent 只能写这些文件；模板级集成节点没有
+        # 文件清单，需要保留最小联调修复能力。
+        allowed_files = (task_files if task_files
+                         and task.get("kind") != "integration" else None)
+        agent = tool_agent.ToolAgent(
+            LLM, agent_settings, ws, ai_id=ctx.get("ai_id"),
+            log=lambda m: self._agent_log(node["id"], m),
+            allowed_files=allowed_files,
+        )
+        try:
+            raw = agent.run(node, ctx)
+        except Exception as exc:
+            return AgentResult.failure(make_error("E-AGENT", "执行器异常：%s" % exc))
+        if raw.get("ok"):
+            return AgentResult.success(raw.get("output") or {})
+        err = raw.get("error") or {}
+        return AgentResult.failure(
+            make_error(err.get("code") or "E-AGENT", err.get("reason") or "执行失败"),
+            raw.get("output") or {})
+
+    def _run_design_task(self, ctx):
+        """结构化执行模块设计任务，并由平台写出非空、可追溯的设计文档。"""
+        node = ctx.get("node") or {}
+        task = ctx.get("task") or {}
+        result = AGENTS["design"].run(node, ctx)
+        if not result.ok:
+            return result
+        output = dict(result.output or {})
+        files = [str(path).replace("\\", "/").strip()
+                 for path in (task.get("files") or []) if str(path).strip()]
+        if files:
+            body = ["# %s" % (task.get("title") or node.get("name") or "模块设计"), ""]
+            if task.get("what"):
+                body.extend(["## 设计目标", str(task.get("what")), ""])
+            if task.get("how"):
+                body.extend(["## 设计要求", str(task.get("how")), ""])
+            acceptance = [str(item).strip() for item in (task.get("acceptance") or [])
+                          if str(item).strip()]
+            if acceptance:
+                body.append("## 验收条款")
+                body.extend("- %s" % item for item in acceptance)
+                body.append("")
+            body.extend(["## 结构化设计结果", "```json",
+                         json.dumps(output, ensure_ascii=False, indent=2), "```", ""])
+            document = "\n".join(body)
+            workspace = ctx.get("workspace") or ""
+            written = []
+            for rel in files:
+                target = _workspace_path(workspace, rel)
+                if not target:
+                    return AgentResult.failure(make_error(
+                        "E-AGENT", "设计文档路径无效：%s" % rel))
+                if not _write_text(target, document):
+                    return AgentResult.failure(make_error(
+                        "E-AGENT", "设计文档写入失败：%s" % rel))
+                written.append(rel)
+            output["files"] = written
+            output["loc"] = len(document.splitlines())
+            output["summary"] = "已生成 %d 份模块设计文档" % len(written)
+            self._agent_log(node.get("id"), "✓ 结构化设计文档已写入：%s"
+                            % "、".join(written))
+        return AgentResult.success(output)
+
+    def _code_symbol_index(self, ws_dir):
+        """工作区里已定义的符号 → 文件，用于自动补 import。"""
+        index = {}
+        for root, _dirs, names in os.walk(ws_dir):
+            for name in names:
+                if not name.endswith(".py"):
+                    continue
+                path = os.path.join(root, name)
+                rel = os.path.relpath(path, ws_dir).replace("\\", "/")
+                text = _read_text(path) or ""
+                try:
+                    found = symbol_index.split_symbols(text, name).get("symbols") or []
+                except Exception:
+                    found = []
+                for sym in found:
+                    if sym.get("name"):
+                        index.setdefault(str(sym["name"]), rel)
+        return index
+
+    def _generate_snippet(self, node, task, step, rel, sym_index, ai_id, prior):
+        """生成一段代码并补 import、做语法自检；返回 (片段, 错误)。"""
+        snippet, error = "", ""
+        for attempt in range(2):
+            try:
+                snippet = _generate_step_code(
+                    task, step, rel, ai_id, prior=prior, mode="snippet",
+                    workspace=self.run.get("workspace"),
+                    previous="" if attempt == 0 else snippet,
+                    feedback="" if attempt == 0 else
+                    "上一次这段代码写进文件后语法检查失败：%s。请修正后重新输出。" % error)
+            except llm_client.LLMNotConfigured:
+                raise
+            except Exception as exc:
+                return "", str(exc)[:200]
+            snippet = _auto_import(snippet, rel, sym_index)
+            error = _syntax_error(rel, _append_snippet(prior, snippet))
+            if not error:
+                return snippet, ""
+        return "", error or "没有产出"
+
+    def _stage_step(self, node, task, steps, i, ai_id):
+        """只把第 i 步写进 staging（不碰工作区），返回 (entry, rel, 错误)。"""
+        step = steps[i]
+        rel = step["_file"]
+        run_id = self.run.get("run_id") or ""
+        stage = _staging_path(run_id, rel)
+        if not stage:
+            return None, rel, "路径越界"
+        prior = _read_text(stage) or ""
+        root = os.path.dirname(os.path.dirname(stage))
+        self._agent_log(node["id"], "→ 子步骤 %d/%d：%s（先放 staging，等待审核）"
+                        % (i + 1, len(steps), step.get("title") or rel))
+        snippet, error = self._generate_snippet(
+            node, task, step, rel, self._code_symbol_index(root), ai_id, prior)
+        if not snippet:
+            return None, rel, error
+        if not _write_text(stage, _append_snippet(prior, snippet)):
+            return None, rel, "staging 写入失败"
+        base_lines = len(prior.splitlines())
+        start = 1 if base_lines == 0 else base_lines + 3
+        end = start + len(snippet.strip("\n").splitlines()) - 1
+        entry = {"index": i, "title": step.get("title") or "", "file": rel,
+                 "status": "draft", "start": start, "end": end,
+                 "lines": end - start + 1, "code": snippet,
+                 "feedback": "", "feedback_history": []}
+        # 行号以"这一文件当前拼到哪"为准
+        for later in (node.get("steps_state") or [])[i:]:
+            if later.get("file") == rel:
+                delta = end - start + 1
+                later["start"] = later.get("start", 1)
+        return entry, rel, ""
+
+    def _assemble_steps(self, n, rel, approved_only=False):
+        """把节点里这个文件的各子步骤拼起来；approved_only 时只拼已通过的。"""
+        parts, cursor = [], 1
+        for item in (n.get("steps_state") or []):
+            if item.get("file") != rel:
+                continue
+            text = str(item.get("code") or "").strip("\n")
+            if not text:
+                continue
+            if approved_only and item.get("status") != "approved":
+                continue
+            item["start"] = cursor
+            item["end"] = cursor + len(text.splitlines()) - 1
+            item["lines"] = len(text.splitlines())
+            parts.append(text)
+            cursor = item["end"] + 3
+        return "\n\n\n".join(parts)
+
+    def _commit_steps(self, n, rel):
+        """把已通过的步骤写进物理文件（工作区），并同步 files/loc。"""
+        run_id = self.run.get("run_id") or ""
+        ws_dir = (self.run.get("workspace") or "")
+        target = _workspace_path(ws_dir, rel) if ws_dir else ""
+        if not target:
+            return False
+        text = self._assemble_steps(n, rel, approved_only=True)
+        old = _read_text(target) or ""
+        if old and old != text:
+            snap = _history_version_path(run_id, 1, rel)
+            if snap:
+                _write_text(snap, old)
+        if not _write_text(target, text):
+            return False
+        files = [str(f) for f in ((n.get("output") or {}).get("files") or []) if str(f).strip()]
+        if text and rel not in files:
+            files.append(rel)
+        if not text:
+            files = [f for f in files if f != rel]
+        n["output"] = dict(n.get("output") or {})
+        n["output"]["files"] = files
+        n["output"]["loc"] = sum(len(str(x.get("code") or "").splitlines())
+                                 for x in (n.get("steps_state") or [])
+                                 if x.get("status") == "approved")
+        self._materialize(n)
+        return True
+
+    def _run_codegen_step(self, ctx):
+        """逐步审核模式：先只生成第 1 步到 staging，等人工通过后再生成下一步。"""
+        node = ctx["node"]
+        task = ctx.get("task") or {}
+        files = [str(f) for f in (task.get("files") or []) if str(f).strip()]
+        steps = [dict(s) for s in (task.get("steps") or []) if isinstance(s, dict)]
+        if not steps:
+            steps = [{"title": task.get("title") or "", "file": files[0]}]
+        for step in steps:
+            rel = str(step.get("file") or "").strip()
+            step["_file"] = rel if rel in files else files[0]
+        node["steps_plan"] = [{"title": s.get("title") or "", "file": s["_file"],
+                               "symbols": s.get("symbols") or [],
+                               "assertion": s.get("assertion") or ""} for s in steps]
+        try:
+            entry, rel, error = self._stage_step(node, task, steps, 0, ctx.get("ai_id") or None)
+        except llm_client.LLMNotConfigured:
+            return AgentResult.failure(make_error(
+                "E-AGENT", "还没配置模型，无法生成代码：在右上角「模型」填好 base_url 与 API Key"))
+        if not entry:
+            return AgentResult.failure(make_error("E-FORMAT", "代码生成失败：%s" % (error or "没有产出")))
+        self._agent_log(node["id"], "✓ 第 1/%d 步已生成，等待人工审核" % len(steps))
+        return AgentResult.success({
+            "artifact": "code-result-v1",
+            "loc": entry["lines"],
+            "files": [rel] if entry.get("code") else [],
+            "steps": [entry],
+            "failed": [],
+            "pending_step": 0,
+        })
+
+    def _run_codegen(self, ctx):
+        """按子步骤生成：一次只让模型写当前这一步，拼接进目标文件并自检。"""
+        if self.run.get("review_policy") == "step":
+            return self._run_codegen_step(ctx)
+        node = ctx["node"]
+        task = ctx.get("task") or {}
+        ws_dir = ctx.get("workspace") or ""
+        ai_id = ctx.get("ai_id") or None
+        files = [str(f) for f in (task.get("files") or []) if str(f).strip()]
+        if not ws_dir:
+            return AgentResult.failure(make_error("E-AGENT", "没有可用的运行工作区"))
+        if not files:
+            return AgentResult.failure(make_error("E-AGENT", "这个任务没有登记落点文件"))
+        steps = [dict(s) for s in (task.get("steps") or []) if isinstance(s, dict)]
+        if not steps:
+            steps = [{"title": task.get("title") or "", "file": files[0]}]
+        for step in steps:
+            rel = str(step.get("file") or "").strip()
+            step["_file"] = rel if rel in files else files[0]
+
+        index = self._code_symbol_index(ws_dir)
+        state, written, failed, loc = [], [], [], 0
+        round_no = (ctx.get("rework") or {}).get("round") or 1
+        design_context = ""
+        if task.get("module"):
+            module_slug = _module_slug({
+                "id": task.get("module_id"), "name": task.get("module")})
+            design_path = _workspace_path(
+                ws_dir, "docs/design-%s.md" % module_slug)
+            if design_path:
+                design_context = _read_text(design_path) or ""
+        for i, step in enumerate(steps):
+            rel = step["_file"]
+            target = _workspace_path(ws_dir, rel)
+            if not target:
+                failed.append({"index": i, "path": rel, "error": "路径越界"})
+                continue
+            base = _read_text(target) or ""
+            if base and round_no == 1 and i == 0:
+                # 本轮是第一次生成：清空旧文件，避免把上一轮的代码再拼一遍
+                base = ""
+            self._agent_log(node["id"], "→ 子步骤 %d/%d：%s" % (i + 1, len(steps), step.get("title") or rel))
+            snippet, error = "", ""
+            for attempt in range(2):
+                try:
+                    snippet = _generate_step_code(
+                        task, step, rel, ai_id, prior=base, mode="snippet",
+                        workspace=self.run.get("workspace"),
+                        design_context=design_context,
+                        previous="" if attempt == 0 else snippet,
+                        feedback="" if attempt == 0 else
+                        "上一次合并后的源码检查失败（可能是语法或模块初始化错误）：%s。请修正后重新输出。"
+                        % error)
+                except llm_client.LLMNotConfigured:
+                    return AgentResult.failure(make_error(
+                        "E-AGENT", "还没配置模型，无法生成代码：在右上角「模型」填好 base_url 与 API Key"))
+                except Exception as exc:
+                    error = str(exc)[:200]
+                    snippet = ""
+                    break
+                snippet = _auto_import(snippet, rel, index)
+                merged = _append_snippet(base, snippet)
+                error = _syntax_error(rel, merged)
+                if (not error and task.get("project_type") == "frontend_static"
+                        and rel.replace("\\", "/").startswith("src/modules/")
+                        and rel.lower().endswith((".js", ".mjs"))):
+                    error = _javascript_module_runtime_error(target, merged)
+                if (not error and task.get("project_type") == "frontend_static"
+                        and re.search(r"(?i)\b(?:fastapi|flask|django|sqlalchemy)\b|"
+                                      r"(?:^|/)src/api/|\.py\b", merged)):
+                    error = "技术栈不一致：纯前端任务不得生成 Python/FastAPI 后端代码"
+                if not error:
+                    break
+            else:
+                snippet = ""
+            if not snippet or error:
+                failed.append({"index": i, "path": rel, "error": error or "没有产出"})
+                self._agent_log(node["id"], "✗ %s：%s" % (step.get("title") or rel, error or "没有产出"))
+                continue
+            old = _read_text(target) or ""
+            if old:
+                snap = _history_version_path(self.run.get("run_id") or "", round_no, rel)
+                if snap:
+                    _write_text(snap, old)
+            merged = _append_snippet(base, snippet)
+            if not _write_text(target, merged):
+                failed.append({"index": i, "path": rel, "error": "写入失败"})
+                continue
+            base_lines = len(base.splitlines())
+            start = 1 if base_lines == 0 else base_lines + 3
+            end = start + len(snippet.strip("\n").splitlines()) - 1
+            state.append({"index": i, "title": step.get("title") or "",
+                          "file": rel, "status": "draft", "start": start, "end": end,
+                          "lines": end - start + 1, "code": snippet,
+                          "feedback": "", "feedback_history": []})
+            loc += end - start + 1
+            if rel not in written:
+                written.append(rel)
+            for sym in (symbol_index.split_symbols(snippet, rel).get("symbols") or []):
+                if sym.get("name"):
+                    index.setdefault(str(sym["name"]), rel)
+            self._agent_log(node["id"], "✓ 子步骤 %d 已写入 %s（第 %d-%d 行）"
+                            % (i + 1, rel, start, end))
+        if not state:
+            why = failed[0]["error"] if failed else "没有产出"
+            return AgentResult.failure(make_error("E-FORMAT", "代码生成失败：%s" % why))
+        if failed:
+            why = "；".join("%s：%s" % (item.get("path"), item.get("error"))
+                            for item in failed[:4])
+            return AgentResult.failure(make_error(
+                "E-FORMAT", "实现任务有 %d 个子步骤未完成，拒绝把部分代码标为成功：%s"
+                % (len(failed), why)))
+        return AgentResult.success({
+            "artifact": "code-result-v1",
+            "loc": loc,
+            "files": written,
+            "steps": state,
+            "failed": failed,
+        })
+    def _run_agent(self, node_id, token, ctx):
+        """线程池工作线程：只执行，不改引擎状态，结果丢进队列。"""
+        try:
+            if ctx.get("fault"):
+                result = AgentResult.failure(ctx["fault"])
+            elif ctx.get("agent") == "review":
+                result = self._run_ai_review(ctx)
+            elif ctx["node"].get("kind") == "verification" and ctx.get("agent") != "tool":
+                result = self._mock_test_unit(ctx)
+            elif ctx.get("agent") == "design" and ctx.get("task"):
+                result = self._run_design_task(ctx)
+            elif ctx.get("agent") == "tool":
+                result = self._run_tool_agent(ctx)
+            elif ctx.get("agent") == "codegen":
+                result = self._run_codegen(ctx)
+            else:
+                agent = AGENTS.get(ctx.get("agent") or "mock") or AGENTS["mock"]
+                result = agent.run(ctx["node"], ctx)
+            if not isinstance(result, AgentResult):
+                result = AgentResult.failure(
+                    make_error("E-AGENT", "执行器返回了非法结果类型"))
+        except Exception as exc:                    # 执行器异常不应拖垮调度线程
+            result = AgentResult.failure(
+                make_error("E-AGENT", "执行器异常：%s" % exc))
+        self._results.put((node_id, token, result))
+
+    def _mock_test_unit(self, ctx):
+        """模拟模式也保留“生成/审查/执行”的可观察状态，不伪造工具执行。"""
+        node = ctx["node"]
+        task = ctx.get("task") or node
+        criteria = test_unit.acceptance_spec(task)
+        phase = node.get("test_phase") or "generate"
+        if phase != "approved":
+            files = [str(path) for path in (task.get("files") or []) if str(path).endswith(".py")]
+            if not files:
+                files = ["tests/test_%s.py" % re.sub(
+                    r"[^a-z0-9]+", "_", str(task.get("module") or "unit").lower()).strip("_")]
+            cases = []
+            for index, item in enumerate(criteria, 1):
+                cases.append({
+                    "acceptance_id": item["id"],
+                    "case_id": "test_ac%d_mock" % index,
+                    "file": files[0],
+                })
+            code = "\n".join(
+                ["# acceptance: %s" % item["id"]
+                 + "\ndef test_ac%d_mock():\n    assert True\n" % index
+                 for index, item in enumerate(criteria, 1)]
+            ) or "def test_mock_smoke():\n    assert True\n"
+            # 模拟模式也要落 staging：结构一致，后续环境预检/报告链路才有对象可扫
+            stage_rel = ""
+            workspace = ctx.get("workspace") or ""
+            if workspace:
+                try:
+                    stage_path = test_unit.stage_dir(
+                        workspace, node.get("id"), int(ctx.get("attempt") or 0) + 1)
+                    target = os.path.join(stage_path, *files[0].replace("\\", "/").split("/"))
+                    os.makedirs(os.path.dirname(target), exist_ok=True)
+                    with open(target, "w", encoding="utf-8", newline="\n") as stream:
+                        stream.write(code)
+                    stage_rel = os.path.relpath(
+                        stage_path, os.path.abspath(workspace)).replace("\\", "/")
+                    self._agent_log(node.get("id"), "文件已写入 staging 路径：%s" % target)
+                except Exception as exc:
+                    self._agent_log(node.get("id"), "⚠ 写 staging 失败：%s" % exc)
+            return AgentResult.success({
+                "artifact": "test-v1",
+                "summary": "模拟生成 %d 条测试用例，等待人工审查" % len(cases),
+                "passed": 0,
+                "total": len(cases),
+                "files": [],
+                "test_files": files,
+                "test_stage": stage_rel,
+                "staged_code": [{"path": files[0], "code": code}],
+                "acceptance_map": {files[0]: [
+                    {"case_id": item["case_id"],
+                     "acceptance_ids": [item["acceptance_id"]],
+                     "line": 2 + (index * 3)}
+                    for index, item in enumerate(cases)
+                ]},
+                "acceptance": criteria,
+                "uncovered_acceptance": [],
+                "generation_notes": "模拟模式：代码仅用于审查界面演示，审批后才生成测试报告",
+            })
+        cases = []
+        for index, item in enumerate(criteria, 1):
+            cases.append({
+                "id": "test_ac%d_mock" % index,
+                "case_id": "test_ac%d_mock" % index,
+                "acceptance_id": item["id"],
+                "status": "passed",
+                "file": str((task.get("files") or ["tests/test_unit.py"])[0]),
+                "detail": "",
+            })
+        report = test_unit.build_report(task, cases)
+        report_path = ""
+        workspace = ctx.get("workspace") or ""
+        if workspace:
+            try:
+                test_unit.write_report(workspace, report, node={"id": node.get("id")})
+                report_path = test_unit.report_path(workspace, {"id": node.get("id")})
+                self._agent_log(node.get("id"), "结构化报告：" + report_path)
+            except Exception as exc:
+                self._agent_log(node.get("id"), "⚠ 写测试报告失败：%s" % exc)
+        return AgentResult.success({
+            "artifact": "test-v1",
+            "summary": "模拟测试通过 %d/%d" % (len(cases), len(cases)),
+            "passed": len(cases),
+            "total": len(cases),
+            "failed": 0,
+            "skipped": 0,
+            "collect_errors": 0,
+            "files": [],
+            "test_files": ctx.get("test_files") or [],
+            "test_report": report,
+            "test_report_path": report_path,
+            "uncovered_acceptance": [],
+            "error_code": "",
+        })
+
+    def _drain_results(self):
+        """调度线程回收结果；过期结果（已取消/超时/重试）按 token 丢弃。"""
+        # 先把工作线程攒下的执行日志并入节点（工具调用的每一步都能在界面上看到）
+        while True:
+            try:
+                node_id, message = self._log_q.get_nowait()
+            except queue.Empty:
+                break
+            node = self.run["nodes"].get(node_id)
+            if node is not None:
+                node.setdefault("logs", []).append(message)
+        while True:
+            try:
+                node_id, token, result = self._results.get_nowait()
+            except queue.Empty:
+                return
+            n = self.run["nodes"].get(node_id)
+            if not n or not n.get("executing") or n.get("exec_token") != token:
+                continue
+            n["executing"] = False
+            n.pop("exec_token", None)
+            n.pop("exec_started", None)
+            if n["status"] != "RUNNING":
+                continue
+            self._sync_running_durations()
+            n["finished_at"] = round(self.run["elapsed"], 2)
+            n["attempts"][-1]["ended"] = round(self.run["elapsed"], 2)
+            self._apply_agent_result(n, result)
+
+    def _check_exec_timeouts(self):
+        """按节点 timeout 判超时；线程杀不掉，但迟到结果会因 token 失效被丢弃。"""
+        now = self.run["elapsed"]
+        for n in list(self.run["nodes"].values()):
+            if not n.get("executing"):
+                continue
+            if n.get("kind") == "verification":
+                limit = float(n.get("test_timeout") or 60) + 5
+            else:
+                limit = float(
+                    n.get("timeout")
+                    or SETTINGS.data.get("timeout")
+                    or EXEC_TIMEOUT_DEFAULT
+                )
+            if now - (n.get("exec_started") or 0.0) <= limit:
+                continue
+            n["executing"] = False
+            n.pop("exec_token", None)
+            n.pop("exec_started", None)
+            self._sync_running_durations()
+            code = "FAILED_TIMEOUT" if n.get("kind") == "verification" else "E-TIMEOUT"
+            error = make_error(code, "节点执行超过 %s 秒时限" % int(limit),
+                               gate={"format": "skip", "compile": "skip", "review": "skip"})
+            n["attempts"][-1]["result"] = "failed"
+            n["attempts"][-1]["error_code"] = code
+            n["gate"] = dict(error["gate"])
+            self._emit("gate.result", n["id"], "%s 未通过（%s）" % (error["label"], error["code"]))
+            n["logs"].append("✗ 执行超时：超过 %s 秒" % int(limit))
+            if n.get("kind") == "verification":
+                self._handle_test_failure(n, AgentResult.failure(error))
+            else:
+                self._fail(n, error)
+
+    def _record_artifacts(self, n, output):
+        """把节点真正落盘的文件登记到运行产物表，供界面查看与验收。"""
+        output = output or {}
+        files = output.get("files") or []
+        ws_dir = self.run.get("workspace") or ""
+        known = {a["path"]: a for a in (self.run.get("artifacts") or [])}
+        for rel in files[:40]:
+            full = os.path.join(ws_dir, str(rel).replace("/", os.sep)) if ws_dir else ""
+            size = 0
+            try:
+                size = os.path.getsize(full) if full else 0
+            except OSError:
+                size = 0
+            known[str(rel)] = {"path": str(rel), "bytes": size,
+                               "node": n["id"], "task_id": n.get("task_id")}
+        self.run["artifacts"] = sorted(known.values(), key=lambda a: a["path"])
+        if files:
+            self._emit("artifact.saved", n["id"], "产出 %d 个文件：%s"
+                       % (len(files), "、".join(str(f) for f in files[:4])))
+        if isinstance(output.get("passed"), int) and isinstance(output.get("total"), int):
+            self._emit("test.result", n["id"], "测试 %d/%d 通过（%s）"
+                       % (output["passed"], output["total"],
+                          output.get("command") or "pytest"))
+            n["logs"].append("测试结果：%d/%d 通过 · %s"
+                             % (output["passed"], output["total"],
+                                output.get("command") or ""))
+            if output.get("output_tail"):
+                n["logs"].append("测试输出尾部：" + str(output["output_tail"])[-600:])
+
+    def _apply_agent_result(self, n, result):
+        """把执行器结果落成节点状态：schema 校验 → 门禁 → 成功/失败迁移。"""
+        role = n.get("role")
+
+        if n.get("kind") == "verification" and n.get("test_phase") != "approved":
+            if not result.ok:
+                return self._handle_test_failure(n, result)
+            passed, why = check_output_schema(n.get("out_schema"), result.output)
+            if not passed:
+                return self._handle_test_failure(
+                    n, AgentResult.failure(make_error("FAILED_TEST", why)))
+            output = result.output or {}
+            n["output"] = output
+            n["test_phase"] = "review"
+            n["test_stage"] = output.get("test_stage") or ""
+            n["test_files"] = list(output.get("test_files") or [])
+            n["uncovered_acceptance"] = list(output.get("uncovered_acceptance") or [])
+            n["test_review"] = {"status": "pending", "comment": "", "at": None}
+            n["gate"] = {"format": "pass", "compile": "skip",
+                         "review": "pending", "human": "pending"}
+            n["attempts"][-1]["result"] = "waiting_review"
+            n["logs"].append("→ 测试代码已写入 staging，等待人工审查")
+            if n["uncovered_acceptance"]:
+                n["logs"].append("⚠ 有未验证的验收条款：" +
+                                 "、".join(n["uncovered_acceptance"]))
+            self._set_status(n, "WAITING_REVIEW", "测试代码待审查")
+            self.run["status"] = "WAITING_REVIEW"
+            self._emit("test.review_requested", n["id"],
+                       "%s：测试代码已生成，等待人工审查" % (n.get("name") or n["id"]))
+            return
+
+        if n.get("kind") == "verification" and n.get("test_phase") == "approved":
+            if not result.ok:
+                return self._handle_test_failure(n, result)
+            output = result.output or {}
+            passed, why = check_output_schema(n.get("out_schema"), output)
+            if not passed:
+                return self._handle_test_failure(
+                    n, AgentResult.failure(make_error("FAILED_TEST", why)))
+            report_path = str(output.get("test_report_path") or "").strip()
+            if not report_path or not os.path.isfile(report_path):
+                # 执行器自称成功但拿不出报告 = 假绿，下游评审会读到空
+                error = make_error(
+                    "FAILED_REPORT_MISSING",
+                    "测试执行结束但没有产出结构化报告（test_report_path=%s）"
+                    % (report_path or "空"),
+                    gate={"format": "pass", "compile": "skip",
+                          "review": "fail", "human": "skip"})
+                error["retryable"] = False
+                return self._handle_test_failure(n, AgentResult.failure(error))
+            self._store_test_result(n, output)
+
+        # Python 实现节点在交付成功前做一次本地接口静态检查，避免把
+        # api 调用了不存在的 service 方法等问题拖到后续评审才暴露。
+        # 仅扫描当前实现节点登记的文件，不触碰项目其它功能或文件。
+        if result.ok and role == "coder":
+            output = result.output or {}
+            files = [str(path) for path in (output.get("files") or [])]
+            workspace = self.run.get("workspace") or ""
+            python_files = [path for path in files if path.lower().endswith(".py")]
+            if workspace and python_files:
+                import_scan = test_unit._missing_python_source_imports(
+                    workspace, python_files)
+                problems = (import_scan.get("test") or []) + (
+                    import_scan.get("implementation") or [])
+                unsafe = test_unit._unsafe_python_patterns(workspace, python_files)
+                problems.extend(unsafe)
+                if problems:
+                    reason = "实现交付前静态检查未通过：" + "；".join(problems[:8])
+                    self._agent_log(n.get("id"), "✗ " + reason)
+                    result = AgentResult.failure(make_error(
+                        "E-FORMAT", reason,
+                        gate={"format": "pass", "compile": "fail",
+                              "review": "skip", "human": "skip"}))
+
+        if result.ok:
+            passed, why = check_output_schema(n.get("out_schema"), result.output)
+            if not passed:
+                result = AgentResult.failure(make_error(
+                    "E-FORMAT", why,
+                    gate={"format": "fail", "compile": "skip", "review": "skip", "human": "skip"}))
+
+        if result.ok:
+            n["gate"] = {"format": "pass", "compile": "pass" if role == "coder" else "skip",
+                         "review": "pass" if role in ("qa", "tester", "reviewer") else "skip",
+                         "human": "skip"}
+            n["output"] = result.output
+            # 只有真正走了 AI 评审（review_agent 产出的报告）才算"AI 评审结论"；
+            # 模拟执行器的占位产物不冒充评审报告，也不会触发人工关口
+            ai_review_output = (self._is_code_review_node(n)
+                                and str((result.output or {}).get("kind") or "")
+                                == "ai-code-review")
+            if ai_review_output:
+                # 评审结论单独存一份：前端报告面板、证据接口、退回意见都读它
+                n["ai_report"] = _clone(result.output)
+                verdict = str((result.output or {}).get("verdict") or "").lower()
+                n["gate"] = {"format": "pass", "compile": "skip",
+                             "review": "pass" if verdict == "pass" else "fail",
+                             "human": "skip"}
+                n["logs"].append("AI 评审结论：%s（%s 分）"
+                                 % (verdict or "unknown",
+                                    (result.output or {}).get("score")))
+            n["attempts"][-1]["result"] = "success"
+            n["logs"].append("✓ 输出通过 schema 校验（%s）" % n.get("out_schema", "default"))
+            self._record_artifacts(n, result.output)
+            if ai_review_output:
+                report = n.get("ai_report") or {}
+                self._emit("gate.result", n["id"], "AI 评审：%s"
+                           % review_agent.digest(report, 2))
+            else:
+                self._emit("gate.result", n["id"], "格式门 / 编译门 / 评审门 全部通过")
+            return self._succeed(n, "评审报告已产出，等待人工审核" if ai_review_output
+                                 else "完成并通过质量门")
+
+        error = result.error or make_error("E-AGENT", "执行器返回未知错误")
+        n["output"] = result.output or None
+        n["attempts"][-1]["result"] = "failed"
+        n["attempts"][-1]["error_code"] = error["code"]
+        n["gate"] = dict(error.get("gate") or {})
+        self._emit("gate.result", n["id"], "%s 未通过（%s）" % (error["label"], error["code"]))
+        n["logs"].append("✗ %s 未通过：%s" % (error["label"], error["reason"]))
+        return self._fail(n, error, result.output)
+
+    def _store_test_result(self, n, output):
+        n["test_phase"] = "complete"
+        env = output.get("env") or {}
+        installed = env.get("installed") or []
+        if installed:
+            n["logs"].append("→ 已在工作区 .venv 自动安装：%s" % "、".join(installed))
+        skipped = env.get("skipped") or []
+        if skipped:
+            n["logs"].append("→ .venv 里已存在，跳过安装：%s" % "、".join(skipped))
+        if env.get("requirements"):
+            n["logs"].append("→ 依赖记录：%s" % env["requirements"])
+        n["test_files"] = list(output.get("test_files") or n.get("test_files") or [])
+        n["test_report"] = output.get("test_report") or {}
+        n["test_report_path"] = output.get("test_report_path") or ""
+        n["uncovered_acceptance"] = list(output.get("uncovered_acceptance") or [])
+        files = set(str(item) for item in (output.get("files") or []))
+        files.update(n["test_files"])
+        report_path = n.get("test_report_path") or ""
+        workspace = self.run.get("workspace") or ""
+        if report_path and workspace:
+            try:
+                rel = os.path.relpath(report_path, workspace)
+                if not rel.startswith(".."):
+                    files.add(rel.replace("\\", "/"))
+            except ValueError:
+                pass
+        output["files"] = sorted(files)
+        self._record_artifacts(n, output)
+
+    def _handle_test_failure(self, n, result):
+        error = result.error or make_error("FAILED_TEST", "测试单元执行失败")
+        output = result.output or {}
+        # 演示/场景注入的 E-TEST-FAIL 代表验收未通过，应复用声明式
+        # rollback_to 回退；不能像普通测试执行错误一样送 TestGenAgent 重写。
+        if self._controlled_rollback(n, error, output):
+            return
+        self._store_test_result(n, output)
+        code = error.get("code") or "FAILED_TEST"
+        reason = error.get("reason") or "测试单元执行失败"
+        tail = test_unit.failure_context(output)
+        if not tail and code in ("FAILED_IMPORT", "FAILED_ASSERTION"):
+            # 有些失败只带 reason（例如实现代码导入失败），没有 pytest 输出。
+            tail = reason
+        report = output.get("test_report") or n.get("test_report") or {}
+        if not isinstance(report, dict):
+            report = {}
+        owner = str(report.get("failure_owner") or "")
+        signature = test_unit.normalize_signature(
+            report.get("failure_signature") or tail or reason, reason)
+        history = n.setdefault("failure_owner_history", [])
+        history.append({
+            "owner": owner or "unknown",
+            "error_code": code,
+            "signature": signature,
+            "at": round(self.run["elapsed"], 2),
+        })
+        n["attempts"][-1]["result"] = "failed"
+        n["attempts"][-1]["error_code"] = code
+        n["gate"] = {"format": "pass", "compile": "skip",
+                     "review": "fail", "human": "skip"}
+        n["output"] = output
+        n["message"] = "%s：%s" % (AGENT_ERR.get(code, {}).get("label", code), signature)
+        n["logs"].append("✗ %s：%s" % (
+            AGENT_ERR.get(code, {}).get("label", code), signature))
+        if n.get("test_report_path"):
+            n["logs"].append("结构化报告：" + n["test_report_path"])
+        self._emit("test.failed", n["id"], "%s：%s" % (code, signature))
+
+        # 环境缺失、超时和报告不可用没有安全回退目标，直接转人工。
+        if code in ("FAILED_ENV", "FAILED_TIMEOUT", "FAILED_REPORT_MISSING"):
+            self._set_status(n, "WAITING_HUMAN", n["message"])
+            self.run["status"] = "WAITING_HUMAN"
+            self._emit("human.escalated", n["id"],
+                       "%s 不自动回退，已转人工处理" % code)
+            return
+
+        if bool(((output or {}).get("test_report") or {}).get("owner_uncertain")):
+            n["logs"].append(
+                "? 归属不确定，先按测试缺陷处理；测试自愈耗尽后转人工，不回退实现")
+
+        # 测试代码自身错误（AttributeError/TypeError/语法错）只重写测试；
+        # 只有报告明确定位到实现（实现侧缺字段/返回值不符契约），才走实现回退。
+        # 不能仅因为同一个测试错误重复出现就改判实现，否则错误用例会让实现节点
+        # 在“重写测试 → 回退实现”之间空转，直到人工多次重跑后才熔断。
+        if code in ("FAILED_TEST", "FAILED_COVERAGE") and owner != "implementation":
+            retries = int(n.get("test_gen_retries") or 0) + 1
+            n["test_gen_retries"] = retries
+            n["rework_context"] = tail
+            n.setdefault("test_gen_history", []).append({
+                "count": retries,
+                "error_code": code,
+                "signature": signature,
+                "context": tail,
+                "at": round(self.run["elapsed"], 2),
+            })
+            if retries >= 3:
+                message = "连续 %d 次测试代码出错（%s），已转人工" % (retries, signature)
+                n["message"] = message
+                n["logs"].append("✗ 测试自愈已达上限：%s" % signature)
+                self._set_status(n, "WAITING_HUMAN", message)
+                self.run["status"] = "WAITING_HUMAN"
+                self._emit("test.circuit_open", n["id"], message)
+                return
+            n["test_phase"] = "generate"
+            n["test_stage"] = ""
+            n["test_review"] = {"status": "retry", "comment": signature, "at": round(
+                self.run["elapsed"], 2)}
+            n["logs"].append(
+                "↻ 只退回 TestGenAgent 重写测试（%d/3），错误签名：%s"
+                % (retries, signature))
+            self._set_status(n, "PENDING", "等待按失败现场重写测试")
+            self._emit("test.rework", n["id"],
+                       "测试代码错误，只重写测试并携带真实失败现场：" + signature)
+            return
+
+        # 断言失败属于实现问题，才消耗实现节点的回退次数。
+        rollbacks = int(n.get("rollback_count") or 0) + 1
+        n["rollback_count"] = rollbacks
+        limit = int(test_unit.DEFAULT_MAX_ROLLBACKS if n.get("max_rollbacks") is None
+                    else n.get("max_rollbacks"))
+        record = {
+            "count": rollbacks,
+            "error_code": code,
+            "reason": reason,
+            "owner": owner or "implementation",
+            "signature": signature,
+            "context": tail,
+            "at": round(self.run["elapsed"], 2),
+        }
+        n.setdefault("rework_history", []).append(record)
+        # max_rollbacks counts actual implementation rework rounds. A limit of
+        # 2 allows two rollbacks; the next failure opens the circuit.
+        if rollbacks > limit:
+            message = "连续回退 %d 次（%s），已触发熔断" % (rollbacks, signature)
+            self._set_status(n, "WAITING_HUMAN", message)
+            self.run["status"] = "WAITING_HUMAN"
+            self._emit("test.circuit_open", n["id"], message)
+            return
+
+        target = None
+        for dep in n.get("deps") or []:
+            candidate = self.run["nodes"].get(dep)
+            if candidate and candidate.get("kind") == "implementation":
+                target = candidate
+                break
+        if target is None:
+            self._set_status(n, "WAITING_HUMAN", "断言失败但找不到可回退的实现节点")
+            self.run["status"] = "WAITING_HUMAN"
+            self._emit("human.escalated", n["id"],
+                       "断言失败但没有实现节点可回退，转人工处理")
+            return
+        target["rework_context"] = tail
+        target.setdefault("rework_history", []).append(dict(record, source_node=n["id"]))
+        target["executing"] = False
+        target.pop("exec_token", None)
+        target.pop("exec_started", None)
+        target["retry_count"] = 0
+        target["output"] = None
+        target["gate"] = {}
+        target["finished_at"] = None
+        target["started_at"] = None
+        target["branch_taken"] = None
+        target.setdefault("logs", []).append(
+            "↻ 测试断言失败，按最后 50 行报错定向重写（%d/%d）" % (rollbacks, limit))
+        self._set_status(target, "READY", "按测试失败现场定向重写")
+        n["test_phase"] = "generate"
+        n["test_stage"] = ""
+        n["output"] = None
+        self._set_status(n, "PENDING", "等待实现修复后重新生成测试")
+        self._emit("test.rework", n["id"],
+                   "断言失败，回退到实现节点 %s 并携带真实报错" % target["id"])
+        self._sync_run_status()
+
+    def _injected_failure(self, n):
+        """演示/测试用故障注入：返回分类错误或 None。真实 Agent 错误由 Agent 自行返回。"""
+        role = n.get("role")
+        mode = self.run.get("fail_mode", "off")
+        if mode in ("test", "test_persistent") and n.get("rollback_to"):
+            if mode == "test":
+                self.run["fail_mode"] = "off"
+            return make_error(
+                "E-TEST-FAIL", "验收用例失败：预期结果与实际结果不一致",
+                gate={"format": "pass", "compile": "pass", "review": "fail"})
+        if mode in ("timeout", "timeout_persistent") and role == "coder":
+            if mode == "timeout":
+                self.run["fail_mode"] = "off"
+            timeout = n.get("timeout")
+            return make_error("E-TIMEOUT",
+                              "节点执行超过 %s 秒时限，模拟超时" % (timeout if timeout else "默认"),
+                              gate={"format": "skip", "compile": "skip", "review": "skip"})
+        if mode in ("single", "persistent") and role == "coder":
+            if mode == "single":
+                self.run["fail_mode"] = "off"
+            return make_error("E-COMPILE", "src/login.py 第 42 行 NameError，依赖未解析",
+                              gate={"compile": "fail"})
+        # 演示模式只对模拟执行器生效：真实模型跑任务时不该被"故意失败一次"干扰
+        if (self.run["demo"] and self.run.get("agent", "mock") == "mock"
+                and n["id"] == self.run.get("demo_node")
+                and len(n.get("attempts") or []) == 1):
+            return make_error("E-FORMAT", "输出缺少必填字段 files[].sha256",
+                              gate={"format": "fail"})
+        return None
+
+    def _evaluate_condition(self, n):
+        if self.run["qa_mode"] == "pass":
+            score = 88
+        elif self.run["qa_mode"] == "fail":
+            score = 72
+        else:
+            score = 72 if len(n["attempts"]) == 1 else 88
+        expression = n.get("expression") or "qa_score >= 80"
+        result = _eval_qa_expression(expression, score)
+        n["branch_taken"] = "true" if result else "false"
+        n["gate"] = {"review": "pass" if result else "fail"}
+        n["output"] = {
+            "qa_score": score,
+            "expression": expression,
+            "result": result,
+            "blocking": [] if result else ["评分 %d 未满足阈值表达式 %s" % (score, expression)],
+            "rubric_version": "v2",
+        }
+        n["logs"].append("→ 执行受限表达式：%s" % expression)
+        n["logs"].append("→ 评分 qa_score = %d → %s" % (score, "TRUE（通过）" if result else "FALSE（未通过）"))
+        if not result:
+            # 硬门：质量门不通过不再走 false 分支，直接终止本次运行
+            self._emit("branch.selected", n["id"],
+                       "质量门评分 %d，未满足 %s，终止运行" % (score, expression))
+            self._terminate_by_gate(n, score, expression)
+            return
+        n["attempts"][-1]["result"] = "success"
+        for e in self.run["edges"]:
+            if e["source"] == n["id"]:
+                e["active"] = (e.get("label") == n["branch_taken"])
+        self._emit("branch.selected", n["id"],
+                   "质量门评分 %d，命中 TRUE 分支" % score)
+        self._set_status(n, "SUCCESS", "判定完成 → TRUE 分支")
+        return
+
+    def _succeed(self, n, msg):
+        self._set_status(n, "SUCCESS", msg)
+        n["logs"].append("✓ 节点完成，耗时 %.1fs" % n["duration"])
+        self._materialize(n)
+        if self._review_required(n):
+            self._open_review(n)
+
+    # ---------------- AI 评审：评审上游真实代码的可行性与质量 ----------------
+    # 只把这几类节点的产出当作"被评审的代码"；评审节点自己不再评审另一个评审节点
+    REVIEW_SOURCE_ORDER = {"implementation": 0, "api": 1, "data": 2, "foundation": 3,
+                           "verification": 4, "integration": 5, "delivery": 6}
+
+    def _is_code_review_node(self, n):
+        """这个节点是不是"评审别人代码"的节点。
+
+        任务 kind 为 review 时自动生效；节点上写 ai_review=True/False 可以显式
+        打开或关掉（例如只想让某一个评审节点走 AI 评审）。
+        """
+        if n.get("ai_review") is True:
+            return True
+        if n.get("ai_review") is False:
+            return False
+        task = self._task_of(n) or {}
+        kind = str(task.get("kind") or n.get("kind") or "").strip()
+        return kind == "review"
+
+    def _ai_review_policy(self):
+        return (self.run.get("ai_review_policy") or "auto").strip().lower()
+
+    def _ai_review_enabled(self, n):
+        """评审节点要不要接 AI 评审。
+
+        auto（默认）跟随模型配置：配了模型就接，没配就保持原来的模拟产物，
+        这样离线演示与既有回归不受影响；on 强制（没模型时退化为仅静态检查）；
+        off 完全不接。
+        """
+        policy = self._ai_review_policy()
+        if policy == "off":
+            return False
+        if policy == "on":
+            return True
+        return bool(SETTINGS.public().get("any_active")) or bool(self._ai_for(n))
+
+    def _collect_review_scope(self, n):
+        """沿依赖往上收集要被评审的代码：文件真的从工作区读，读不到就记 missing。
+
+        只收有落点文件的节点（实现 / 接口 / 数据 / 骨架 / 测试），并按"实现优先"
+        排序，保证关键的实现代码一定进得了评审材料。
+        """
+        ws = self.run.get("workspace") or ""
+        review_task = self._task_of(n) or {}
+        review_module_id = str(review_task.get("module_id") or "").strip()
+        sources, seen = [], set()
+        stack = list(n.get("deps") or [])
+        while stack:
+            nid = stack.pop(0)
+            if nid in seen or nid not in self.run["nodes"]:
+                continue
+            seen.add(nid)
+            src = self.run["nodes"][nid]
+            stack.extend(src.get("deps") or [])
+            task = self._task_of(src) or {}
+            kind = str(task.get("kind") or src.get("kind") or "").strip()
+            if kind == "review":
+                continue                     # 不把另一个评审节点的产物当代码评审
+            # 模块评审只评当前模块。依赖链里可能包含基础模块；把它们一起塞给
+            # 模型会混入别的验收条款/接口并制造跨模块误报。无 module_id 的模板
+            # 级评审仍保持原来的全依赖收集行为。
+            source_module_id = str(task.get("module_id") or "").strip()
+            if review_module_id and source_module_id != review_module_id:
+                continue
+            paths = [str(f.get("path") or "") for f in (src.get("files") or [])
+                     if isinstance(f, dict) and f.get("path")]
+            if not paths:
+                paths = [str(p) for p in (task.get("files") or []) if str(p).strip()]
+            if not paths:
+                continue
+            sources.append((self.REVIEW_SOURCE_ORDER.get(kind, 9), nid, src, task, paths))
+        sources.sort(key=lambda item: item[0])
+
+        review_acceptance = [str(text or "").strip()
+                             for text in (review_task.get("acceptance") or [])
+                             if str(text or "").strip()]
+        files, missing, nodes = [], [], []
+        acceptance = [{"text": text, "node_id": n["id"],
+                       "task_id": review_task.get("id")}
+                      for text in review_acceptance]
+        total = 0
+        for _prio, nid, src, task, paths in sources:
+            nodes.append(nid)
+            if not review_acceptance:
+                for text in (task.get("acceptance") or []):
+                    text = str(text or "").strip()
+                    if not text or any(a["text"] == text for a in acceptance):
+                        continue
+                    acceptance.append({"text": text, "node_id": nid,
+                                       "task_id": task.get("id")})
+            for rel in paths:
+                if len(files) >= review_agent.MAX_FILES or total >= review_agent.MAX_CODE_CHARS:
+                    break
+                target = _workspace_path(ws, rel) if ws else ""
+                code = _read_text(target) if target else None
+                if code is None:
+                    missing.append({"path": rel, "node_id": nid,
+                                    "node_name": src.get("name"),
+                                    "reason": "工作区里没有这个文件"})
+                    continue
+                body = code[:min(review_agent.MAX_FILE_CHARS,
+                                 review_agent.MAX_CODE_CHARS - total)]
+                total += len(body)
+                files.append({"path": rel, "code": body, "full_code": code,
+                              "lines": code.count("\n") + 1,
+                              "bytes": len(code.encode("utf-8")),
+                              "node_id": nid, "node_name": src.get("name"),
+                              "task_id": task.get("id")})
+        spec = (self.run.get("definition") or {}).get("spec_snapshot") or {}
+        task = review_task
+        if not acceptance:
+            acceptance = [{"text": str(t), "node_id": n["id"], "task_id": task.get("id")}
+                          for t in (task.get("acceptance") or []) if str(t).strip()]
+        return {
+            "files": files, "missing": missing, "acceptance": acceptance,
+            "review_nodes": nodes, "spec": spec,
+            "constraints": list(spec.get("constraints") or []),
+            "module": task.get("module") or n.get("module") or "",
+            "task": {"id": task.get("id"), "title": task.get("title"),
+                     "what": task.get("what"), "how": task.get("how")},
+            "upstream": self._upstream_summaries(n),
+        }
+
+    def _run_ai_review(self, ctx):
+        """线程池执行体：静态检查 + AI 评审，只产出报告，不推进流程。"""
+        node = ctx["node"]
+        if not (self.run.get("workspace") or ""):
+            return AgentResult.failure(make_error(
+                "E-AGENT", "没有可用的运行工作区，无法评审代码"))
+        scope = self._collect_review_scope(node)
+        if not scope["files"]:
+            if self.run.get("mode") == "mock" and self.run.get("agent") == "mock":
+                # 模拟执行器明确不会生成代码文件。即使前端勾着 AI 评审，也不能
+                # 在运行到一半后才以“没有代码”把整条流程转人工；降级为带明确
+                # mock 标识的占位评审，真实执行模式仍严格要求工作区代码。
+                self._agent_log(node["id"],
+                                "模拟模式没有真实代码，AI 评审降级为模拟评审")
+                return AgentResult.success(_mock_output(node, ctx))
+            if scope["missing"]:
+                where = "、".join(sorted({str(m.get("node_id")) for m in scope["missing"]})[:4])
+                why = "上游节点还没有把代码写进工作区（%s）" % where
+            else:
+                why = "上游没有任何实现节点产出文件"
+            return AgentResult.failure(make_error(
+                "E-AGENT", "没有可评审的代码——" + why,
+                gate={"format": "skip", "compile": "skip", "review": "skip"}))
+
+        ai_id = ctx.get("ai_id") or None
+        configured = bool(SETTINGS.public().get("active")) or bool(ai_id)
+        self._agent_log(node["id"], "→ 收集被评审代码：%d 个文件 / %d 个上游节点"
+                        % (len(scope["files"]), len(scope["review_nodes"])))
+        if configured:
+            try:
+                report = review_agent.review(scope, LLM, ai_id=ai_id,
+                                             max_tokens=self._review_max_tokens(ai_id))
+            except llm_client.LLMNotConfigured:
+                report = review_agent.static_only_report(
+                    scope, "模型配置不可用，本次只有静态检查结论")
+            except llm_client.LLMError as exc:
+                return AgentResult.failure(self._review_error(exc))
+            except ValueError as exc:          # 兜底：任何解析问题都按格式门重试
+                return AgentResult.failure(make_error(
+                    "E-FORMAT", "AI 评审结果无法解析：%s" % str(exc)[:300]))
+        else:
+            report = review_agent.static_only_report(
+                scope, "没有配置模型，本次只有静态检查结论")
+
+        artifact = str(node.get("out_schema") or "review-v1")
+        report["artifact"] = artifact
+        if artifact == "verify-v1":
+            # 老规格里评审任务声明的是 verify-v1，契约要求 merged 是布尔
+            report["merged"] = report.get("verdict") != "fail"
+        conf = SETTINGS.spec(ai_id) if ai_id else SETTINGS.data
+        if report.get("ai"):
+            report["ai"]["model"] = str(report["ai"].get("model")
+                                        or conf.get("model") or "")
+            report["ai"]["provider"] = str(conf.get("provider") or "")
+            report["ai"]["ai_id"] = ai_id or ""
+        self._agent_log(node["id"], "✓ %s" % review_agent.digest(report, 2))
+        return AgentResult.success(report)
+
+    def _review_max_tokens(self, ai_id=None):
+        """评审的输出预算：不低于下限、不高于上限，也不越过用户自己配的值。"""
+        conf = SETTINGS.spec(ai_id) if ai_id else SETTINGS.data
+        try:
+            budget = int(conf.get("max_tokens") or 0)
+        except (TypeError, ValueError):
+            budget = 0
+        budget = budget or REVIEW_MIN_TOKENS
+        return max(REVIEW_MIN_TOKENS, min(REVIEW_MAX_TOKENS, budget))
+
+    def _review_error(self, exc):
+        """把模型侧错误翻译成引擎能重试、人能读懂的错误码与原因。"""
+        code = getattr(exc, "code", None) or "E-AGENT"
+        message = getattr(exc, "message", "") or str(exc)
+        if code == "E-FORMAT":
+            # 空回复 / 截断 / 非法 JSON 都是"这一轮没拿到可用报告"，可重试
+            return make_error("E-FORMAT", "AI 评审没拿到可用的报告：%s" % message,
+                              gate={"format": "fail", "compile": "skip",
+                                    "review": "skip", "human": "skip"})
+        return make_error(code, "AI 评审失败：%s" % message)
+
+    def _default_return_target(self, n):
+        """退回时默认回到哪个节点。
+
+        实现节点退回自己；评审节点退回到**被评审的实现节点**里落盘文件最多的那个，
+        这样"评审不通过"会真的带着意见回到代码上重写，而不是把评审再跑一遍。
+        """
+        if not self._is_code_review_node(n):
+            return n["id"]
+        report = n.get("ai_report") or (n.get("output") or {})
+        reviewed = ((report.get("reviewed") or {}).get("nodes")
+                    or (n.get("output") or {}).get("reviewed", {}).get("nodes") or [])
+        best, best_count = "", -1
+        for nid in reviewed:
+            src = self.run["nodes"].get(nid)
+            if not src:
+                continue
+            count = len([f for f in (src.get("files") or []) if isinstance(f, dict)])
+            if not count:
+                count = len((self._task_of(src) or {}).get("files") or [])
+            if count > best_count:
+                best, best_count = nid, count
+        if best:
+            return best
+        for dep in (n.get("deps") or []):
+            if dep in self.run["nodes"]:
+                return dep
+        return n["id"]
+
+    # ---------------- 逐功能人工审核 ----------------
+    REVIEW_STATUSES = ("pending", "approved", "returned", "superseded")
+
+    def _review_required(self, n):
+        """这个节点跑完要不要停下来等人审。
+
+        评审节点（AI 评审）单独一条：只要产出了报告、且没有明确关掉，就必须交人工
+        拍板——评审的价值就在于"AI 给结论，人做决定"，不能由 AI 自己放行。
+        其它节点仍看运行级策略：per_feature 每个实现节点都要审、risk 只审高风险、off 不审。
+        """
+        if n.get("review_required") is True:
+            return True
+        if n.get("review_required") is False:
+            return False
+        if self._is_code_review_node(n):
+            return bool(n.get("ai_report")) and self._ai_review_policy() != "off"
+        policy = (self.run.get("review_policy") or "off").strip().lower()
+        if policy == "off":
+            return False
+        if n.get("type") != "agent":
+            return False
+        task = self._task_of(n)
+        kind = str(task.get("kind") or n.get("kind") or "").strip()
+        required = kind in ("implementation", "api", "data")
+        if not required:
+            return False
+        if policy == "risk":
+            risk = str(n.get("review_risk") or task.get("review_risk") or "").lower()
+            return risk in ("high", "critical")
+        return True
+
+    def _artifact_hash(self, n):
+        """把这次产物钉死：重跑后哈希变了，旧审批自动失效。
+
+        产物里带 files[] 时把每个文件的内容哈希也算进去，避免“行数没变但内容改了”
+        却仍被视为同一产物。
+        """
+        output = n.get("output") or {}
+        files = [{"path": f.get("path"), "hash": f.get("hash"), "lines": f.get("lines")}
+                 for f in (n.get("files") or []) if isinstance(f, dict)]
+        payload = {"output": output, "files": files}
+        try:
+            raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
+        except (TypeError, ValueError):
+            raw = str(payload)
+        return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
+
+    # ---------------- 真实落盘：审的是文件，不是预览 ----------------
+    CODE_KINDS = ("implementation", "api", "data")
+
+    def _writes_real_code(self):
+        """真实模型 + 本地执行时由 ToolAgent 写文件；否则这里自己造可读文件。"""
+        return bool(LOCAL_CODE_EXECUTION_ENABLED and self.cfg.get("agent") == "llm")
+
+    def _materialize(self, n):
+        """把真实生成的代码落到工作区；生成不到就标 pending，绝不伪造占位代码。"""
+        task = self._task_of(n)
+        kind = str(task.get("kind") or n.get("kind") or "").strip()
+        if kind not in self.CODE_KINDS:
+            return
+        ws = self.run.get("workspace") or ""
+        if not ws:
+            return
+        try:
+            os.makedirs(ws, exist_ok=True)
+        except OSError:
+            return
+        run_id = self.run.get("run_id") or ""
+        written = []
+        for rel in (task.get("files") or []):
+            rel = str(rel or "").strip()
+            if not rel:
+                continue
+            target = _workspace_path(ws, rel)
+            if not target:
+                continue
+            text = _read_text(target)
+            pending = text is None
+            item = {
+                "path": rel,
+                "exists": not pending,
+                "source": "workspace" if not pending else "none",
+                "lines": (text.count("\n") + 1) if text else 0,
+                "bytes": len((text or "").encode("utf-8")),
+                "hash": hashlib.sha1((text or "").encode("utf-8")).hexdigest()[:12],
+                "pending": pending,
+            }
+            if pending:
+                item["note"] = ("这个节点的代码还没生成（模型未配置、生成失败或还没跑到）；"
+                                "重跑该节点后即可审核。")
+            written.append(item)
+        if written:
+            n["files"] = written
+        steps = (n.get("output") or {}).get("steps")
+        if isinstance(steps, list) and steps and self.run.get("review_policy") != "step":
+            n["steps_state"] = steps
+
+    def _invalidate_preview(self, task_id):
+        """退回/重跑后旧预览必须作废，避免审到上一轮的静态缓存。"""
+        run_id = self.run.get("run_id") or ""
+        folder = os.path.join(PREVIEW_CACHE_DIR,
+                              re.sub(r"[^\w.\-]", "_", str(run_id or "draft")))
+        try:
+            for name in os.listdir(folder):
+                if name.startswith("%s__" % task_id):
+                    try:
+                        os.remove(os.path.join(folder, name))
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+
+    def _open_review(self, n):
+        prev = n.get("review_status")
+        n["review_status"] = "pending"
+        if self.run.get("review_policy") == "step":
+            n["review_step"] = int(n.get("review_step") or 0)
+        n["artifact_hash"] = self._artifact_hash(n)
+        n.setdefault("review_history", [])
+        if prev == "approved":
+            n["review_history"].append({
+                "decision": "SUPERSEDED", "reason": "节点重跑，旧审批作废",
+                "at": round(self.run["elapsed"], 2), "artifact_hash": n["artifact_hash"]})
+        if self._is_code_review_node(n):
+            report = n.get("ai_report") or {}
+            headline = "AI 评审%s（%s 分），等待人工审核" % (
+                {"pass": "通过", "warn": "有保留", "fail": "不通过"}
+                .get(str(report.get("verdict") or ""), "已出结论"),
+                report.get("score"))
+        else:
+            headline = "实现完成，等待人工审核"
+        self._set_status(n, "WAITING_REVIEW", headline)
+        self._sync_run_status()
+        self.run["stats"]["human_waits"] = int(self.run["stats"].get("human_waits") or 0) + 1
+        self._emit("review.requested", n["id"],
+                   "%s：%s" % (n.get("name") or n["id"], headline))
+
+    def _sync_run_status(self):
+        """按节点现状重算 run 级状态：有人在等审核时 WAITING_REVIEW 优先于 WAITING_HUMAN。
+
+        回退/重跑后如果只改节点状态而不回写 run，会出现
+        “N12 待审核、run 却显示 WAITING_HUMAN”的误导性提示。
+        """
+        nodes = list(self.run["nodes"].values())
+        if any(x.get("status") == "WAITING_REVIEW" for x in nodes):
+            self.run["status"] = "WAITING_REVIEW"
+        elif any(x.get("status") == "WAITING_HUMAN" for x in nodes):
+            self.run["status"] = "WAITING_HUMAN"
+        elif self.run["status"] in ("WAITING_REVIEW", "WAITING_HUMAN"):
+            # 待审/待人工都已清空：接着跑，别把 run 卡在等待态。
+            self.run["status"] = "RUNNING"
+            self._ensure_loop()
+
+    def _resume_after_review(self):
+        pending = [x for x in self.run["nodes"].values()
+                   if x.get("status") == "WAITING_REVIEW"]
+        waiting = [x for x in self.run["nodes"].values()
+                   if x.get("status") == "WAITING_HUMAN"]
+        if pending or waiting:
+            self._sync_run_status()
+            return
+        if self.run["status"] in ("WAITING_HUMAN", "WAITING_REVIEW"):
+            self.run["status"] = "RUNNING"
+            self._ensure_loop()
+
+    def approve_review(self, node_id, comment="", by="审核人"):
+        """逐功能审核通过：节点转 SUCCESS，下游继续。"""
+        with self.lock:
+            n = self.run["nodes"].get(node_id)
+            if not n or n.get("status") != "WAITING_REVIEW":
+                return False, "该节点不在待审状态"
+            if n.get("kind") == "verification" and n.get("test_phase") == "review":
+                return False, ("测试节点要先审查测试代码并真实执行 pytest："
+                               "请在测试面板点「通过并执行」，不能用通用通过或批量通过代替")
+            if self.run.get("review_policy") == "step" and n.get("steps_plan"):
+                return self._approve_step(n, comment, by)
+            entry = {"node_id": node_id, "node_name": n.get("name"),
+                     "decision": "APPROVED", "comment": comment, "approver": by,
+                     "at": round(self.run["elapsed"], 2),
+                     "artifact_hash": n.get("artifact_hash")}
+            n["review_status"] = "approved"
+            n["review_comment"] = comment
+            n.setdefault("review_history", []).append(entry)
+            self.run.setdefault("review_history", []).append(dict(entry))
+            n["logs"].append("✓ 审核通过（%s）" % by)
+            self._set_status(n, "SUCCESS", "人工审核通过")
+            self._resume_after_review()
+            self._emit("review.approved", node_id,
+                       "%s：审核通过，流程继续" % (n.get("name") or node_id))
+            self.persist()
+            self.cond.notify_all()
+            return True, "ok"
+
+    def _rebuild_staging(self, n, rel):
+        """按节点里的各步重新拼 staging 草稿（含未通过的步骤）。"""
+        stage = _staging_path(self.run.get("run_id") or "", rel)
+        if not stage:
+            return False
+        return _write_text(stage, self._assemble_steps(n, rel, approved_only=False))
+
+    def _approve_step(self, n, comment, by):
+        """逐步审核：通过当前这一步；还有下一步就先生成它，等人工继续审。"""
+        node_id = n["id"]
+        state = n.get("steps_state") or []
+        plan = n.get("steps_plan") or []
+        idx = int(n.get("review_step") or 0)
+        for j in range(min(idx, len(state))):
+            if state[j].get("status") != "approved":
+                return False, "第 %d 步还没通过，先把它处理完再继续" % (j + 1)
+        rel = ""
+        if idx < len(state):
+            state[idx]["status"] = "approved"
+            rel = state[idx].get("file") or ""
+        if rel:
+            self._commit_steps(n, rel)
+        n["logs"].append("✓ 子步骤 %d 审核通过（%s）" % (idx + 1, by))
+        self._emit("review.step_approved", node_id,
+                   "%s：子步骤「%s」通过" % (n.get("name") or node_id,
+                                            (state[idx].get("title") if idx < len(state) else "")))
+        if idx + 1 < len(plan):
+            task = self._task_of(n) or {}
+            steps = [{"title": str(p.get("title") or ""), "file": str(p.get("file") or ""),
+                      "symbols": p.get("symbols") or []} for p in plan]
+            for step in steps:
+                step["_file"] = step["file"]
+            try:
+                entry, _, error = self._stage_step(n, task, steps, idx + 1, self._ai_for(n))
+            except llm_client.LLMNotConfigured as exc:
+                return False, str(exc)
+            if not entry:
+                return False, "下一步生成失败：%s" % (error or "没有产出")
+            state.append(entry)
+            n["steps_state"] = state
+            n["review_step"] = idx + 1
+            n["review_status"] = "pending"
+            n["artifact_hash"] = self._artifact_hash(n)
+            self._materialize(n)
+            self._emit("review.step_requested", node_id,
+                       "%s：第 %d 步已生成，等待审核" % (n.get("name") or node_id, idx + 2))
+            self.persist()
+            self.cond.notify_all()
+            return True, "第 %d 步已通过，已生成第 %d 步，继续审核" % (idx + 1, idx + 2)
+        entry = {"node_id": node_id, "node_name": n.get("name"),
+                 "decision": "APPROVED", "comment": comment, "approver": by,
+                 "at": round(self.run.get("elapsed") or 0, 2),
+                 "artifact_hash": n.get("artifact_hash")}
+        n["review_status"] = "approved"
+        n["review_comment"] = comment
+        n.setdefault("review_history", []).append(entry)
+        self.run.setdefault("review_history", []).append(dict(entry))
+        n["logs"].append("✓ 全部子步骤审核通过（%s）" % by)
+        self._set_status(n, "SUCCESS", "逐步骤审核通过")
+        self._resume_after_review()
+        self._emit("review.approved", node_id,
+                   "%s：审核通过，流程继续" % (n.get("name") or node_id))
+        self.persist()
+        self.cond.notify_all()
+        return True, "ok"
+
+    def _retry_step_staged(self, n, step_index, feedback, by):
+        state = n.get("steps_state") or []
+        step = state[step_index]
+        rel = step.get("file") or ""
+        prior = "\n\n\n".join(str(x.get("code") or "").strip("\n")
+                              for x in state[:step_index] if x.get("file") == rel)
+        task = self._task_of(n) or {}
+        prompt_step = dict(step)
+        source_steps = task.get("steps") or []
+        if step_index < len(source_steps):
+            prompt_step.update({k: v for k, v in source_steps[step_index].items()
+                                if k in ("what", "how", "done_when", "assertion", "symbols", "title")})
+        try:
+            snippet = _generate_step_code(
+                task, prompt_step, rel, self._ai_for(n), prior=prior,
+                feedback=feedback, previous=step.get("code") or "", mode="snippet",
+                workspace=self.run.get("workspace"))
+        except llm_client.LLMNotConfigured as exc:
+            return False, str(exc)
+        except Exception as exc:
+            return False, "模型返回失败：%s" % str(exc)[:300]
+        snippet = _auto_import(snippet, rel, self._code_symbol_index(self.run.get("workspace") or ""))
+        err = _syntax_error(rel, _append_snippet(prior, snippet))
+        if err:
+            return False, "新代码没通过语法检查：%s" % err
+        step.update({"code": snippet, "status": "draft"})
+        step.setdefault("feedback_history", []).append(
+            {"feedback": feedback, "by": by, "at": round(self.run.get("elapsed") or 0, 2)})
+        step["feedback"] = ""
+        self._assemble_steps(n, rel)
+        self._rebuild_staging(n, rel)
+        self._commit_steps(n, rel)
+        n["review_status"] = "pending"
+        n["artifact_hash"] = self._artifact_hash(n)
+        n["logs"].append("↻ 子步骤 %d 已按反馈重写（%s）" % (step_index + 1, by))
+        self._emit("review.step_retried", n["id"],
+                   "%s：子步骤「%s」已重写" % (n.get("name") or n["id"], step.get("title") or ""))
+        self.persist()
+        return True, "ok"
+
+    def _save_step_staged(self, n, step_index, code, by):
+        state = n.get("steps_state") or []
+        step = state[step_index]
+        rel = step.get("file") or ""
+        prior = "\n\n\n".join(str(x.get("code") or "").strip("\n")
+                              for x in state[:step_index] if x.get("file") == rel)
+        err = _syntax_error(rel, _append_snippet(prior, code))
+        if err:
+            return False, "代码没通过语法检查：%s" % err
+        step.update({"code": code, "status": "edited"})
+        step.setdefault("feedback_history", []).append(
+            {"feedback": "人工直接修改", "by": by, "at": round(self.run.get("elapsed") or 0, 2)})
+        self._assemble_steps(n, rel)
+        self._rebuild_staging(n, rel)
+        self._commit_steps(n, rel)
+        n["review_status"] = "pending"
+        n["artifact_hash"] = self._artifact_hash(n)
+        n["logs"].append("✎ 子步骤 %d 已人工修改（%s）" % (step_index + 1, by))
+        self.persist()
+        return True, "ok"
+
+    def _step_state(self, n, step_index):
+        state = n.get("steps_state") or []
+        if not isinstance(step_index, int) or step_index < 0 or step_index >= len(state):
+            return None
+        return state[step_index]
+
+    def retry_step(self, node_id, step_index, feedback="", by="审核人"):
+        """带人工反馈重试单个子步骤：只重写这一段，替换进文件后做语法自检。"""
+        feedback = str(feedback or "").strip()
+        if not feedback:
+            return False, "请先写下要改什么（例如：密码没加密，要用哈希）"
+        with self.lock:
+            n = self.run["nodes"].get(node_id)
+            if not n or n.get("status") != "WAITING_REVIEW":
+                return False, "该节点不在待审状态"
+            step = self._step_state(n, step_index)
+            if not step:
+                return False, "子步骤不存在"
+            if self.run.get("review_policy") == "step":
+                return self._retry_step_staged(n, step_index, feedback, by)
+            task = self._task_of(n)
+            ws = self.run.get("workspace") or ""
+            rel = step.get("file") or ""
+            target = _workspace_path(ws, rel)
+            text = _read_text(target) if target else None
+            if text is None:
+                return False, "这个子步骤的代码还没落盘，先让节点重新生成一次"
+            start, end = int(step.get("start") or 0), int(step.get("end") or 0)
+            lines = text.splitlines()
+            if start < 1 or end < start or start > len(lines):
+                return False, "子步骤的行区间已经失效，请退回节点重新生成"
+            base = "\n".join(lines[:start - 1] + lines[end:]) + "\n"
+            prompt_step = dict(step)
+            source_steps = (task.get("steps") or [])
+            if step_index < len(source_steps):
+                prompt_step.update({k: v for k, v in source_steps[step_index].items()
+                                    if k in ("what", "how", "done_when", "assertion", "symbols", "title")})
+            try:
+                snippet = _generate_step_code(
+                    task, prompt_step, rel, self._ai_for(n), prior=base,
+                    feedback=feedback, previous=step.get("code") or "", mode="snippet",
+                    workspace=ws)
+            except llm_client.LLMNotConfigured as exc:
+                return False, str(exc)
+            except Exception as exc:
+                return False, "模型返回失败：%s" % str(exc)[:300]
+            snippet = _auto_import(snippet, rel, self._code_symbol_index(ws))
+            merged = _replace_range(text, start, end, snippet)
+            if not merged:
+                return False, "拼接失败：行区间不合法"
+            err = _syntax_error(rel, merged)
+            if err:
+                return False, "新代码没通过语法检查：%s" % err
+            snap = _history_version_path(self.run.get("run_id") or "",
+                                         int(n.get("return_count") or 0) + 1, rel)
+            if snap:
+                _write_text(snap, text)
+            if not _write_text(target, merged):
+                return False, "写入失败"
+            new_lines = len(snippet.strip("\n").splitlines())
+            delta = new_lines - (end - start + 1)
+            for later in (n.get("steps_state") or [])[step_index + 1:]:
+                if int(later.get("start") or 0) > end:
+                    later["start"] = int(later["start"]) + delta
+                    later["end"] = int(later["end"]) + delta
+            step.update({"code": snippet, "end": start + new_lines - 1,
+                         "lines": new_lines, "status": "draft"})
+            step.setdefault("feedback_history", []).append(
+                {"feedback": feedback, "by": by,
+                 "at": round(self.run.get("elapsed") or 0, 2)})
+            step["feedback"] = ""
+            n["review_status"] = "pending"
+            n["artifact_hash"] = self._artifact_hash(n)
+            n["logs"].append("↻ 子步骤 %d 已按反馈重写（%s）" % (step_index + 1, by))
+            self._materialize(n)
+            self._emit("review.step_retried", node_id,
+                       "%s：子步骤「%s」已重写" % (n.get("name") or node_id, step.get("title") or ""))
+            self.persist()
+            return True, "ok"
+
+    def save_step_code(self, node_id, step_index, code, by="审核人"):
+        """人工直接改代码：替换这一段，并通过语法自检后落盘。"""
+        code = str(code or "")
+        if not code.strip():
+            return False, "代码不能为空"
+        with self.lock:
+            n = self.run["nodes"].get(node_id)
+            if not n or n.get("status") != "WAITING_REVIEW":
+                return False, "该节点不在待审状态"
+            step = self._step_state(n, step_index)
+            if not step:
+                return False, "子步骤不存在"
+            if self.run.get("review_policy") == "step":
+                return self._save_step_staged(n, step_index, code, by)
+            ws = self.run.get("workspace") or ""
+            rel = step.get("file") or ""
+            target = _workspace_path(ws, rel)
+            text = _read_text(target) if target else None
+            if text is None:
+                return False, "这个子步骤的代码还没落盘"
+            start, end = int(step.get("start") or 0), int(step.get("end") or 0)
+            merged = _replace_range(text, start, end, code)
+            if not merged:
+                return False, "拼接失败：行区间不合法"
+            err = _syntax_error(rel, merged)
+            if err:
+                return False, "代码没通过语法检查：%s" % err
+            snap = _history_version_path(self.run.get("run_id") or "",
+                                         int(n.get("return_count") or 0) + 1, rel)
+            if snap:
+                _write_text(snap, text)
+            if not _write_text(target, merged):
+                return False, "写入失败"
+            new_lines = len(code.strip("\n").splitlines())
+            delta = new_lines - (end - start + 1)
+            for later in (n.get("steps_state") or [])[step_index + 1:]:
+                if int(later.get("start") or 0) > end:
+                    later["start"] = int(later["start"]) + delta
+                    later["end"] = int(later["end"]) + delta
+            step.update({"code": code, "end": start + new_lines - 1,
+                         "lines": new_lines, "status": "edited"})
+            step.setdefault("feedback_history", []).append(
+                {"feedback": "人工直接修改", "by": by,
+                 "at": round(self.run.get("elapsed") or 0, 2)})
+            n["review_status"] = "pending"
+            n["artifact_hash"] = self._artifact_hash(n)
+            n["logs"].append("✎ 子步骤 %d 已人工修改（%s）" % (step_index + 1, by))
+            self._materialize(n)
+            self.persist()
+            return True, "ok"
+
+    def return_review(self, node_id, target="", reason="", by="审核人"):
+        """逐功能审核退回：默认退回本节点；评审节点默认退回被评审的实现节点。
+
+        退回意见会写进目标节点的 rework，下一次重跑时进上下文与提示词。评审节点
+        没写意见时用 AI 结论摘要兜底——退回去必须让人知道"为什么退"。
+        """
+        with self.lock:
+            n = self.run["nodes"].get(node_id)
+            if not n or n.get("status") != "WAITING_REVIEW":
+                return False, "该节点不在待审状态"
+            if n.get("kind") == "verification" and n.get("test_phase") == "review":
+                return self.review_test(node_id, "reject", reason)
+            target = str(target or "").strip() or self._default_return_target(n)
+            target_node = self.run["nodes"].get(target)
+            if not target_node:
+                return False, "退回目标节点不存在：%s" % target
+            reason = str(reason or "").strip()
+            if not reason:
+                report = n.get("ai_report") or {}
+                if report:
+                    reason = review_agent.digest(report, 3)
+            entry = {"node_id": node_id, "node_name": n.get("name"),
+                     "decision": "RETURNED", "reason": reason, "approver": by,
+                     "return_to": target, "return_to_name": target_node.get("name"),
+                     "at": round(self.run["elapsed"], 2),
+                     "artifact_hash": n.get("artifact_hash")}
+            scope = self._descendants(target)
+            for nid in scope:
+                node = self.run["nodes"].get(nid)
+                if node and node.get("review_status") == "approved":
+                    node["review_status"] = "superseded"
+            n["review_status"] = "returned"
+            n["review_comment"] = reason
+            n["return_count"] = int(n.get("return_count") or 0) + 1
+            rounds = n["return_count"]
+            note = (reason or "退回修改").strip()[:500]
+            target_node["rework"] = {"note": note, "round": rounds,
+                                     "from": node_id,
+                                     "from_name": n.get("name"),
+                                     "at": round(self.run["elapsed"], 2)}
+            n.setdefault("review_history", []).append(entry)
+            self.run.setdefault("review_history", []).append(dict(entry))
+            self.run["stats"]["approval_returns"] = int(
+                self.run["stats"].get("approval_returns") or 0) + 1
+            self._invalidate_preview(str(target_node.get("task_id") or ""))
+            self._reset_after_return(scope, target, node_id, reason)
+            for nid in scope:
+                node = self.run["nodes"].get(nid)
+                if node and node.get("status") == "PENDING":
+                    node["review_status"] = ""
+            self.run["status"] = "RUNNING"
+            self._emit("review.returned", node_id,
+                       "%s：退回修改，回到 %s（第 %d 轮）"
+                       % (n.get("name") or node_id,
+                          target_node.get("name") or target, rounds))
+            if rounds >= MAX_APPROVAL_RETURNS:
+                n["logs"].append("⚠ 同一功能已连续退回 %d 次，建议人工介入或改方案" % rounds)
+                self._emit("review.escalated", node_id,
+                           "%s：已连续退回 %d 次，建议人工介入"
+                           % (n.get("name") or node_id, rounds))
+            self._ensure_loop()
+            self.persist()
+            self.cond.notify_all()
+            return True, "ok"
+
+    def batch_review(self, node_ids, action="approve", reason="", by="审核人"):
+        done, failed, skipped = [], [], []
+        for nid in node_ids or []:
+            node = self.run["nodes"].get(nid) or {}
+            if node.get("kind") == "verification" and node.get("test_phase") == "review":
+                # 测试节点必须单独「通过并执行」，批量通过会跳过 pytest
+                skipped.append(nid)
+                continue
+            if action == "approve":
+                ok, msg = self.approve_review(nid, reason, by)
+            else:
+                # 不指定退回目标：实现节点退回自己，评审节点退回被评审的实现节点
+                ok, msg = self.return_review(nid, "", reason, by)
+            (done if ok else failed).append(nid if ok else {"node_id": nid, "message": msg})
+        return {"ok": bool(done) or not node_ids, "done": done, "failed": failed,
+                "skipped": skipped,
+                "note": "测试节点不能批量通过，需逐个审查测试代码后执行" if skipped else ""}
+
+    def review_evidence(self, node_id):
+        """审核要看的证据：改了哪些文件、验收对照、测试痕迹、产物哈希。"""
+        with self.lock:
+            n = self.run["nodes"].get(node_id)
+            if not n:
+                return None
+            task = self._task_of(n)
+            self._materialize(n)
+            ws = self.run.get("workspace") or ""
+            pstate = _prefetch_status(self.run.get("run_id") or "") or {}
+            files = []
+            for rel in (task.get("files") or []):
+                rel = str(rel or "").strip()
+                if not rel:
+                    continue
+                full = _workspace_path(ws, rel) if ws else ""
+                item = {"path": rel, "exists": False}
+                text = _read_text(full) if full else None
+                if text is None:
+                    item["pending"] = True
+                    done, total = int(pstate.get("done") or 0), int(pstate.get("total") or 0)
+                    item["note"] = (
+                        ("后台预生成 %d/%d，还没轮到这份文件；点「刷新证据」再看。"
+                         % (done, total)) if total
+                        else "还没有生成代码（未配置模型或预生成未启动）。")
+                else:
+                    item["exists"] = True
+                    item["lines"] = text.count("\n") + 1
+                    item["bytes"] = len(text.encode("utf-8"))
+                    item["preview"] = text[:6000]
+                    ver, prev = _latest_history_text(self.run.get("run_id") or "", rel)
+                    if prev and prev != text:
+                        diff = list(difflib.unified_diff(
+                            prev.splitlines(), text.splitlines(),
+                            fromfile="上一轮（v%d）" % ver, tofile="这一轮",
+                            lineterm="", n=3))
+                        item["diff"] = "\n".join(diff[:400])
+                        item["diff_truncated"] = len(diff) > 400
+                files.append(item)
+            acceptance = []
+            results = (n.get("output") or {}).get("acceptance_results") or []
+            for text in (task.get("acceptance") or []):
+                status = "unknown"
+                for r in results:
+                    if str(r.get("text") or r.get("criterion") or "").strip() == str(text).strip():
+                        status = r.get("status") or "unknown"
+                acceptance.append({"text": text, "status": status})
+            if self._is_code_review_node(n):
+                # 评审节点：验收条款来自被评审的任务，AI 结论也在报告里
+                report = n.get("ai_report") or (n.get("output") or {})
+                for r in (report.get("acceptance_results") or []):
+                    acceptance.append({"text": r.get("criterion") or "",
+                                       "status": r.get("status") or "unknown",
+                                       "evidence": r.get("evidence") or ""})
+            logs = n.get("logs") or []
+            tests = [line for line in logs
+                     if ("pytest" in line or "用例" in line or "退出码" in line
+                         or "测试" in line)][-12:]
+            evidence = {
+                "node_id": node_id,
+                "node_name": n.get("name"),
+                "status": n.get("status"),
+                "review_status": n.get("review_status"),
+                "artifact_hash": n.get("artifact_hash"),
+                "task": {"id": task.get("id"), "title": task.get("title"),
+                         "kind": task.get("kind")},
+                "files": files,
+                "tests": tests,
+                "acceptance": acceptance,
+                "steps": n.get("steps_state") or [],
+                "gate": n.get("gate") or {},
+                "logs": logs[-20:],
+                "prefetch": pstate or None,
+                "diff_note": "diff 相对上一轮落盘内容；首轮没有上一版时只给文件全文",
+                "review_history": n.get("review_history") or [],
+            }
+            if self._is_code_review_node(n):
+                report = _clone(n.get("ai_report") or (n.get("output") or {}))
+                evidence["ai_review"] = report or None
+                reviewed = []
+                for item in ((report.get("reviewed") or {}).get("files") or []):
+                    rel = str(item.get("path") or "")
+                    full = _workspace_path(ws, rel) if ws else ""
+                    text = _read_text(full) if full else None
+                    reviewed.append({
+                        "path": rel,
+                        "node_id": item.get("node_id"),
+                        "node_name": item.get("node_name"),
+                        "exists": text is not None,
+                        "lines": (text.count("\n") + 1) if text is not None else 0,
+                        "bytes": len(text.encode("utf-8")) if text is not None else 0,
+                        "preview": (text or "")[:8000],
+                        "pending": text is None,
+                    })
+                evidence["reviewed_files"] = reviewed
+            return evidence
+
+    def _rollback_scope(self, target_id):
+        """返回回退目标及其全部下游；不修改图，也不沿入边影响无关上游。"""
+        outgoing = {}
+        for edge in self.run.get("edges") or []:
+            outgoing.setdefault(edge.get("source"), []).append(edge.get("target"))
+        seen, stack = set(), [target_id]
+        while stack:
+            node_id = stack.pop()
+            if node_id in seen or node_id not in self.run["nodes"]:
+                continue
+            seen.add(node_id)
+            stack.extend(outgoing.get(node_id, []))
+        return seen
+
+    def _controlled_rollback(self, n, error, failure_output=None):
+        """测试确认失败后回到指定编码节点；达到上限时转人工。
+
+        调用方持有引擎锁，因此重置、取消旧执行令牌和恢复调度是一个原子步骤。
+        """
+        if error.get("code") != "E-TEST-FAIL" or not n.get("rollback_to"):
+            return False
+        target_id = n.get("rollback_to")
+        target = self.run["nodes"].get(target_id)
+        if not target:
+            return False
+
+        used = int(n.get("rollback_count") or 0)
+        maximum = max(0, int(n.get("max_rollbacks", 2) or 0))
+        report = _clone(failure_output or {
+            "artifact": n.get("out_schema") or "test-v1",
+            "summary": error.get("reason") or "测试未通过",
+            "error_code": error.get("code"),
+        })
+        history = n.setdefault("rollback_history", [])
+        record = {
+            "round": used + 1,
+            "at": round(self.run.get("elapsed") or 0.0, 2),
+            "target": target_id,
+            "error_code": error.get("code"),
+            "reason": error.get("reason") or "测试未通过",
+            "report": report,
+        }
+
+        if used >= maximum:
+            record["exhausted"] = True
+            history.append(record)
+            n["output"] = report
+            n["logs"].append("✗ 已达到最大回退轮数 %d，保留失败报告并转人工" % maximum)
+            self._set_status(n, "WAITING_HUMAN", "回退轮数耗尽，等待人工处理")
+            self.run["status"] = "WAITING_HUMAN"
+            self.run["stats"]["human_waits"] += 1
+            self._emit("rollback.exhausted", n["id"],
+                       "测试仍未通过，已达到最大回退轮数 %d，转人工处理" % maximum)
+            self._emit("human.escalated", n["id"],
+                       "测试回退耗尽，失败报告已保留，流程暂停等待人工处理")
+            return True
+
+        round_no = used + 1
+        n["rollback_count"] = round_no
+        affected = self._rollback_scope(target_id)
+        affected.add(n["id"])
+        record["reset_nodes"] = sorted(affected)
+        history.append(record)
+
+        # 先让所有旧执行令牌失效；工作线程即使稍后返回，也无法覆盖新一轮状态。
+        for node_id in affected:
+            item = self.run["nodes"][node_id]
+            if item.get("executing") and item.get("attempts"):
+                attempt = item["attempts"][-1]
+                if attempt.get("result") == "running":
+                    attempt["result"] = "invalidated"
+                    attempt["ended"] = round(self.run.get("elapsed") or 0.0, 2)
+                    attempt["error_code"] = "E-ROLLBACK"
+            item["executing"] = False
+            item.pop("exec_token", None)
+            item.pop("exec_started", None)
+
+        for node_id in affected:
+            item = self.run["nodes"][node_id]
+            item["retry_count"] = 0
+            item["gate"] = {}
+            item["output"] = None
+            item["remaining"] = 0.0
+            item["started_at"] = None
+            item["finished_at"] = None
+            item["branch_taken"] = None
+            message = ("测试失败，回退后等待重新编码" if node_id == target_id
+                       else "上游代码回退，等待新一轮结果")
+            self._set_status(item, "PENDING", message)
+
+        # 被重置的条件节点会重新选择分支，恢复其出边的初始可用状态。
+        for edge in self.run.get("edges") or []:
+            if edge.get("source") in affected:
+                edge["active"] = True
+        self.run["artifacts"] = [a for a in (self.run.get("artifacts") or [])
+                                 if a.get("node") not in affected]
+        self.run["stats"]["rollbacks"] += 1
+        n["logs"].append("↩ 测试未通过，回退到 %s，第 %d/%d 轮" %
+                         (target_id, round_no, maximum))
+        target["logs"].append("↩ 收到 %s 的失败报告，开始第 %d 轮修正" %
+                              (n["id"], round_no))
+        self.run["status"] = "RUNNING"
+        self._emit("rollback.started", n["id"],
+                   "测试未通过，回退到编码节点 %s，第 %d/%d 轮" %
+                   (target_id, round_no, maximum))
+        return True
+
+    def _fail(self, n, error, failure_output=None):
+        code = error.get("code", "E-AGENT")
+        label = error.get("label", code)
+        reason = error.get("reason", "")
+        n["message"] = "%s：%s" % (label, reason)
+        self._set_status(n, "FAILED", n["message"])
+
+        if self._controlled_rollback(n, error, failure_output):
+            return
+
+        # 不可重试错误：不消耗重试次数，直接转人工（人工可重试/跳过）
+        if not error.get("retryable", True):
+            self._set_status(n, "WAITING_HUMAN", "不可重试错误，转人工处理")
+            self.run["status"] = "WAITING_HUMAN"
+            self._emit("human.escalated", n["id"], "不可重试错误（%s），流程暂停等待人工处理" % code)
+            return
+
+        n["retry_count"] = int(n.get("retry_count") or 0) + 1
+        if n["retry_count"] <= int(n.get("max_retries", 2)):
+            self.run["stats"]["retries"] += 1
+            self._emit("retry.scheduled", n["id"],
+                       "第 %d/%d 次重试，携带校验反馈" % (n["retry_count"], n.get("max_retries", 2)))
+            n["logs"].append("↻ 进入重试队列（%d/%d），退避 2s" % (n["retry_count"], n.get("max_retries", 2)))
+            self._set_status(n, "READY", "等待重试（%d/%d）" % (n["retry_count"], n.get("max_retries", 2)))
+        else:
+            # 转人工时把最后一次失败原因带上：不然界面上只剩"次数耗尽"，看不出为什么
+            self._set_status(n, "WAITING_HUMAN",
+                             "重试次数耗尽（最后一次 %s：%s），转人工处理"
+                             % (code, reason[:160]))
+            self.run["status"] = "WAITING_HUMAN"
+            self._emit("human.escalated", n["id"], "重试次数耗尽，流程暂停等待人工处理")
+
+    # ---------------- 终止判定 ----------------
+    def _check_terminal(self):
+        nodes = list(self.run["nodes"].values())
+        if any(n["status"] in ("WAITING_HUMAN", "WAITING_REVIEW") for n in nodes):
+            if self.run["status"] == "RUNNING":
+                self.run["status"] = "WAITING_HUMAN"
+            return
+        if any(n["status"] == "WAITING_REVIEW" for n in nodes):
+            if self.run["status"] == "RUNNING":
+                self.run["status"] = "WAITING_REVIEW"
+            return
+        if any(n["status"] in ("RUNNING", "READY", "PENDING", "UNCERTAIN") for n in nodes):
+            return
+        if self.run["status"] in ("SUCCESS", "FAILED", "CANCELLED"):
+            return
+        ok = all(n["status"] in ("SUCCESS", "SKIPPED") for n in nodes)
+        self.run["status"] = "SUCCESS" if ok else "FAILED"
+        self.run["finished_at"] = time.time()
+        self._emit("run.finished", None,
+                   ("运行成功结束，用时 %.1fs" % self.run["elapsed"]) if ok
+                   else ("运行失败结束，用时 %.1fs" % self.run["elapsed"]))
+        self._archive()
+
+    def _archive(self):
+        """运行进入终态时归档一份快照，供历史回看，并清理运行中状态文件。"""
+        if self.run.get("_archived"):
+            return
+        self.run["_archived"] = True
+        try:
+            ARCHIVE.add(self.snapshot(include_workflow=True))
+        except Exception:
+            traceback.print_exc()
+        self.state_store.clear()
+
+    # ---------------- 工具方法 ----------------
+    def _branch_excluded(self, n):
+        ins = [e for e in self.run["edges"] if e["target"] == n["id"]]
+        return bool(ins) and all(not e["active"] for e in ins)
+
+    def _deactivate_outgoing(self, node_id):
+        for e in self.run["edges"]:
+            if e["source"] == node_id:
+                e["active"] = False
+
+    def _set_status(self, n, status, message):
+        if n["status"] == status:
+            if message:
+                n["message"] = message
+            return
+        old = n["status"]
+        n["status"] = status
+        n["message"] = message or n["message"]
+        # 跳过/等人工不是"执行成功"，但同样该在日志里留一行，别让日志空白
+        if status in ("SKIPPED", "WAITING_HUMAN") and message:
+            logs = n.setdefault("logs", [])
+            line = ("跳过：%s" % message) if status == "SKIPPED" else ("等待人工：%s" % message)
+            if line not in logs:
+                logs.append(line)
+        self._emit("node.status", n["id"], "%s → %s（%s）" % (old, status, message or ""))
+
+    def _emit(self, etype, node_id, message):
+        self.run["seq"] = int(self.run.get("seq") or 0) + 1
+        events = self.run.setdefault("events", [])
+        events.append({
+            "seq": self.run["seq"], "ts": round(self.run.get("elapsed") or 0, 2),
+            "type": etype, "node_id": node_id, "message": message,
+        })
+        self.version += 1
+        if len(events) > 800:
+            self.run["events"] = events[-800:]
+
+    def _slim_nodes(self):
+        out = []
+        for n in sorted(self.run["nodes"].values(), key=lambda x: x["id"]):
+            out.append({k: n[k] for k in NODE_FIELDS if k in n})
+        return out
+
+    def snapshot(self, include_workflow=False):
+        with self.lock:
+            snap = {
+                "version": self.version,
+                "run": {k: self.run.get(k) for k in
+                        ("run_id", "workflow_id", "workflow_name", "workflow_version", "status",
+                         "requirement", "elapsed", "started_at", "finished_at", "speed",
+                         "demo", "qa_mode", "fail_mode", "concurrency", "stats", "seq",
+                         "agent", "recovered", "tasks", "spec_id", "spec_revision", "spec_hash",
+                         "mode", "workspace", "artifacts", "approval_history", "failure_reason",
+                         "review_policy", "ai_review_policy")},
+                "nodes": self._slim_nodes(),
+                "edges": [dict(e) for e in self.run["edges"]],
+                "events": self.run["events"][-200:],
+                "roles": ROLE_META,
+                "agents": {"current": self.cfg.get("agent", "mock"),
+                           "available": sorted(AGENTS.keys())},
+                "settings": SETTINGS.public(),
+            }
+            snap["run"]["prefetch"] = _prefetch_status(self.run.get("run_id") or "")
+            if include_workflow:
+                snap["workflow"] = _clone(self.run.get("definition") or self.wf)
+            return snap
+
+
+ENGINE = Engine()
+
+
+def _ai_review_policy_of(body):
+    """把请求里的 ai_review 归一成 auto / on / off。
+
+    兼容前端复选框（true/false）与脚本（"on"/"off"/"auto"）；不认识的值按 auto，
+    免得手写错参数把评审静默关掉。
+    """
+    raw = (body or {}).get("ai_review")
+    if isinstance(raw, bool):
+        return "on" if raw else "off"
+    text = str(raw or "").strip().lower()
+    if text in ("on", "1", "true", "yes", "open", "force"):
+        return "on"
+    if text in ("off", "0", "false", "no", "close", "none"):
+        return "off"
+    return "auto"
+
+
+# --------------------------------------------------------------------------
+# HTTP 服务
+# --------------------------------------------------------------------------
+class AutoFlowServer(ThreadingHTTPServer):
+    """Windows 下必须关掉 SO_REUSEADDR：否则第二个实例能静默绑定同一端口，
+    造成"看起来启动了、打开却是别人的响应"的假象。"""
+    daemon_threads = True
+    allow_reuse_address = (os.name != "nt")
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "AutoFlow/1.0"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def handle_one_request(self):
+        """浏览器取消/刷新会直接断开连接，不必在控制台打印堆栈。"""
+        try:
+            BaseHTTPRequestHandler.handle_one_request(self)
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
+            self.close_connection = True
+
+    # ---------- 工具 ----------
+    def _json(self, obj, code=200):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _file(self, path):
+        if not os.path.isfile(path):
+            return self._json({"error": "not found", "path": path}, 404)
+        ext = os.path.splitext(path)[1].lower()
+        ctype = {".html": "text/html; charset=utf-8", ".js": "application/javascript; charset=utf-8",
+                 ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml",
+                 ".json": "application/json; charset=utf-8"}.get(ext, "application/octet-stream")
+        with open(path, "rb") as f:
+            body = f.read()
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _body(self):
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            n = 0
+        raw = self.rfile.read(n) if n else b"{}"
+        if not raw:
+            return {}
+        # 客户端不一定声明 charset（部分脚本按本地编码发送）：按声明 → UTF-8 → GBK → latin-1
+        # 依次尝试，避免中文审核意见在解码失败时被静默吞成空 body。
+        ctype = (self.headers.get("Content-Type") or "").lower()
+        declared = re.search(r"charset=([\w-]+)", ctype)
+        encodings = ([declared.group(1)] if declared else []) + [
+            "utf-8", "gbk", "latin-1"]
+        for encoding in encodings:
+            try:
+                text = raw.decode(encoding)
+            except (UnicodeDecodeError, LookupError):
+                continue
+            try:
+                value = json.loads(text)
+            except ValueError:
+                continue
+            return value if isinstance(value, dict) else {}
+        return {}
+
+    # ---------- 运行工作区（真实落盘的代码） ----------
+    def _workspace_of(self, run_id):
+        """当前运行直接用它自己的工作区；历史运行按约定目录找（工作区不删除）。"""
+        if not _valid_run_id(run_id):
+            return ""
+        if ENGINE.run.get("run_id") == run_id and ENGINE.run.get("workspace"):
+            return ENGINE.run["workspace"]
+        return os.path.join(WORKSPACES_DIR, run_id)
+
+    def _run_files(self, run_id):
+        ws_dir = self._workspace_of(run_id)
+        live = ENGINE.run if isinstance(ENGINE.run, dict) else {}
+        if live.get("run_id") == run_id:
+            artifacts = live.get("artifacts") or []
+        else:
+            artifacts = (ARCHIVE.get(run_id) or {}).get("artifacts") or []
+        files = []
+        if os.path.isdir(ws_dir):
+            try:
+                files = tool_agent.Workspace(ws_dir).list("", depth=6)
+            except Exception:
+                files = []
+        # .autflow 是运行内部目录（staging / 报告 / 元数据），.venv 是测试用虚拟环境，
+# 都不算项目产物。
+        files = [f for f in files
+                 if not str((f or {}).get("path", "")).replace("\\", "/").startswith(
+                     (".autflow/", ".venv/"))]
+        return self._json({"run_id": run_id,
+                           "workspace": ws_dir if os.path.isdir(ws_dir) else "",
+                           "files": files,
+                           "artifacts": artifacts})
+
+    def _run_file(self, run_id):
+        qs = parse_qs(urlparse(self.path).query)
+        rel = (qs.get("path") or [""])[0]
+        ws_dir = self._workspace_of(run_id)
+        if not os.path.isdir(ws_dir):
+            return self._json({"error": "该运行没有工作区"}, 404)
+        try:
+            data = tool_agent.Workspace(ws_dir).read(rel, limit=200000)
+        except FileNotFoundError:
+            return self._json({"error": "文件不存在：" + rel}, 404)
+        except Exception as exc:
+            return self._json({"error": str(exc)}, 400)
+        return self._json({"ok": True, **data})
+
+    def _test_review_payload(self, node_id):
+        with ENGINE.lock:
+            node = (ENGINE.run.get("nodes") or {}).get(node_id)
+            if not node:
+                return self._json({"ok": False, "message": "节点不存在"}, 404)
+            if node.get("kind") != "verification":
+                return self._json({"ok": False, "message": "该节点不是测试单元"}, 400)
+            output = node.get("output") or {}
+            task = ENGINE._task_of(node)
+            acceptance = test_unit.acceptance_spec(task or node)
+            return self._json({
+                "ok": True,
+                "node_id": node_id,
+                "status": node.get("status"),
+                "test_phase": node.get("test_phase"),
+                "review": node.get("test_review") or {},
+                "acceptance": acceptance,
+                "acceptance_map": output.get("acceptance_map") or {},
+                "uncovered_acceptance": node.get("uncovered_acceptance") or [],
+                "files": node.get("test_files") or [],
+                "code": output.get("staged_code") or [],
+                "report": node.get("test_report") or {},
+                "report_path": node.get("test_report_path") or "",
+                "rework_context": node.get("rework_context") or "",
+                "rollback_count": node.get("rollback_count") or 0,
+                "max_rollbacks": (3 if node.get("max_rollbacks") is None
+                                  else node.get("max_rollbacks")),
+            })
+
+    # ---------- 路由 ----------
+    def do_GET(self):
+        path = urlparse(self.path).path
+        if path in ("/", "/index.html"):
+            return self._file(os.path.join(STATIC_DIR, "index.html"))
+        if path.startswith("/static/"):
+            return self._file(os.path.join(STATIC_DIR, path[len("/static/"):]))
+        if path == "/api/state":
+            return self._json(ENGINE.snapshot(include_workflow=True))
+        if path == "/api/editor":
+            return self._json(self._editor_payload())
+        if path == "/api/workflows":
+            return self._json({"workflows": STORE.list()})
+        if path == "/api/templates":
+            return self._json({"templates": list_templates()})
+        if path == "/api/specs":
+            return self._json({"specs": SPECS.list()})
+        if path == "/api/runs":
+            return self._json({"runs": ARCHIVE.list()})
+        parts = [p for p in path.split("/") if p]
+        if len(parts) == 4 and parts[0] == "api" and parts[1] == "runs" and parts[3] == "files":
+            return self._run_files(parts[2])
+        if len(parts) == 4 and parts[0] == "api" and parts[1] == "runs" and parts[3] == "file":
+            return self._run_file(parts[2])
+        if len(parts) == 4 and parts[0] == "api" and parts[1] == "nodes" and parts[3] == "test-review":
+            return self._test_review_payload(parts[2])
+        if len(parts) == 3 and parts[0] == "api" and parts[1] == "runs":
+            item = ARCHIVE.get(parts[2])
+            if not item:
+                return self._json({"error": "run not found"}, 404)
+            return self._json({"run": item})
+        if len(parts) == 3 and parts[0] == "api" and parts[1] == "specs":
+            spec = SPECS.get(parts[2])
+            if not spec:
+                return self._json({"error": "spec not found"}, 404)
+            return self._json({"spec": spec})
+        if len(parts) == 3 and parts[0] == "api" and parts[1] == "plan":
+            session = PLANNER.get(parts[2])
+            if not session:
+                return self._json({"ok": False, "message": "规划会话不存在"}, 404)
+            return self._json({"ok": True, "session": session})
+        if len(parts) == 3 and parts[0] == "api" and parts[1] == "workflows":
+            wf = STORE.get(parts[2])
+            if not wf:
+                return self._json({"error": "workflow not found"}, 404)
+            return self._json({"workflow": wf})
+        if len(parts) == 4 and parts[0] == "api" and parts[1] == "workflows" and parts[3] == "versions":
+            wf = STORE.get(parts[2])
+            if not wf:
+                return self._json({"error": "workflow not found"}, 404)
+            return self._json({"versions": [
+                {"version": v["version"], "created_at": v["created_at"], "note": v["note"],
+                 "nodes": len(v["definition"].get("nodes", [])),
+                 "edges": len(v["definition"].get("edges", []))}
+                for v in wf["versions"]]})
+        if path == "/api/workflow":
+            wf = _clone(ENGINE.wf)
+            ok, errors, warnings, stats = validate_workflow(wf)
+            return self._json({"workflow": wf, "valid": ok, "errors": errors,
+                               "warnings": warnings, "stats": stats})
+        if path == "/api/stream":
+            return self._stream()
+        if path == "/api/agents":
+            current = ENGINE.cfg.get("agent", "mock") if LOCAL_CODE_EXECUTION_ENABLED else "mock"
+            return self._json({"current": current,
+                               "available": sorted(AGENTS.keys()),
+                               "mode": ENGINE.run.get("mode"),
+                               "local_code_execution": LOCAL_CODE_EXECUTION_ENABLED,
+                               "settings": SETTINGS.public()})
+        if path == "/api/settings":
+            return self._json({"settings": SETTINGS.public()})
+        if path == "/api/ais":
+            pub = SETTINGS.public()
+            return self._json({"ok": True, "ais": pub["ais"],
+                               "role_ais": pub["role_ais"],
+                               "part_ais": pub["part_ais"],
+                               "primary": pub["primary"],
+                               "presets": pub["presets"],
+                               "parts": [{"id": x["id"], "label": x["label"],
+                                          "color": x["color"]} for x in PARTS]})
+        if path == "/api/health":
+            return self._json({"ok": True, "ts": time.time(),
+                               "mode": ENGINE.run.get("mode")})
+        return self._json({"error": "not found"}, 404)
+
+    def do_PUT(self):
+        path = urlparse(self.path).path
+        parts = [p for p in path.split("/") if p]
+        if len(parts) == 3 and parts[0] == "api" and parts[1] == "workflows":
+            return self._save_definition(parts[2], self._body())
+        if len(parts) == 3 and parts[0] == "api" and parts[1] == "specs":
+            return self._save_spec(parts[2], self._body())
+        return self._json({"error": "not found"}, 404)
+
+    # ---------- 定义编辑 ----------
+    def _editor_payload(self):
+        wid = STORE.default_id()
+        wf = STORE.get(wid) if wid else None
+        if not wf:
+            return {"ok": False, "message": "仓库中没有工作流"}
+        return {
+            "ok": True,
+            "workflow_id": wf["id"],
+            "name": wf["name"],
+            "requirement": wf.get("requirement", ""),
+            "draft": wf["draft"],
+            "versions": [{"version": v["version"], "created_at": v["created_at"],
+                          "note": v["note"],
+                          "nodes": len(v["definition"].get("nodes", [])),
+                          "edges": len(v["definition"].get("edges", []))}
+                         for v in wf["versions"]],
+            "run": {"status": ENGINE.run["status"], "version": ENGINE.wf.get("version")},
+            "roles": ROLE_META,
+        }
+
+    def _save_definition(self, wf_id, body):
+        definition = body.get("definition")
+        if not isinstance(definition, dict):
+            return self._json({"ok": False, "message": "请求缺少 definition"}, 400)
+        ok, errors, warnings, stats = validate_workflow(definition)
+        if not ok:
+            return self._json({"ok": False, "message": "校验未通过，草稿未保存",
+                               "errors": errors, "warnings": warnings}, 400)
+        draft, err = STORE.save_draft(wf_id, _clone(definition), body.get("name"))
+        if err:
+            return self._json({"ok": False, "message": err}, 404)
+        return self._json({"ok": True, "message": "草稿已保存", "draft": draft,
+                           "warnings": warnings, "stats": stats})
+
+    # ---------- 设计规格 ----------
+    def _create_spec(self, body):
+        try:
+            spec = SPECS.create(body)
+        except SpecError as exc:
+            return self._json({"ok": False, "message": str(exc)}, 400)
+        return self._json({"ok": True, "message": "规格已创建", "spec": spec})
+
+    def _save_spec(self, spec_id, body):
+        try:
+            spec, err = SPECS.update(spec_id, body)
+        except SpecError as exc:
+            return self._json({"ok": False, "message": str(exc)}, 400)
+        if err:
+            return self._json({"ok": False, "message": err}, 404)
+        return self._json({"ok": True, "message": "规格已保存", "spec": spec})
+
+    def _decompose_spec(self, spec_id):
+        """规格 → 任务清单。只读：分解结果由前端暂存，正式编排在 T4 落库。"""
+        spec = SPECS.get(spec_id)
+        if not spec:
+            return self._json({"ok": False, "message": "规格不存在"}, 404)
+        result = PM_AGENT.decompose(spec)
+        return self._json({
+            "ok": True,
+            "message": "已拆出 %d 条任务" % len(result["tasks"]),
+            "spec": {"id": spec["id"], "name": spec["name"],
+                     "revision": spec.get("revision"), "content_hash": spec.get("content_hash")},
+            "tasks": result["tasks"],
+            "trace": result["trace"],
+            "stats": result["stats"],
+        })
+
+    def _plan_spec(self, spec_id, body):
+        """规格 → 任务清单 → DAG：编排后直接落库为当前草稿，画布随即显示。"""
+        spec = SPECS.get(spec_id)
+        if not spec:
+            return self._json({"ok": False, "message": "规格不存在"}, 404)
+        if ENGINE.run["status"] not in ("IDLE", "SUCCESS", "FAILED", "CANCELLED"):
+            return self._json({"ok": False, "message": "运行进行中，暂不能重建草稿"}, 409)
+        wid = STORE.default_id()
+        wf = STORE.get(wid) if wid else None
+        if not wf:
+            return self._json({"ok": False, "message": "仓库中没有工作流"}, 404)
+
+        tasks = PM_AGENT.decompose(spec)["tasks"]
+        try:
+            definition, meta = plan_from_tasks(spec, tasks,
+                                               body.get("template") or "default")
+        except TemplateError as exc:
+            return self._json({"ok": False, "message": str(exc)}, 400)
+        ok, errors, warnings, stats = validate_workflow(definition)
+        if not ok:
+            # 编排器自检失败：不写入仓库，把问题原样抛回
+            return self._json({"ok": False, "message": "编排出的图未通过校验",
+                               "errors": errors}, 500)
+
+        draft, err = STORE.save_draft(wid, definition, name=definition["name"],
+                                      requirement=definition["requirement"], dirty=False)
+        if err:
+            return self._json({"ok": False, "message": err}, 404)
+        ENGINE.load(definition)      # 画布与运行时快照保持一致
+        return self._json({"ok": True,
+                           "message": "已按规格编排 %d 条任务" % len(tasks),
+                           "draft": draft, "tasks": tasks, "trace": meta["trace"],
+                           "stats": stats, "warnings": warnings,
+                           "template": meta["template"],
+                           "spec_revision": definition.get("spec_revision"),
+                           "spec_hash": definition.get("spec_hash")})
+
+    def _plan_discuss(self, spec_id, body):
+        """开一场多智能体规划讨论：角色各自发言 → 汇总成任务清单。
+
+        讨论本身不动仓库、不动运行，只产出一份"待确认的任务清单"；
+        真正生成工作流要再调 `POST /api/plan/{sid}`（apply），
+        这样"讨论"可以随便重开，不会污染当前草稿。
+        """
+        spec = SPECS.get(spec_id)
+        if not spec:
+            return self._json({"ok": False, "message": "规格不存在"}, 404)
+        pub = SETTINGS.public()
+        if not pub.get("any_active"):
+            return self._json({"ok": False, "code": "E-AGENT",
+                               "message": "多智能体讨论需要真实模型：点右上角「模拟」"
+                                          "填入 Base URL 与 API Key 并勾选「使用真实模型执行」"}, 400)
+        modules = spec.get("modules") or []
+        if not modules and not (spec.get("body") or "").strip():
+            return self._json({"ok": False,
+                               "message": "规格里既没有模块也没有正文，没什么可讨论的"}, 400)
+        role_ais = dict(SETTINGS.data.get("role_ais") or {})
+        role_ais.update({str(k): str(v) for k, v in (body.get("role_ais") or {}).items()
+                         if v})
+        session = PLANNER.start(spec, body.get("template") or "default",
+                                {"role_ais": role_ais})
+        return self._json({"ok": True, "session_id": session["id"],
+                           "session": PLANNER.get(session["id"])})
+
+    def _requirements_discuss(self, body):
+        """从用户的详细构想启动讨论，讨论结束后只产出需求规格草案。"""
+        idea = str(body.get("idea") or "").strip()
+        if len(idea) < 20:
+            return self._json({"ok": False,
+                               "message": "请至少写 20 个字，说明目标、用户或核心场景"}, 400)
+        if len(idea) > 12000:
+            return self._json({"ok": False, "message": "构想过长，最多 12000 字"}, 400)
+        raw_rounds = body.get("max_rounds", multi_agent.DEFAULT_DISCUSSION_ROUNDS)
+        try:
+            max_rounds = int(raw_rounds)
+        except (TypeError, ValueError):
+            return self._json({"ok": False,
+                               "message": "讨论轮数上限必须是 1–%d 的整数"
+                                           % multi_agent.MAX_DISCUSSION_ROUNDS}, 400)
+        if (isinstance(raw_rounds, bool)
+                or isinstance(raw_rounds, float) and raw_rounds != max_rounds
+                or not 1 <= max_rounds <= multi_agent.MAX_DISCUSSION_ROUNDS):
+            return self._json({"ok": False,
+                               "message": "讨论轮数上限必须是 1–%d 的整数"
+                                           % multi_agent.MAX_DISCUSSION_ROUNDS}, 400)
+        if not SETTINGS.public().get("any_active"):
+            return self._json({"ok": False, "code": "E-AGENT",
+                               "message": "需求讨论需要启用真实模型，请先配置模型地址与密钥"}, 400)
+        role_ais = dict(SETTINGS.data.get("role_ais") or {})
+        role_ais.update({str(key): str(value)
+                         for key, value in (body.get("role_ais") or {}).items() if value})
+        idea_spec = {
+            "name": "用户构想",
+            "summary": idea[:200],
+            "body": idea,
+            "modules": [],
+            "constraints": [],
+        }
+        session = PLANNER.start(
+            idea_spec, body.get("template") or "default",
+            {"mode": "requirements", "role_ais": role_ais,
+             "max_rounds": max_rounds})
+        return self._json({"ok": True, "session_id": session["id"],
+                           "session": PLANNER.get(session["id"])})
+
+    def _plan_apply(self, sid, body):
+        """把讨论产出的任务清单编排成 DAG 并落库为当前草稿。"""
+        session = PLANNER.get(sid)
+        if not session:
+            return self._json({"ok": False, "message": "规划会话不存在"}, 404)
+        if session["status"] == "running":
+            return self._json({"ok": False, "message": "讨论还没结束"}, 409)
+        if session["status"] != "done" or not session["tasks"]:
+            err = (session.get("error") or {}).get("message") or session.get("stage")
+            return self._json({"ok": False,
+                               "message": "这次讨论没有产出可用任务：%s" % (err or "未知原因")},
+                              409)
+        consensus = session.get("consensus") or {}
+        if consensus.get("status") == "blocked" and not session.get("human_decision"):
+            return self._json({"ok": False, "code": "E-CONSENSUS",
+                               "consensus": consensus,
+                               "message": "讨论没达成共识（%s）。请先「接受当前清单」或让相关角色继续讨论"
+                                          % "；".join(consensus.get("unresolved") or [])[:160]},
+                              409)
+        if ENGINE.run["status"] not in ("IDLE", "SUCCESS", "FAILED", "CANCELLED"):
+            return self._json({"ok": False, "message": "运行进行中，暂不能重建草稿"}, 409)
+        spec = SPECS.get(session["spec_id"]) or {}
+        if not spec:
+            return self._json({"ok": False, "message": "规格已被删除"}, 404)
+        wid = STORE.default_id()
+        wf = STORE.get(wid) if wid else None
+        if not wf:
+            return self._json({"ok": False, "message": "仓库中没有工作流"}, 404)
+
+        template = body.get("template") or session.get("template") or "default"
+        tasks = session["tasks"]
+        try:
+            definition, meta = plan_from_tasks(spec, tasks, template)
+        except TemplateError as exc:
+            return self._json({"ok": False, "message": str(exc)}, 400)
+        ok, errors, warnings, stats = validate_workflow(definition)
+        if not ok:
+            return self._json({"ok": False, "message": "讨论产出的任务编排成的图未通过校验",
+                               "errors": errors}, 500)
+
+        draft, err = STORE.save_draft(wid, definition, name=definition["name"],
+                                      requirement=definition["requirement"], dirty=False)
+        if err:
+            return self._json({"ok": False, "message": err}, 404)
+        ENGINE.load(definition)
+        return self._json({"ok": True,
+                           "message": "已按 AI 讨论结果编排 %d 条任务" % len(tasks),
+                           "draft": draft, "tasks": tasks,
+                           "trace": meta["trace"] + session.get("trace", []),
+                           "stats": stats, "warnings": warnings,
+                           "template": meta["template"],
+                           "discussion": {"session_id": sid,
+                                          "minutes": len(session["minutes"]),
+                                          "fixes": session.get("fixes") or [],
+                                          "usage": session.get("usage") or {}},
+                           "spec_revision": definition.get("spec_revision"),
+                           "spec_hash": definition.get("spec_hash")})
+
+    def _preview_spec(self, spec_id, body):
+        """只读预演：把规格编排成 DAG 交给前端画在画布上，不写仓库、不动草稿与版本。
+
+        与 _plan_spec 的区别只有一句：**不落库**。所以「分解预览」可以随便点，
+        退出时画布自然回到原来的定义，不需要回滚任何状态。
+        """
+        spec = SPECS.get(spec_id)
+        if not spec:
+            return self._json({"ok": False, "message": "规格不存在"}, 404)
+        if ENGINE.run["status"] not in ("IDLE", "SUCCESS", "FAILED", "CANCELLED"):
+            return self._json({"ok": False,
+                               "message": "运行进行中，画布正在跟随运行状态，稍后再预览"}, 409)
+        result = PM_AGENT.decompose(spec)
+        tasks = result["tasks"]
+        try:
+            definition, meta = plan_from_tasks(spec, tasks,
+                                               body.get("template") or "default")
+        except TemplateError as exc:
+            return self._json({"ok": False, "message": str(exc)}, 400)
+        ok, errors, warnings, stats = validate_workflow(definition)
+        if not ok:
+            return self._json({"ok": False, "message": "预演出的图未通过校验",
+                               "errors": errors}, 500)
+        definition = dict(definition, preview=True, spec_id=spec["id"],
+                          spec_revision=spec.get("revision"))
+        return self._json({
+            "ok": True, "preview": True,
+            "message": "预演：%d 条任务 → %d 个节点 / %d 条边（未保存）"
+                       % (len(tasks), stats["nodes"], stats["edges"]),
+            "spec": {"id": spec["id"], "name": spec["name"],
+                     "revision": spec.get("revision"), "content_hash": spec.get("content_hash")},
+            "definition": definition, "tasks": tasks, "trace": result["trace"],
+            # 任务清单用 compose 的统计（模块/任务/人日/最长链），图规模单独给 graph
+            "stats": result["stats"],
+            "graph": {"nodes": stats["nodes"], "edges": stats["edges"]},
+            "warnings": warnings, "template": meta["template"],
+        })
+
+    def _generate(self, body):
+        """需求 → 草稿：生成后直接落库为当前草稿，前端随即展示可编辑的 DAG。"""
+        text = (body.get("requirement") or "").strip()
+        if not text:
+            return self._json({"ok": False, "message": "请先填写需求描述"}, 400)
+        if len(text) < 6:
+            return self._json({"ok": False, "message": "需求太短（至少 6 个字），再多描述一点"}, 400)
+        if ENGINE.run["status"] not in ("IDLE", "SUCCESS", "FAILED", "CANCELLED"):
+            return self._json({"ok": False, "message": "运行进行中，暂不能重建草稿"}, 409)
+
+        wid = STORE.default_id()
+        wf = STORE.get(wid) if wid else None
+        if not wf:
+            return self._json({"ok": False, "message": "仓库中没有工作流"}, 404)
+
+        try:
+            definition, meta = generate_workflow(text, body.get("name"),
+                                                 body.get("template") or "default")
+        except TemplateError as exc:
+            return self._json({"ok": False, "message": str(exc)}, 400)
+        ok, errors, warnings, stats = validate_workflow(definition)
+        if not ok:
+            # 生成器自检失败：不写入仓库，把问题原样抛回，便于定位
+            return self._json({"ok": False, "message": "生成的图未通过校验", "errors": errors}, 500)
+
+        draft, err = STORE.save_draft(wid, definition, name=definition["name"],
+                                      requirement=text, dirty=False)
+        if err:
+            return self._json({"ok": False, "message": err}, 404)
+        ENGINE.load(definition)      # 画布与运行时快照保持一致
+        return self._json({"ok": True, "message": "已生成工作流草稿",
+                           "draft": draft, "trace": meta["trace"],
+                           "matched": meta["matched"], "risk": meta["risk"],
+                           "stats": stats, "warnings": warnings})
+
+    def do_POST(self):
+        path = urlparse(self.path).path
+        body = self._body()
+        parts = [p for p in path.split("/") if p]
+
+        if path == "/api/specs":
+            return self._create_spec(body)
+        if path == "/api/specs/import":
+            try:
+                parsed = spec_import.parse_any(body.get("text") or "", body.get("name") or "")
+            except Exception as exc:
+                return self._json({"ok": False, "message": "解析失败：%s" % exc}, 400)
+            return self._json({"ok": True, "spec": parsed})
+        if path == "/api/specs/discuss":
+            return self._requirements_discuss(body)
+        if path == "/api/settings/clear-key":
+            SETTINGS.clear_key(body.get("ai_id"))
+            return self._json({"ok": True, "cleared": True,
+                               "settings": SETTINGS.public()})
+        if path == "/api/tasks/preview-code":
+            task_id = str(body.get("task_id") or "")
+            try:
+                step_index = int(body.get("step_index"))
+            except (TypeError, ValueError):
+                return self._json({"ok": False, "message": "子步骤编号无效"}, 400)
+            run_id = str(body.get("run_id") or "")
+            if run_id and not _valid_run_id(run_id):
+                return self._json({"ok": False, "message": "运行编号无效"}, 404)
+            whole = str(body.get("whole") or "").lower() in ("1", "true", "yes")
+            if not task_id or (step_index < 0 and not whole):
+                return self._json({"ok": False, "message": "任务或子步骤编号无效"}, 400)
+            with ENGINE.lock:
+                live = ENGINE.run if isinstance(ENGINE.run, dict) else {}
+                if not run_id or run_id == live.get("run_id"):
+                    run_id = live.get("run_id") or ""
+                    definition = (live.get("definition")
+                                  if live.get("status") != "IDLE" else ENGINE.wf)
+                    ws_dir = live.get("workspace") or (
+                        os.path.join(WORKSPACES_DIR, run_id) if run_id
+                        else os.path.join(WORKSPACES_DIR, "_draft"))
+                else:
+                    snap = ARCHIVE.get(run_id) or {}
+                    definition = snap.get("definition") or ENGINE.wf
+                    ws_dir = os.path.join(WORKSPACES_DIR, run_id)
+                definition = _clone(definition or ENGINE.wf)
+            task = next((t for t in (definition.get("tasks") or [])
+                         if str(t.get("id")) == task_id), None)
+            if not task:
+                return self._json({"ok": False, "message": "当前工作流中找不到该任务"}, 404)
+            task_files = [str(f) for f in (task.get("files") or []) if str(f).strip()]
+            steps = task.get("steps") or []
+            step = {}
+            if step_index >= len(steps):
+                if not whole:
+                    return self._json({"ok": False, "message": "找不到该子步骤"}, 404)
+                step_index = -1
+            if step_index >= 0:
+                step = steps[step_index]
+                if not isinstance(step, dict):
+                    return self._json({"ok": False, "message": "子步骤格式无效"}, 400)
+            wanted = str(body.get("path") or "").strip()
+            if wanted:
+                if wanted not in task_files:
+                    return self._json({"ok": False,
+                                       "message": "只能查看这个任务关联的文件：%s"
+                                                  % ("、".join(task_files) or "（无）")}, 400)
+                target = wanted
+            else:
+                target = _step_target_file(task, step, max(step_index, 0))
+            if not target:
+                return self._json({"ok": False, "message": "该子步骤没有关联的目标文件"}, 400)
+            file_path = _workspace_path(ws_dir, target)
+            if not file_path:
+                return self._json({"ok": False, "path": target,
+                                   "message": "路径不在运行工作区内：%s" % target}, 400)
+            if not os.path.isfile(file_path):
+                # 逐步审核模式下，未通过的步骤只在 staging 里，工作区还没有这个文件
+                staged = []
+                for node in (ENGINE.run.get("nodes") or {}).values():
+                    if str(node.get("task_id")) == task_id:
+                        staged = node.get("steps_state") or []
+                        break
+                hits = [x for x in staged
+                        if x.get("file") == target and str(x.get("code") or "").strip()]
+                if hits:
+                    item = staged[step_index] if (0 <= step_index < len(staged)
+                                                  and staged[step_index].get("file") == target) else hits[0]
+                    return self._json({
+                        "ok": True, "source": "staging", "run_id": run_id,
+                        "task_id": task_id, "step_index": step_index,
+                        "path": target, "code": str(item.get("code") or ""),
+                        "granularity": "step", "step_status": item.get("status") or "draft",
+                        "slice": {"start": item.get("start"), "end": item.get("end"),
+                                  "names": [], "title": item.get("title")},
+                        "truncated": False, "saved": False, "executed": False,
+                        "task_files": task_files})
+            if os.path.isfile(file_path):
+                try:
+                    with open(file_path, "rb") as f:
+                        data = f.read(200001)
+                except OSError as exc:
+                    return self._json({"ok": False, "path": target,
+                                       "message": "读取工作区文件失败：%s" % exc}, 500)
+                code = data[:200000].decode("utf-8", "replace")
+                payload = {"ok": True, "source": "workspace", "run_id": run_id,
+                           "task_id": task_id, "step_index": step_index,
+                           "path": target, "code": code,
+                           "truncated": len(data) > 200000,
+                           "saved": False, "executed": False,
+                           "prefetch": _prefetch_status(run_id),
+                           "task_files": task_files}
+                payload = _preview_payload(payload, step, code, target, whole)
+                # 按子步骤生成时记下的精确行区间优先，避免符号匹配不上又退回整文件
+                if not whole and step_index >= 0:
+                    state = []
+                    for node in (ENGINE.run.get("nodes") or {}).values():
+                        if str(node.get("task_id")) == task_id:
+                            state = node.get("steps_state") or []
+                            break
+                    if step_index < len(state):
+                        item = state[step_index]
+                        exact = str(item.get("code") or "")
+                        if exact.strip() and item.get("file") == target:
+                            payload["code"] = exact
+                            payload["slice"] = {"start": item.get("start"), "end": item.get("end"),
+                                                "names": [], "title": item.get("title")}
+                            payload["granularity"] = "step"
+                            payload["step_status"] = item.get("status") or "draft"
+                            return self._json(payload)
+                        lines = code.splitlines()
+                        s, e = int(item.get("start") or 0), int(item.get("end") or 0)
+                        if 1 <= s <= e <= len(lines):
+                            payload["code"] = "\n".join(lines[s - 1:e])
+                            payload["slice"] = {"start": s, "end": e,
+                                                "names": [], "title": item.get("title")}
+                            payload["granularity"] = "step"
+                return self._json(payload)
+            return self._json({
+                "ok": False, "path": target, "missing": True,
+                "task_files": task_files,
+                "message": ("这次运行没有生成 %s。代码由节点在执行时生成并写进工作区，"
+                            "等实现节点跑完（需要先在右上角配置模型）再回来查看。"
+                            % target),
+            }, 404)
+        if path == "/api/tasks/prefetch":
+            return self._json({"ok": True, "prefetch": {"state": "off"},
+                               "note": "代码改由节点执行时生成并落盘，预生成已取消"})
+        if path == "/api/ais":
+            res = SETTINGS.upsert_ai(body or {})
+            active = SETTINGS.public()["active"]
+            ENGINE.configure(agent="llm" if LOCAL_CODE_EXECUTION_ENABLED and active else "mock")
+            return self._json({"ok": True, "ai": res, "settings": SETTINGS.public()})
+        if path == "/api/assign":
+            mapping = {}
+            for scope in ("role_ais", "part_ais"):
+                if isinstance(body.get(scope), dict):
+                    merged = dict(SETTINGS.data.get(scope) or {})
+                    for k, v in body[scope].items():
+                        if v:
+                            merged[str(k)] = str(v)
+                        else:
+                            merged.pop(str(k), None)
+                    mapping[scope] = merged
+            if mapping:
+                SETTINGS.save(mapping)
+            return self._json({"ok": True, "settings": SETTINGS.public()})
+        if (len(parts) == 4 and parts[0] == "api" and parts[1] == "ais"
+                and parts[3] == "delete"):
+            SETTINGS.delete_ai(parts[2])
+            active = SETTINGS.public()["active"]
+            ENGINE.configure(agent="llm" if LOCAL_CODE_EXECUTION_ENABLED and active else "mock")
+            return self._json({"ok": True, "settings": SETTINGS.public()})
+        if (len(parts) == 4 and parts[0] == "api" and parts[1] == "ais"
+                and parts[3] == "probe"):
+            try:
+                res = LLM.probe(parts[2])
+            except Exception as exc:
+                return self._json({"ok": False,
+                                   "code": getattr(exc, "code", "E-AGENT"),
+                                   "message": str(exc)}, 400)
+            return self._json({"ok": True, "probe": res, "settings": SETTINGS.public()})
+        if path == "/api/settings":
+            patch = dict(body or {})
+            if patch.pop("clear_key", False):
+                SETTINGS.clear_key(patch.pop("ai_id", None))
+                return self._json({"ok": True, "cleared": True,
+                                   "settings": SETTINGS.public()})
+            # 空字符串 = "不改密钥"，避免前端回填掩码时把真 key 覆盖掉
+            elif "api_key" in patch and not str(patch.get("api_key") or "").strip():
+                patch.pop("api_key")
+            SETTINGS.save(patch)
+            active = SETTINGS.public()["active"]
+            ENGINE.configure(agent="llm" if LOCAL_CODE_EXECUTION_ENABLED and active else "mock")
+            return self._json({"ok": True, "settings": SETTINGS.public()})
+        if path == "/api/settings/probe":
+            try:
+                res = LLM.probe()
+            except Exception as exc:
+                # 探测失败是"诊断结果"，不是请求错误：回 200 + ok:false，
+                # 前端照样能显示原因，浏览器控制台也不会多一条 400。
+                return self._json({"ok": False, "code": getattr(exc, "code", "E-AGENT"),
+                                   "message": str(exc),
+                                   "settings": SETTINGS.public()})
+            return self._json({"ok": True, "probe": res, "settings": SETTINGS.public()})
+        if (len(parts) == 4 and parts[0] == "api" and parts[1] == "specs"
+                and parts[3] == "decompose"):
+            return self._decompose_spec(parts[2])
+        if (len(parts) == 4 and parts[0] == "api" and parts[1] == "specs"
+                and parts[3] == "preview"):
+            return self._preview_spec(parts[2], body)
+        if (len(parts) == 4 and parts[0] == "api" and parts[1] == "specs"
+                and parts[3] == "plan"):
+            return self._plan_spec(parts[2], body)
+        if (len(parts) == 4 and parts[0] == "api" and parts[1] == "specs"
+                and parts[3] == "discuss"):
+            return self._plan_discuss(parts[2], body)
+        if (len(parts) == 4 and parts[0] == "api" and parts[1] == "plan"
+                and parts[3] == "say"):
+            res = PLANNER.say(parts[2], body.get("text") or "", body.get("to") or "")
+            return self._json(res, 200 if res.get("ok") else 404)
+        if (len(parts) == 4 and parts[0] == "api" and parts[1] == "plan"
+                and parts[3] == "decide"):
+            res = PLANNER.decide(parts[2], body.get("action") or "accept",
+                                 body.get("note") or "")
+            return self._json(res, 200 if res.get("ok") else 400)
+        if (len(parts) == 4 and parts[0] == "api" and parts[1] == "plan"
+                and parts[3] == "cancel"):
+            ok = PLANNER.cancel(parts[2])
+            return self._json({"ok": ok, "session": PLANNER.get(parts[2])},
+                              200 if ok else 404)
+        if (len(parts) == 3 and parts[0] == "api" and parts[1] == "plan"
+                and parts[2]):
+            return self._plan_apply(parts[2], body)
+        if path == "/api/workflows/generate":
+            return self._generate(body)
+        if path == "/api/run/start":
+            if body.get("speed") is not None:
+                ENGINE.configure(speed=body["speed"])
+            if body.get("demo") is not None:
+                ENGINE.configure(demo=body["demo"])
+            if body.get("qa_mode"):
+                ENGINE.configure(qa_mode=body["qa_mode"])
+            wid = STORE.default_id()
+            wf = STORE.get(wid) if wid else None
+            definition = wf["draft"]["definition"] if wf else None
+            if definition:
+                valid, errors, _, _ = validate_workflow(definition)
+                if not valid:
+                    return self._json({"ok": False, "message": "定义校验未通过，拒绝启动",
+                                       "errors": errors}, 400)
+            ok, msg = ENGINE.start(definition, review_policy=body.get("review_policy"),
+                                   ai_review_policy=_ai_review_policy_of(body))
+            return self._json({"ok": ok, "message": msg,
+                               "run_id": ENGINE.run["run_id"],
+                               "version": ENGINE.run["workflow_version"]}, 200 if ok else 409)
+        if path == "/api/run/pause":
+            ok, msg = ENGINE.pause()
+            return self._json({"ok": ok, "message": msg}, 200 if ok else 409)
+        if path == "/api/run/resume":
+            ok, msg = ENGINE.resume()
+            return self._json({"ok": ok, "message": msg}, 200 if ok else 409)
+        if path == "/api/run/cancel":
+            ok, msg = ENGINE.cancel()
+            return self._json({"ok": ok, "message": msg}, 200 if ok else 409)
+        if path == "/api/run/reset":
+            ok, msg = ENGINE.reset()
+            return self._json({"ok": ok, "message": msg})
+        if path == "/api/config":
+            ok, msg = ENGINE.configure(speed=body.get("speed"), demo=body.get("demo"),
+                                       qa_mode=body.get("qa_mode"),
+                                       fail_mode=body.get("fail_mode"),
+                                       agent=body.get("agent"))
+            return self._json({"ok": ok, "message": msg})
+        if path == "/api/demo/inject-failure":
+            ok, msg = ENGINE.inject_failure()
+            return self._json({"ok": ok, "message": msg})
+        if path == "/api/validate":
+            wf = body.get("workflow")
+            if not wf:
+                wid = STORE.default_id()
+                stored = STORE.get(wid) if wid else None
+                wf = stored["draft"]["definition"] if stored else WORKFLOW
+            ok, errors, warnings, stats = validate_workflow(wf)
+            return self._json({"valid": ok, "errors": errors, "warnings": warnings, "stats": stats})
+
+        # /api/workflows/{id}/publish  与  /api/workflows/{id}/runs
+        if len(parts) == 4 and parts[0] == "api" and parts[1] == "workflows":
+            wf_id, action = parts[2], parts[3]
+            wf = STORE.get(wf_id)
+            if not wf:
+                return self._json({"ok": False, "message": "工作流不存在"}, 404)
+            if action == "publish":
+                valid, errors, warnings, stats = validate_workflow(wf["draft"]["definition"])
+                if not valid:
+                    return self._json({"ok": False, "message": "校验未通过，不能发布",
+                                       "errors": errors}, 400)
+                res, err = STORE.publish(wf_id, body.get("note", ""))
+                if err:
+                    return self._json({"ok": False, "message": err}, 404)
+                return self._json({"ok": True, "message": "已发布版本 " + res["version"],
+                                   "version": res["version"], "warnings": warnings})
+            if action == "runs":
+                label = body.get("version")
+                definition = STORE.version(wf_id, label) if label else wf["draft"]["definition"]
+                if not definition:
+                    return self._json({"ok": False, "message": "版本不存在：%s" % label}, 404)
+                valid, errors, _, _ = validate_workflow(definition)
+                if not valid:
+                    return self._json({"ok": False, "message": "定义校验未通过，拒绝启动",
+                                       "errors": errors}, 400)
+                if body.get("speed") is not None:
+                    ENGINE.configure(speed=body["speed"])
+                if body.get("demo") is not None:
+                    ENGINE.configure(demo=body["demo"])
+                if body.get("qa_mode"):
+                    ENGINE.configure(qa_mode=body["qa_mode"])
+                ok, msg = ENGINE.start(definition, review_policy=body.get("review_policy"),
+                                       ai_review_policy=_ai_review_policy_of(body))
+                return self._json({"ok": ok, "message": msg,
+                                   "run_id": ENGINE.run["run_id"],
+                                   "version": definition.get("version")}, 200 if ok else 409)
+
+        # /api/reviews/{batch,evidence}
+        if path == "/api/reviews/batch":
+            result = ENGINE.batch_review(body.get("node_ids") or [],
+                                         body.get("action") or "approve",
+                                         body.get("reason", ""),
+                                         body.get("by") or "审核人")
+            return self._json(result)
+        if path == "/api/reviews/evidence":
+            node_id = str(body.get("node_id") or "")
+            evidence = ENGINE.review_evidence(node_id)
+            if evidence is None:
+                return self._json({"ok": False, "message": "找不到该节点的审核证据"}, 404)
+            return self._json({"ok": True, "evidence": evidence})
+
+        # /api/nodes/{id}/steps/{retry,save}
+        if len(parts) == 5 and parts[0] == "api" and parts[1] == "nodes" and parts[3] == "steps":
+            node_id, action = parts[2], parts[4]
+            try:
+                step_index = int(body.get("step_index"))
+            except (TypeError, ValueError):
+                return self._json({"ok": False, "message": "step_index 必须是数字"}, 400)
+            if action == "retry":
+                ok, msg = ENGINE.retry_step(node_id, step_index,
+                                            body.get("feedback", ""),
+                                            body.get("by") or "审核人")
+            elif action == "save":
+                ok, msg = ENGINE.save_step_code(node_id, step_index,
+                                                body.get("code", ""),
+                                                body.get("by") or "审核人")
+            else:
+                return self._json({"ok": False, "message": "unknown action"}, 404)
+            return self._json({"ok": ok, "message": msg}, 200 if ok else 400)
+
+        # /api/nodes/{id}/{action}
+        if len(parts) == 4 and parts[0] == "api" and parts[1] == "nodes":
+            node_id, action = parts[2], parts[3]
+            if action == "approval":
+                decision = body.get("decision") or body.get("action") or "approve"
+                ok, msg = ENGINE.approve(node_id, decision,
+                                         body.get("comment", ""))
+            elif action == "review_approve":
+                ok, msg = ENGINE.approve_review(node_id, body.get("comment", ""),
+                                                body.get("by") or "审核人")
+            elif action == "review_return":
+                ok, msg = ENGINE.return_review(node_id, body.get("target", ""),
+                                               body.get("reason", ""),
+                                               body.get("by") or "审核人")
+            elif action == "test-review":
+                decision = body.get("decision") or body.get("action") or "approve"
+                ok, msg = ENGINE.review_test(node_id, decision,
+                                             body.get("comment", ""))
+            elif action == "retry":
+                ok, msg = ENGINE.retry_node(node_id)
+            elif action == "skip":
+                ok, msg = ENGINE.skip_node(node_id)
+            elif action == "confirm":
+                ok, msg = ENGINE.confirm_node(node_id)
+            else:
+                return self._json({"ok": False, "message": "unknown action"}, 404)
+            return self._json({"ok": ok, "message": msg}, 200 if ok else 409)
+
+        return self._json({"ok": False, "message": "not found"}, 404)
+
+    # ---------- SSE ----------
+    def _stream(self):
+        self.protocol_version = "HTTP/1.0"
+        self.close_connection = True
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache, no-store")
+            self.send_header("Connection", "close")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+        except Exception:
+            return
+
+        # 断线续接：优先 Last-Event-ID 头（浏览器自动携带），其次 ?last_seq=N
+        last_seq = 0
+        try:
+            qs = parse_qs(urlparse(self.path).query)
+            last_seq = int((qs.get("last_seq") or ["0"])[0] or 0)
+        except Exception:
+            last_seq = 0
+        header_last = self.headers.get("Last-Event-ID")
+        if header_last:
+            try:
+                last_seq = max(last_seq, int(header_last))
+            except (TypeError, ValueError):
+                pass
+
+        last_ver = -1
+        try:
+            self.wfile.write(b"retry: 1500\n\n")
+            self.wfile.flush()
+            while True:
+                with ENGINE.lock:
+                    if ENGINE.version == last_ver:
+                        ENGINE.cond.wait(1.5)
+                    ver = ENGINE.version
+                    events = [e for e in ENGINE.run["events"] if e["seq"] > last_seq]
+                    snap = {
+                        "version": ver,
+                        "run": {k: ENGINE.run.get(k) for k in
+                                ("run_id", "workflow_id", "workflow_version", "requirement",
+                                 "status", "elapsed", "speed", "demo", "qa_mode", "fail_mode",
+                                 "concurrency", "stats", "seq", "agent", "recovered")},
+                        "nodes": ENGINE._slim_nodes(),
+                        "edges": [dict(e) for e in ENGINE.run["edges"]],
+                        "events": events[-40:],
+                    }
+                if ver != last_ver or events:
+                    if events:
+                        last_seq = events[-1]["seq"]
+                    payload = json.dumps(snap, ensure_ascii=False)
+                    self.wfile.write(("id: %d\n" % last_seq).encode())
+                    self.wfile.write(("event: patch\n").encode())
+                    self.wfile.write(("data: " + payload + "\n\n").encode())
+                    self.wfile.flush()
+                    last_ver = ver
+                else:
+                    self.wfile.write(b": ping\n\n")
+                    self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            return
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--port", type=int, default=8010)
+    ap.add_argument("--host", default="127.0.0.1")
+    args = ap.parse_args()
+
+    if not os.path.isdir(STATIC_DIR):
+        print("缺少 static 目录：", STATIC_DIR)
+        sys.exit(1)
+
+    try:
+        srv = AutoFlowServer((args.host, args.port), Handler)
+    except OSError as e:
+        msg = str(e).lower()
+        if "10048" in msg or "address already in use" in msg or getattr(e, "errno", None) in (48, 98, 10048):
+            print("端口 %d 已被占用，服务很可能已经在运行：" % args.port)
+            print("   http://%s:%d" % (args.host, args.port))
+            print("如果打不开，先结束占用该端口的进程：netstat -ano | findstr :%d" % args.port)
+            sys.exit(0)
+        raise
+    srv.daemon_threads = True
+    wid = STORE.default_id()
+    wf = STORE.get(wid) if wid else None
+    print("=" * 62)
+    print(" AutoFlow 编排器原型已启动")
+    print("   http://%s:%d" % (args.host, args.port))
+    if wf:
+        print(" 工作流：%s  已发布 %d 个版本（最新 %s）"
+              % (wf["name"], len(wf["versions"]),
+                 wf["versions"][-1]["version"] if wf["versions"] else "—"))
+        print(" 定义库：%s" % STORE_PATH)
+    print(" 按 Ctrl+C 停止")
+    print("=" * 62)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        print("\n已停止")
+
+
+if __name__ == "__main__":
+    main()
