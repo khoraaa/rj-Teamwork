@@ -187,6 +187,47 @@ class CodePreviewTest(unittest.TestCase):
             kind = server.ENGINE._agent_kind({"id": "N1", "role": "coder"})
         self.assertEqual(kind, "mock")
 
+    def test_template_architecture_uses_structured_design_agent_without_local_exec(self):
+        node = {"id": "N4", "name": "架构与接口设计", "role": "architect",
+                "out_schema": "design-v1"}
+        with self.model_settings(), mock.patch.object(
+                server, "LOCAL_CODE_EXECUTION_ENABLED", False):
+            self.assertEqual(server.ENGINE._agent_kind(node), "design")
+
+    def test_module_design_uses_structured_agent_and_writes_nonempty_doc(self):
+        node = {"id": "N6", "name": "选图模块设计", "kind": "design",
+                "role": "architect", "out_schema": "design-v1"}
+        task = {
+            "id": "T2", "kind": "design", "title": "选图模块设计",
+            "files": ["docs/design-m1.md"],
+            "what": "定义选图输入输出与异常状态",
+            "how": "写 docs/design-m1.md 并逐条对应验收",
+            "acceptance": ["无效图片要显示错误提示"],
+            "steps": [{"title": "定义校验状态", "how": "区分格式错误与尺寸错误"}],
+            "module": "选图与校验", "module_id": "M1",
+        }
+        reply = {"content": json.dumps({
+            "artifact": "design-v1",
+            "endpoints": [],
+            "entities": [{"name": "SelectedImage", "fields": ["file", "mimeType"]}],
+            "design_notes": [{"ac": "AC-1", "error": "无效图片显示提示"}],
+        }, ensure_ascii=False), "finish": "stop"}
+        with self.model_settings(), mock.patch.object(
+                server, "LOCAL_CODE_EXECUTION_ENABLED", False), mock.patch.object(
+                server.LLM, "chat", return_value=reply):
+            self.assertEqual(server.ENGINE._agent_kind(node), "design")
+            result = server.ENGINE._run_design_task({
+                "node": node, "task": task, "spec": {}, "workspace": self.ws_dir,
+                "requirement": "纯前端图片选择",
+            })
+        self.assertTrue(result.ok, getattr(result.error, "message", result.error))
+        self.assertEqual(result.output["files"], ["docs/design-m1.md"])
+        with open(os.path.join(self.ws_dir, "docs", "design-m1.md"),
+                  encoding="utf-8") as stream:
+            document = stream.read()
+        self.assertIn("无效图片要显示错误提示", document)
+        self.assertIn("SelectedImage", document)
+
     def test_run_codegen_writes_files_and_snapshots_history(self):
         self.write_file("src/login.py", "# old version\n")
         reply = {"content": "```python\ndef login(u, p):\n    return u == p\n```",
@@ -425,6 +466,21 @@ class CodePreviewTest(unittest.TestCase):
                 self.assertIn("def login", text)
         finally:
             server.ENGINE.run = saved_run
+
+    def test_frontend_module_runtime_check_catches_out_of_scope_snippet(self):
+        target = os.path.join(self.ws_dir, "src", "modules", "m2.js")
+        broken = ("export function mount() {\n"
+                  "  const input = document.querySelector('input');\n"
+                  "}\n"
+                  "input.addEventListener('input', () => {});\n")
+        error = server._javascript_module_runtime_error(target, broken)
+        self.assertIn("ReferenceError", error)
+
+        valid = ("export function mount() {\n"
+                 "  const input = document.querySelector('input');\n"
+                 "  input.addEventListener('input', () => {});\n"
+                 "}\n")
+        self.assertEqual(server._javascript_module_runtime_error(target, valid), "")
 
 
 if __name__ == "__main__":

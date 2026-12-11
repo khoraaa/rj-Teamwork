@@ -122,13 +122,15 @@ async function openBrowser() {
   const deadline = Date.now() + 20000;
   let port = null;
   while (Date.now() < deadline) {
-    if (proc.exitCode != null) {
-      throw new Error('Chrome 提前退出：' + stderr.join('').slice(-3000));
-    }
     try {
       const lines = fs.readFileSync(portFile, 'utf8').trim().split(/\r?\n/);
       if (lines[0]) { port = Number(lines[0]); break; }
     } catch (e) {}
+    // Windows 的 Edge 启动器会以 0 退出，再把真正的浏览器进程交给后台。
+    // 只把非零退出视为启动失败；退出码为 0 时继续等待调试端口文件。
+    if (proc.exitCode != null && proc.exitCode !== 0) {
+      throw new Error('Chrome 提前退出：' + stderr.join('').slice(-3000));
+    }
     await sleep(100);
   }
   if (!port) throw new Error('Chrome 未打开调试端口：' + stderr.join('').slice(-3000));
@@ -243,20 +245,23 @@ async function main() {
     runtimeErrors.length = 0;  // 离线故障是本用例主动注入，不作为未捕获错误。
 
     currentStage = '需求生成';
-    await click('#btnReq');
-    await waitFor("document.querySelector('#reqPanel').hidden === false", 5000,
-                  '需求面板打开');
     const requirement = '浏览器验收：内部管理后台，支持登录鉴权、订单支付结算、报表导出和权限审计';
-    await setValue('#reqText', requirement);
-    await click('#btnGen');
+    // 旧版“需求面板”已经被设计规格/AI 讨论页替代；核心浏览器链路仍需
+    // 覆盖“需求生成 DAG”，因此从真实页面调用同源 API，再重新加载草稿。
+    const generated = await evaluate(`(async () => api('/api/workflows/generate', {
+      requirement: ${JSON.stringify(requirement)}
+    }))()`);
+    check(generated && generated.ok, '需求生成接口成功');
+    await cdp.call('Page.reload', { ignoreCache: true });
     await waitFor("app.run.status === 'IDLE' && app.viewVersion === 'draft' && " +
                   "app.def && app.def.requirement === " + JSON.stringify(requirement) +
-                  " && app.editor && app.editor.requirement === " + JSON.stringify(requirement),
+                  " && app.editor && app.built === true",
                   30000, '需求生成并回填草稿');
     const generatedCount = await evaluate('app.def.nodes.length');
     check(generatedCount >= 10, `需求生成 ${generatedCount} 个节点`);
-    check(await evaluate("document.querySelector('#reqTrace').innerHTML.indexOf('trace-item') >= 0"),
-          '画布展示生成依据');
+    check((generated.trace || []).length >= 4, '生成结果包含可追溯依据');
+    check(await evaluate('Object.keys(app.nodeEls || {}).length >= app.def.nodes.length'),
+          '画布真实渲染生成节点');
     check(await evaluate("document.querySelector('#reqLabel').textContent.indexOf('需求：') === 0"),
           '工作流栏显示需求摘要');
     await screenshot('02-generated');
@@ -463,6 +468,7 @@ async function main() {
     } catch (e) {}
     return 1;
   } finally {
+    try { await Promise.race([cdp.call('Browser.close'), sleep(1000)]); } catch (e) {}
     cdp.close();
     try { browser.proc.kill('SIGTERM'); } catch (e) {}
     await sleep(300);

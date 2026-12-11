@@ -5,7 +5,7 @@
 - ensure_venv 真建解释器，venv_has_module 能区分存在/不存在；
 - pip 安装失败时把 pip 原始输出带回来；
 - requirements.txt 去重追加；
-- pytest 退出码 1 判断言失败（可回退），退出码 2 + 缺模块才判 FAILED_ENV；
+- pytest 退出码 1 不会误判为环境失败，退出码 2/4 + 缺模块判 FAILED_ENV；
 - 自动装包失败 → FAILED_ENV，原因包含 pip 输出；
 - pytest 用 .venv 的解释器启动。
 """
@@ -80,6 +80,7 @@ class ExecuteSemanticsTest(unittest.TestCase):
         test_unit._write_manifest(self.stage, ["tests/test_m1.py"],
                                   self.task, self.node)
         self._saved = {
+            "environment_preflight": test_unit.environment_preflight,
             "ensure_venv": test_unit.ensure_venv,
             "venv_has_module": test_unit.venv_has_module,
             "pip_install": test_unit.pip_install,
@@ -98,12 +99,14 @@ class ExecuteSemanticsTest(unittest.TestCase):
             pip_result or {"ok": True, "installed": [], "error": "", "output": ""})
         test_unit._run_process = lambda *a, **k: run_result
 
-    def test_exit_1_is_assertion_not_env(self):
+    def test_exit_1_is_test_failure_not_env(self):
         self._stub({"code": 1,
                     "output": "FAILED tests/test_m1.py::test_ac1_ok - AssertionError",
                     "timeout": False, "duration_ms": 5})
         result = test_unit.execute_test_unit(self.ws, self.stage, self.node, self.task)
-        self.assertEqual(result["status"], "FAILED_ASSERTION")
+        # 只有失败摘要、没有实现代码帧时归属无法确认。执行器会先重写测试，
+        # 但关键语义是绝不能把普通断言失败误报为缺依赖环境错误。
+        self.assertEqual(result["status"], "FAILED_TEST")
         self.assertNotEqual(result["error"]["code"], "FAILED_ENV")
         self.assertTrue(os.path.isfile(test_unit.report_path(self.ws, self.node)))
 
@@ -116,7 +119,22 @@ class ExecuteSemanticsTest(unittest.TestCase):
         self.assertEqual(result["status"], "FAILED_ENV")
         self.assertIn("fastapi", result["error"]["reason"])
 
+    def test_exit_4_missing_module_is_env_not_test_failure(self):
+        self._stub({"code": 4,
+                    "output": "src/api/m1.py:1: in <module>\n"
+                              "ModuleNotFoundError: No module named 'fastapi'\n"
+                              "ERROR tests/test_m1.py",
+                    "timeout": False, "duration_ms": 5})
+        result = test_unit.execute_test_unit(self.ws, self.stage, self.node, self.task)
+        self.assertEqual(result["status"], "FAILED_ENV")
+        self.assertIn("fastapi", result["error"]["reason"])
+
     def test_pip_failure_is_env_with_pip_error(self):
+        test_unit.environment_preflight = lambda *a, **k: {
+            "missing_packages": ["fastapi"],
+            "parse_errors": [],
+            "imports": [{"file": "src/m2/service.py", "module": "fastapi"}],
+        }
         self._stub(
             {"code": 0, "output": "", "timeout": False, "duration_ms": 1},
             pip_result={"ok": False, "installed": [],

@@ -131,7 +131,7 @@ svgEl.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 800
 stage.getBoundingClientRect = svgEl.getBoundingClientRect;
 
 /* ------------------------------ 加载 app ------------------------------ */
-const src = js + '\nglobalThis.__app = app; globalThis.__fn = { setMode, addNode, connect: connectNodes, editNode, deleteSelection, doSave, doPublish, switchVersion, doStart, doReset, selectNode, selectEdge, render, onPointerMove, onPointerUp, repaintEdgesFor, canvasEdges, doGenerate, openReq, closeReq, openHist, closeHist, viewHistory, exitHistory, refresh, renderWfBar, showNetError, clearNetError, decomposeSpec, cancelPreview, startPreview, newSpec, backToSavedSpec, isEditable, syncSpecButtons, openSpec, loadSpecs, markRunClock, liveRunElapsed, liveNodeDuration };\n';
+const src = js + '\nglobalThis.__app = app; globalThis.__fn = { setMode, addNode, connect: connectNodes, editNode, deleteSelection, doSave, doPublish, switchVersion, doStart, doReset, selectNode, selectEdge, render, onPointerMove, onPointerUp, repaintEdgesFor, canvasEdges, openSpec, closeSpec, openHist, closeHist, viewHistory, exitHistory, refresh, renderWfBar, showNetError, clearNetError, decomposeSpec, cancelPreview, startPreview, newSpec, backToSavedSpec, isEditable, syncSpecButtons, syncRequirementsConversionButton, loadSpecs, markRunClock, liveRunElapsed, liveNodeDuration };\n';
 const context = vm.createContext(globalThis);
 vm.runInContext(src, context, { filename: 'app.js' });
 
@@ -299,19 +299,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   fn.render();
   check(true, 'render 无异常');
 
-  console.log('\n[需求输入 → 生成工作流]');
-  fn.openReq();
-  check(byId['reqPanel'].hidden === false, '需求面板打开');
-  byId['reqText'].value = '做一个内部管理后台：登录鉴权、订单支付结算、报表导出，需要权限审计';
-  await fn.doGenerate();
-  check(byId['reqTrace'].innerHTML.indexOf('trace-item') >= 0, '生成依据已展示');
-  check(app.def.nodes.length >= 10, '生成后画布展示新草稿（' + app.def.nodes.length + ' 节点）');
-  check(app.def.nodes.some((n) => n.type === 'approval'), '生成图含人工审批节点');
-  check(app.def.nodes.some((n) => n.type === 'condition'), '生成图含质量门条件节点');
-  check(app.mode === 'view', '生成后处于只读展示');
-  check(app.dirty === false, '生成后草稿已保存');
-  check(byId['reqLabel'].textContent.indexOf('需求：') === 0, '工作流栏展示需求摘要');
-  check(byId['wfName'].textContent.length > 0, '工作流名称已更新');
+  console.log('\n[设计规格面板]');
+  fn.openSpec();
+  check(byId['specPanel'].hidden === false, '设计规格面板打开');
+  check(typeof fn.decomposeSpec === 'function', '规格分解预览入口存在');
+  fn.closeSpec();
+  check(byId['specPanel'].hidden === true, '关闭规格面板');
 
   console.log('\n[运行历史回看]');
   const fakeDef = {

@@ -251,27 +251,53 @@ def main():
 
         print("\n[5] 跑完：每个节点的说明 / 产出 / 日志")
         call("/api/config", {"speed": 8, "demo": False, "qa_mode": "pass"})
-        started = call("/api/run/start", {"qa_mode": "pass"})
-        check(started.get("ok"), "运行已启动")
+        # 模拟执行器不会生成真实代码；即使界面误开 AI 评审也应明确降级，
+        # 不能运行到代码评审节点后才因“没有代码”原地转人工。
+        started = call("/api/run/start", {"qa_mode": "pass", "ai_review": "on"})
+        check(started.get("ok"), "运行已启动（模拟模式兼容 AI 评审开关）")
 
         def status():
             st = call("/api/state")
-            if st.get("run", {}).get("status") == "WAITING_REVIEW":
-                for n in st.get("nodes") or []:
-                    if n.get("status") == "WAITING_REVIEW" and n.get("kind") == "verification":
+            # 并行 DAG 可以同时有不同类型节点待审核。不能只看 run.status：
+            # run 级状态只反映其中一个等待门，可能漏掉另一分支的审核。
+            for n in st.get("nodes") or []:
+                if n.get("status") == "WAITING_REVIEW":
+                    if n.get("kind") == "verification":
                         call("/api/nodes/%s/test-review" % n["id"],
                              {"decision": "approve", "comment": "自动验收：审查通过"})
-            if st.get("run", {}).get("status") == "WAITING_HUMAN":
-                for n in st.get("nodes") or []:
-                    if n.get("status") == "WAITING_HUMAN" and n.get("type") == "approval":
+                    else:
+                        call("/api/nodes/%s/review_approve" % n["id"],
+                             {"comment": "自动验收：审查通过"})
+                elif n.get("status") == "WAITING_HUMAN":
+                    if n.get("type") == "approval":
                         call("/api/nodes/%s/approval" % n["id"],
                              {"action": "approve", "comment": "自动验收"})
+                    elif n.get("kind") == "verification":
+                        # 测试节点因测试生成/执行错误转人工时，自动重试会掩盖缺陷；
+                        # 保持挂起，由断言报告明确暴露，而不是在验收中无限重跑。
+                        continue
             return st
 
         st = wait_until(lambda: (lambda s: s if s.get("run", {}).get("status") in
                                  ("SUCCESS", "FAILED", "CANCELLED") else None)(status()), 240)
         check(st and st["run"]["status"] == "SUCCESS",
               "运行结束状态：%s" % (st and st["run"]["status"]))
+        if not st:
+            latest = call("/api/state")
+            run_status = (latest.get("run") or {}).get("status")
+            waiting = [
+                "%s[%s]: %s" % (n.get("id"), n.get("status"), n.get("message") or "")
+                for n in latest.get("nodes") or []
+                if n.get("status") in ("WAITING_HUMAN", "WAITING_REVIEW",
+                                       "FAILED", "RUNNING", "READY")
+            ]
+            check(False, "运行超时现场：run=%s；未完成节点：%s"
+                  % (run_status, "；".join(waiting[:12]) or "无"))
+            return 1
+        if st["run"]["status"] != "SUCCESS":
+            check(False, "运行失败原因：%s" % (st["run"].get("failure_reason") or
+                                               st["run"].get("status")))
+            return 1
         nodes = st.get("nodes") or []
         no_msg = [n["id"] for n in nodes if not (n.get("message") or "").strip()]
         check(not no_msg, "所有节点都有执行说明（空：%s）" % (no_msg[:4] or "无"))

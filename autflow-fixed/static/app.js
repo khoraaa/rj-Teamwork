@@ -2846,7 +2846,11 @@ async function doTestReview(id, decision) {
   toast(decision === 'approve' ? '测试代码已放行，开始执行' : '已退回重写测试代码');
   refresh();
 }
-function doRetry(id) { api(`/api/nodes/${id}/retry`); }
+async function doRetry(id) {
+  const r = await api(`/api/nodes/${id}/retry`);
+  if (r && r.ok === false) toast(r.message || '节点不能重试', true);
+  else { toast('已重新执行该节点'); await refresh(); }
+}
 function doSkip(id) { api(`/api/nodes/${id}/skip`); }
 
 function pendingReviewNodes() {

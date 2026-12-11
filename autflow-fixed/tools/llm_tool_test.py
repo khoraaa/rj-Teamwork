@@ -255,11 +255,35 @@ def module_checks():
     check(parsed["found"] and parsed["passed"] >= 1,
           "从测试输出解析出通过数（%d/%d）" % (parsed["passed"], parsed["total"]))
 
+    # 混合工作区常见于多 Agent 生成：如果项目 manifest 和实际测试明确是
+    # Node/浏览器测试，即使旁边有其它任务生成的 Python tests，也不能误跑 pytest。
+    frontend = tool_agent.Workspace(tempfile.mkdtemp(prefix="ws-frontend-")).ensure()
+    frontend.write("package.json", json.dumps({
+        "type": "module", "scripts": {"test": "node --test tests/"}},
+        ensure_ascii=False))
+    frontend.write("tests/feature.test.mjs",
+                   "import test from 'node:test';\n"
+                   "import assert from 'node:assert/strict';\n"
+                   "test('frontend smoke', () => assert.equal(1, 1));\n")
+    frontend.write("tests/test_legacy.py", "from src.api import app\n")
+    frontend_cmd = tool_agent.detect_test_command(frontend)
+    check(frontend_cmd == "node --test tests/feature.test.mjs",
+          "混合工作区按真实 JS 测试文件选择 Node（%s）" % frontend_cmd)
+    frontend_result = frontend.run(frontend_cmd, timeout=30)
+    frontend_counts = tool_agent.parse_test_output(frontend_result["output"])
+    check(frontend_result["ok"] and frontend_counts["found"]
+          and frontend_counts["passed"] == 1,
+          "前端测试运行器只执行 Node 测试文件并得到 1 条通过（exit=%s, parsed=%s, output=%s）"
+          % (frontend_result.get("code"), frontend_counts,
+             frontend_result.get("output", "")[-500:]))
+
     for text, want in (("1 passed, 0 failed", (1, 1)), ("2 failed, 3 passed", (3, 5)),
                        ("1 failed in 0.1s", (0, 1)), ("12 passed in 0.3s", (12, 12)),
                        ("Tests: 3 passed, 3 total", (3, 3)),
                        ("Tests: 1 failed, 2 passed, 3 total", (2, 3)),
                        ("# pass 5\n# fail 1", (5, 6)),
+                       ("ℹ tests 1\nℹ pass 1\nℹ fail 0", (1, 1)),
+                       ("ℹ tests 2\nℹ pass 1\nℹ fail 1", (1, 2)),
                        ("Ran 4 tests in 0.02s\n\nOK", (4, 4)),
                        ("Ran 5 tests in 0.1s\n\nFAILED (failures=2)", (3, 5))):
         got = tool_agent.parse_test_output(text)
@@ -424,7 +448,11 @@ def end_to_end(llm_url):
 
     snap = wait_until(advance, timeout=120)
     status = (snap or {}).get("run", {}).get("status")
-    check(status == "SUCCESS", "运行以 SUCCESS 结束（实际 %s）" % status)
+    check(status == "SUCCESS", "运行以 SUCCESS 结束（实际 %s；节点=%s）"
+          % (status, json.dumps({k: {"status": v.get("status"), "logs": v.get("logs"),
+                                    "error": v.get("error"), "output": v.get("output")}
+                                for k, v in by_id(snap or {"nodes": []}).items()},
+                                ensure_ascii=False)[-1600:]))
     check(FakeLLM.calls >= 4, "假模型确实收到多轮工具调用（%d 次）" % FakeLLM.calls)
 
     nodes_now = by_id(snap or {"nodes": []})
@@ -442,7 +470,8 @@ def end_to_end(llm_url):
           "测试节点保存了验收覆盖映射")
     check(bool(out2.get("test_report_path")), "测试节点给评审留下结构化报告路径")
     check(("pytest" in (out2.get("command") or ""))
-          or ("unittest" in (out2.get("command") or "")),
+          or ("unittest" in (out2.get("command") or ""))
+          or ("node --test" in (out2.get("command") or "")),
           "测试命令来自真实探测：%s" % out2.get("command"))
     check(("passed" in (out2.get("output_tail") or ""))
           or ("PASSED " in (out2.get("output_tail") or ""))

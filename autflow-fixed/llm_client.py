@@ -53,7 +53,7 @@ PROVIDER_PRESETS = [
 
 
 class LLMError(Exception):
-    """带稳定错误码的模型调用异常：E-NETWORK / E-TIMEOUT / E-AGENT / E-FORMAT。"""
+    """带稳定错误码的模型调用异常（含网络、格式、配置与额度错误）。"""
 
     def __init__(self, code, message):
         super().__init__(message)
@@ -422,6 +422,13 @@ class LLMClient:
                     pass
                 if e.code in (429, 500, 502, 503, 504):
                     last = LLMError("E-NETWORK", "模型服务返回 HTTP %d：%s" % (e.code, detail))
+                elif e.code == 402:
+                    # 额度不足不是网络抖动，自动重试只会重复扣时间并让节点日志
+                    # 看起来像代码失败。用稳定错误码直接提示用户检查账户余额。
+                    raise LLMError(
+                        "E-QUOTA",
+                        "模型账户余额或额度不足（HTTP 402），请充值、增加额度或切换可用模型"
+                    )
                 elif e.code in (401, 403):
                     raise LLMError("E-AGENT", "鉴权失败（HTTP %d）：密钥或权限不对" % e.code)
                 elif e.code == 404:

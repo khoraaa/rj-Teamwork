@@ -718,12 +718,12 @@ Verification 节点不再由 ToolAgent 一次完成“读代码、写测试、�
 | 错误码 | 触发条件 | 处理 |
 |---|---|---|
 | `FAILED_ENV` | AST + `find_spec` 发现缺包，或运行期 `ModuleNotFoundError` | 阻断并转人工，不回退业务代码 |
-| `FAILED_TEST` | 测试语法、导入符号或收集错误 | 只退回 TestGenAgent |
-| `FAILED_ASSERTION` | pytest 退出码 1 | 回退最近实现节点，并携带真实报错 |
+| `FAILED_TEST` | 测试语法、导入/收集错误，或断言引用了规格未约定的辅助 API | 只退回 TestGenAgent |
+| `FAILED_ASSERTION` | 验收断言值不匹配，或异常堆栈明确进入业务源码 | 回退最近实现节点，并携带真实报错 |
 | `FAILED_TIMEOUT` | 默认 60 秒超时 | 强制终止进程树并转人工，不自动回退 |
 | `FAILED_COVERAGE` | 有验收条款没有用例映射 | 只重写测试 |
 
-回退上下文固定取 pytest 输出最后 50 行并写入重写节点 Prompt。同一测试节点连续回退
+回退上下文固定取测试输出最后 50 行并写入重写节点 Prompt。同一测试节点连续回退
 3 次后触发 `test.circuit_open`，流程进入 `WAITING_HUMAN`。节点可配置
 `test_timeout`、`max_rollbacks` 和 `test_command`。
 

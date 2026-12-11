@@ -73,6 +73,65 @@ def main():
     check(any(t["kind"] == "verification" and t["out_schema"] == "test-v1" for t in tasks),
           "验收任务使用 test-v1")
 
+    frontend_spec = server.normalize_spec({
+        "name": "浏览器本地图片压缩工具",
+        "summary": "纯前端单页工具，在浏览器本地压缩图片，无后端、无数据库、不上传服务器",
+        "body": "使用原生 JavaScript，支持 Chrome/Edge，本地展示和下载结果。",
+        "modules": [{
+            "id": "M-FE", "name": "本地压缩", "priority": "P0",
+            "goal": "在浏览器本地完成图片压缩，不依赖后端服务",
+            "acceptance": ["图片不上传服务器", "能够下载压缩结果"],
+        }],
+    }, spec_id="SP-FE")
+    frontend_tasks = server.decompose_spec(frontend_spec)["tasks"]
+    frontend_impl = next(t for t in frontend_tasks if t["kind"] == "implementation")
+    frontend_test = next(t for t in frontend_tasks if t["kind"] == "verification")
+    check(frontend_impl["role"] == "前端"
+          and all(not path.endswith(".py") for path in frontend_impl["files"]),
+          "纯前端规格不会被拆成 Python/FastAPI 后端实现")
+    check(frontend_test["test_runner"] == "node"
+          and frontend_test["test_command"].startswith("node --test")
+          and frontend_test["files"][0].endswith(".test.mjs"),
+          "纯前端测试使用 Node 内置测试运行器")
+    check(server._syntax_error("src/app.js", "export const ready = true;") == "",
+          "JavaScript 语法检查可正常调用 Node")
+    check(bool(server._syntax_error("src/app.js", "export const = ;")),
+          "JavaScript 语法错误会被识别并返回")
+    tagged_json = server._normalize_generated_code(
+        "package.json", "json\n{\"type\": \"module\"}")
+    check(tagged_json == "{\"type\": \"module\"}"
+          and server._syntax_error("package.json", tagged_json) == "",
+          "JSON 文件会兼容模型偶发添加的裸语言标签")
+
+    audit_spec = server.normalize_spec({
+        "name": "接口归属测试",
+        "body": "GET /api/tasks/{id}/audits\n",
+        "modules": [
+            {"id": "M1", "name": "基础支撑模块", "goal": "健康检查和错误返回"},
+            {"id": "M2", "name": "任务管理模块", "goal": "创建和查询任务"},
+            {"id": "M3", "name": "状态审计模块", "goal": "状态流转和审计记录"},
+        ],
+    }, spec_id="SP-AUDIT")
+    audit_tasks = server.decompose_spec(audit_spec)["tasks"]
+    audit_api = next(t for t in audit_tasks
+                     if t.get("kind") == "implementation"
+                     and "/audits" in (t.get("what") or ""))
+    audit_impl = next(t for t in audit_tasks
+                      if t.get("module_id") == "M3"
+                      and t.get("part") == "feature")
+    audit_test = next(t for t in audit_tasks
+                      if t.get("module_id") == "M3"
+                      and t.get("kind") == "verification")
+    check(audit_api.get("module_id") == "M3",
+          "英文 /audits 接口按语义归到状态审计模块")
+    check(audit_impl["id"] in (audit_api.get("depends_on") or []),
+          "同模块先生成业务实现，再生成 API 路由")
+    check(audit_api["id"] in (audit_test.get("depends_on") or []),
+          "模块测试等待业务实现和 API 路由完成")
+    check(all(t.get("max_rollbacks") == 3 for t in audit_tasks
+              if t.get("kind") == "verification"),
+          "测试节点默认允许两轮实现修复，第三次失败才熔断")
+
     pm_node = {"id": "N2", "role": "pm", "name": "需求分析与拆分", "out_schema": "prd-v1"}
     pm_output = server._mock_output(pm_node, {
         "requirement": spec["summary"],
@@ -112,10 +171,47 @@ def main():
                and set(task_nodes[t]["id"] for t in design_task_ids)
                <= set(technical_review.get("deps") or [])),
           "技术方案评审等待所有设计阶段任务完成")
+    outgoing = {}
+    for edge in definition["edges"]:
+        outgoing.setdefault(edge["source"], []).append(edge["target"])
+
+    def reachable(source, target):
+        seen, stack = set(), [source]
+        while stack:
+            current = stack.pop()
+            if current == target:
+                return True
+            if current in seen:
+                continue
+            seen.add(current)
+            stack.extend(outgoing.get(current, []))
+        return False
+
     check(bool(technical_review and coding_task_ids
-               and all(technical_review["id"] in (task_nodes[t].get("deps") or [])
+               and all(reachable(technical_review["id"], task_nodes[t]["id"])
                        for t in coding_task_ids)),
-          "所有编码任务都等待技术方案评审通过")
+          "所有编码任务都直接或间接等待技术方案评审通过")
+    post_design_ids = {t["id"] for t in tasks if t.get("phase") != "设计"}
+    task_by_id = {t["id"]: t for t in tasks}
+
+    def has_post_design_ancestor(task_id):
+        seen, stack = set(), list(task_by_id[task_id].get("depends_on") or [])
+        while stack:
+            current = stack.pop()
+            if current in seen:
+                continue
+            seen.add(current)
+            if current in post_design_ids:
+                return True
+            stack.extend(task_by_id.get(current, {}).get("depends_on") or [])
+        return False
+
+    redundant = [t["id"] for t in tasks
+                 if t["id"] in post_design_ids
+                 and has_post_design_ancestor(t["id"])
+                 and technical_review["id"] in (task_nodes[t["id"]].get("deps") or [])]
+    check(not redundant,
+          "技术方案评审不再重复直连已有上游约束的测试/评审/交付任务")
     check(bool(test_review and verification_task_ids
                and set(task_nodes[t]["id"] for t in verification_task_ids)
                <= set(test_review.get("deps") or [])),

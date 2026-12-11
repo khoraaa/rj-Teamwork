@@ -43,8 +43,10 @@ CATEGORY_LABEL = {"feasibility": "可行性", "correctness": "正确性",
 RUBRIC_VERSION = "review-v1"
 # 一次评审最多读多少代码：超过就按优先级截断，并在报告里说明
 MAX_FILES = 12
-MAX_CODE_CHARS = 24000
-MAX_FILE_CHARS = 6000
+# 评审输入要能容纳一个中型模块的实现与测试。旧上限会把 300~500 行 Python
+# 文件截在函数中间，模型即使知道“展示被截断”也只能给出证据不足的误判。
+MAX_CODE_CHARS = 64000
+MAX_FILE_CHARS = 24000
 MAX_FINDINGS = 40
 MAX_MINOR = 3          # 同类轻微问题最多报几条，避免静态检查把报告灌满
 REVIEW_MAX_OUTPUT_TOKENS = 16000
@@ -65,7 +67,7 @@ _PATTERNS = (
      "疑似硬编码凭据", "改为从配置或环境变量读取"),
     ("medium", "robustness", re.compile(r"^\s*except\s*:\s*$"),
      "空 except 吞掉所有异常", "捕获具体异常并记录日志"),
-    ("low", "maintainability", re.compile(r"(?i)\b(TODO|FIXME|XXX)\b"),
+    ("low", "maintainability", re.compile(r"(?i)(?:#|//|/\*|\*)\s*(TODO|FIXME|XXX)\b"),
      "存在未完成标记", "提交前处理或登记为已知限制"),
 )
 
@@ -135,7 +137,9 @@ def static_review(files):
     has_test = False
     for item in files or []:
         path = str(item.get("path") or "")
-        code = item.get("code") or ""
+        # 给 AI 的代码可以按预算截断，但静态语法检查必须使用完整文件。
+        # 对截断片段做 ast.parse 会把本来正确的文件误报为“括号未闭合/缺缩进”。
+        code = item.get("full_code") or item.get("code") or ""
         name = path.rsplit("/", 1)[-1]
         if "/tests/" in ("/" + path) or name.startswith("test_") or name.endswith("_test.py"):
             has_test = True
@@ -160,9 +164,14 @@ def static_review(files):
         minor_count = {}
         for lineno, line in enumerate(code.splitlines(), 1):
             stripped = line.strip()
-            if not stripped or stripped.startswith("#"):
+            if not stripped:
                 continue
+            is_comment = stripped.startswith(("#", "//", "/*", "*"))
             for severity, category, pattern, title, suggestion in _PATTERNS:
+                # Comment contents are relevant only to explicit unfinished-work
+                # markers; ordinary strings such as STATUS_TODO are not TODOs.
+                if is_comment and category != "maintainability":
+                    continue
                 if not pattern.search(line):
                     continue
                 key = (severity, category, title)
@@ -276,6 +285,14 @@ def _ai_messages(payload):
 
     local = payload.get("static") or {}
     findings = local.get("findings") or []
+    parts.append(
+        "\n## 代码片段与静态检查说明\n"
+        "下面展示的代码可能因评审输入预算被平台截断；标记“本次评审截断”是平台添加的，"
+        "不属于源文件。不得仅凭展示片段在括号、函数或类中途结束，就判断源文件残缺、"
+        "语法错误或符号不存在。完整源文件已经由平台做静态语法检查：检查 %d 个文件，"
+        "语法错误 %d 个；语法类结论以该结果为准。"
+        % (local.get("checked_files") or 0, local.get("syntax_errors") or 0)
+    )
     if findings:
         parts.append("\n## 静态检查已经发现的问题（供参考，你可以补充或指出误报）")
         for f in findings[:12]:

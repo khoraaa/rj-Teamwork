@@ -247,6 +247,7 @@ def suite_definitions():
             "command": ["node", "tools/node_edit_e2e.js"],
             "server": True,
             "with_artifacts": True,
+            "browser": True,
         },
         {
             "name": "multi_agent_test",
@@ -267,6 +268,7 @@ def suite_definitions():
             "command": ["node", "tools/llm_ui_e2e.js"],
             "server": True,
             "with_artifacts": True,
+            "browser": True,
         },
         {
             "name": "ai_review_test",
@@ -281,6 +283,7 @@ def suite_definitions():
             "server": False,
             "with_artifacts": True,
             "browser": True,
+            "env": {"PYTHON": py},
         },
         {
             "name": "browser_e2e",
@@ -314,6 +317,10 @@ def run_suite(spec, out_dir, timeout, skip_browser):
     started = time.time()
     env = dict(os.environ)
     env["PYTHONPYCACHEPREFIX"] = os.path.join(tempfile.gettempdir(), "autflow-pycache")
+    # On Windows the default console encoding is often GBK, which cannot print
+    # the check/cross symbols used by acceptance scripts. Keep child output UTF-8
+    # so otherwise-passing suites are not reported as failures.
+    env["PYTHONIOENCODING"] = "utf-8"
     env.update(spec.get("env") or {})
     # 服务端 stdout 重定向到文件时是块缓冲的，进程被 kill 后日志全丢；
     # 关掉缓冲才能留下崩溃前的最后一行，验收报告才有现场可查。
@@ -337,6 +344,10 @@ def run_suite(spec, out_dir, timeout, skip_browser):
                     command.append(suite_artifacts)
             finally:
                 log_stream.close()
+        elif spec.get("with_artifacts"):
+            # 自带隔离服务的浏览器套件不需要 base_url，但仍要把本轮统一的
+            # 产物目录传进去，避免截图散落在固定目录、汇总报告找不到证据。
+            command.append(suite_artifacts)
 
         proc = subprocess.run(
             command, cwd=ROOT, env=env, stdout=subprocess.PIPE,

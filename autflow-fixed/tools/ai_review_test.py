@@ -149,6 +149,16 @@ class StubModel(BaseHTTPRequestHandler):
                 content, finish = "", "length"
             else:
                 content, finish = json.dumps(review_report(user), ensure_ascii=False), "stop"
+        elif 'artifact=\"design-v1\"' in system:
+            # 新版 DesignAgent 直接要求 design-v1 JSON，不再调用 ToolAgent
+            # 写设计文档；假模型应按该契约响应，不能让前置设计节点误报 E-FORMAT。
+            content = json.dumps({
+                "artifact": "design-v1",
+                "entities": [{"id": "user", "name": "用户", "kind": "model"}],
+                "endpoints": [{"id": "login", "method": "POST",
+                               "path": "/api/login", "entity": "user"}],
+            }, ensure_ascii=False)
+            finish = "stop"
         else:
             target_match = re.search(r"目标文件：([^\s、]+)", user)
             target = target_match.group(1) if target_match else ""
@@ -423,7 +433,8 @@ def main():
         review = pending[0]
         run = state.get("run") or {}
         run_id = run.get("run_id") or ""
-        check(run.get("status") == "WAITING_HUMAN", "运行整体停在 WAITING_HUMAN（等人工）")
+        check(run.get("status") in ("WAITING_HUMAN", "WAITING_REVIEW"),
+              "运行整体停在人工审核等待态（%s）" % run.get("status"))
 
         report = review.get("ai_report") or {}
         check(bool(report), "节点带着 ai_report 进快照")

@@ -252,10 +252,13 @@ def parse_test_output(text):
                 passed = max(0, total - bad)
             found = True
     if not found:
-        m = re.search(r"# pass (\d+)", text)
+        # Node 20/22 的 TAP reporter 输出 ``# pass 1``；Node 24 默认
+        # spec reporter 输出 ``ℹ pass 1``。两者都要识别，避免测试通过
+        # 但结构化结果仍被记录成 0/0。
+        m = re.search(r"(?:#|ℹ)\s+pass\s+(\d+)", text)
         if m:
             passed = int(m.group(1))
-            m2 = re.search(r"# fail (\d+)", text)
+            m2 = re.search(r"(?:#|ℹ)\s+fail\s+(\d+)", text)
             total = passed + (int(m2.group(1)) if m2 else 0)
             found = True
     if not found:
@@ -281,14 +284,39 @@ UNITTEST_CMD = PYTHON + " -m unittest discover -s tests"
 
 
 def detect_test_command(ws):
-    """按工作区内容推断测试命令：pytest → 标准库 unittest → npm test / node。"""
+    """按实际测试文件推断运行器；混合工作区优先执行显式 Node 测试文件。
+
+    不能仅因存在 tests/ 就选 pytest：纯前端项目也会有 tests/，而其中
+    test_*.py 可能是其他任务生成的后端测试。对 Node 测试使用明确文件列表，
+    避免 `node --test tests/` 在不同 Node 版本/平台上的目录解析差异。
+    """
+    # 不从 Workspace.list("") 推断测试：它为 UI 预览有 400 文件上限，
+    # 混合项目的大量源码/产物可能把后面的 tests/ 文件挤掉。
+    test_root, _ = ws.safe_path("tests")
+    files = []
+    if os.path.isdir(test_root):
+        for dirpath, dirnames, filenames in os.walk(test_root):
+            dirnames[:] = sorted(d for d in dirnames
+                                 if d not in (".git", "__pycache__", "node_modules",
+                                              ".venv", "venv"))
+            for name in filenames:
+                full = os.path.join(dirpath, name)
+                rel = os.path.relpath(full, ws.root).replace("\\", "/")
+                files.append(rel)
+    workspace_files = [item["path"].replace("\\", "/")
+                       for item in ws.list("", depth=8)]
     names = {item["path"].split("/")[-1] for item in ws.list("", depth=1)}
-    has_tests_dir = os.path.isdir(os.path.join(ws.root, "tests"))
+    names = {item["path"].split("/")[-1] for item in ws.list("", depth=1)}
+    js_tests = sorted(path for path in files
+                      if path.startswith("tests/")
+                      and re.search(
+                          r"(?:^|/)(?:test[^/]*|[^/]+\.(?:test|spec))\.(?:mjs|cjs|js)$",
+                          path, re.IGNORECASE))
+    if js_tests:
+        quote = (lambda path: subprocess.list2cmdline([path])) if os.name == "nt" else shlex.quote
+        return "node --test " + " ".join(quote(path) for path in js_tests)
+
     py_cmd = PYTEST_CMD if has_pytest() else UNITTEST_CMD
-    if {"pytest.ini", "conftest.py", "pyproject.toml", "setup.cfg", "tox.ini"} & names:
-        return py_cmd
-    if has_tests_dir:
-        return py_cmd
     if "package.json" in names:
         try:
             with open(os.path.join(ws.root, "package.json"), encoding="utf-8") as f:
@@ -297,7 +325,12 @@ def detect_test_command(ws):
                 return "npm test --silent"
         except Exception:
             pass
-    pys = [p for p in (item["path"] for item in ws.list("", depth=3)) if p.endswith(".py")]
+    has_python_tests = any(path.startswith("tests/") and path.endswith(".py")
+                           for path in files)
+    if ({"pytest.ini", "conftest.py", "pyproject.toml", "setup.cfg", "tox.ini"}
+            & names or has_python_tests):
+        return py_cmd
+    pys = [path for path in workspace_files if path.endswith(".py")]
     if pys:
         return py_cmd
     return ""
@@ -323,9 +356,10 @@ TOOLS = [
          "content": {"type": "string", "description": "文件完整内容"}},
          "required": ["path", "content"]}},
     {"name": "run_command",
-     "description": "在工作区里执行一条命令（只允许 pytest/python/node/npm/git 等开发命令），用于跑测试或自检。",
+     "description": "在工作区里执行一条命令（只允许 pytest/python/node/npm/git 等开发命令）。"
+                    "每次调用只能是一条命令；禁止使用 &&、||、|、;、>、< 等 shell 串接符。",
      "parameters": {"type": "object", "properties": {
-         "command": {"type": "string", "description": "完整命令行，例如 python -m pytest -q"}},
+         "command": {"type": "string", "description": "单条完整命令，例如 node --test tests/a.test.mjs；不要拼接第二条命令"}},
          "required": ["command"]}},
     {"name": "finish",
      "description": "任务完成或无法安全解决时调用。files 填你写/改过的相对路径；"
@@ -356,6 +390,24 @@ def _as_json_obj(text):
     except Exception:
         return None
     return obj if isinstance(obj, dict) else None
+
+
+def _plain_source(text):
+    """兼容不稳定的 tool-call 端点：从普通回复中取一个完整文件正文。"""
+    value = str(text or "").strip()
+    if not value:
+        return ""
+    parsed = _as_json_obj(value)
+    if parsed:
+        for key in ("content", "code", "source"):
+            body = parsed.get(key)
+            if isinstance(body, str) and body.strip():
+                return body.strip() + ("\n" if body.endswith("\n") else "")
+    fenced = re.fullmatch(r"```(?:[A-Za-z0-9_+.-]+)?\s*\n?(.*?)\n?```", value,
+                          flags=re.DOTALL)
+    if fenced:
+        value = fenced.group(1).strip()
+    return value + ("\n" if value and not value.endswith("\n") else "")
 
 
 # 轻量安全扫描：只做能在几秒内跑完、且结论可解释的静态检查
@@ -421,7 +473,7 @@ class ToolAgent:
 
     def __init__(self, client, settings, workspace, log=None, ai_id=None,
                  tools=None, system_prompt=None, allow_commands=True,
-                 run_tests=True, temperature=0.2):
+                 run_tests=True, temperature=0.2, allowed_files=None):
         self.client = client
         self.settings = settings
         self.ws = workspace
@@ -432,6 +484,9 @@ class ToolAgent:
         self.system_prompt = system_prompt
         self.allow_commands = allow_commands
         self.run_tests = run_tests
+        self.allowed_files = (None if allowed_files is None else
+                              {str(path).replace("\\", "/").strip()
+                               for path in allowed_files if str(path).strip()})
         # 测试生成需要更高的温度，避免每次失败后逐字重复同一份代码
         self.temperature = 0.2 if temperature is None else float(temperature)
 
@@ -443,7 +498,18 @@ class ToolAgent:
             if name == "read_file":
                 return {"ok": True, **self.ws.read(args.get("path") or "")}
             if name == "write_file":
-                info = self.ws.write(args.get("path") or "", args.get("content") or "")
+                path = args.get("path") or ""
+                content = str(args.get("content") or "")
+                placeholder = content.strip().lower().rstrip(";")
+                if placeholder in {"placeholder", "todo", "tbd", "待实现"}:
+                    raise ValueError("拒绝用占位词覆盖任务文件：%s" % path)
+                if self.allowed_files is not None:
+                    _target, normalized = self.ws.safe_path(path)
+                    if normalized not in self.allowed_files:
+                        raise ValueError(
+                            "此任务只能写入声明的目标文件：%s；拒绝写入 %s" %
+                            ("、".join(sorted(self.allowed_files)) or "（无）", normalized))
+                info = self.ws.write(args.get("path") or "", content)
                 self.log("写入 %s（%d 字节）" % (info["path"], info["bytes"]))
                 return {"ok": True, **info}
             if name == "run_command":
@@ -464,12 +530,33 @@ class ToolAgent:
     def _system_prompt(self, node):
         if self.system_prompt:
             return self.system_prompt
+        task = getattr(self, "_active_task", {}) or {}
+        kind = self._effective_kind(node, {"task": task})
+        if kind == "design":
+            return "\n".join([
+                "你是设计规格 Agent。本任务只负责写任务声明的设计文档，不实现功能。",
+                "只能写目标文件列表中的 docs/ 设计文档；不得创建或修改 src/、tests/、HTML、CSS、package.json。",
+                "不得运行项目测试或安装依赖；文档须逐条对应输入的验收标准，写清接口/导出、输入输出、状态与错误分支。",
+                "写完目标文档后调用 finish；summary 中必须附上可解析的 design-v1 JSON，"
+                "包含 artifact=design-v1、endpoints 数组和 entities 数组。",
+                "任务节点：%s" % (node.get("name") or node.get("id")),
+            ])
+        if kind == "integration":
+            return "\n".join([
+                "你是 AutoFlow 的集成验收 Agent。此节点的目标是检查并汇总已有模块，不是重新实现项目。",
+                "先查看工作区和已有测试，只运行一次最合适的集成/回归测试命令。",
+                "若测试失败，依据真实错误做最小修复并重跑；若测试通过，不要为了满足形式而写文件。",
+                "运行结果已满足验收后立即调用 finish，summary 说明测试命令、退出码和测试结果；files 可为空。",
+                "每次 run_command 只允许一条命令，不要使用 &&、||、|、;、>、< 等 shell 串接符。",
+                "任务类型：integration；节点：%s" % (node.get("name") or "集成测试"),
+            ])
         return "\n".join([
             "你是一名资深工程师，在隔离工作区里完成一个具体开发任务。",
             "规则：",
             "1. 先 list_files 看清现状，再动手；新项目就从零建目录结构。",
             "2. write_file 必须写**完整可运行**的代码：不要省略号、不要 TODO、不要伪代码。",
             "3. 写完用 run_command 跑一次测试或自检（python -m pytest -q / npm test / node 脚本）。",
+            "3a. run_command 每次只传一条命令；不要使用 &&、||、|、;、>、< 等 shell 串接符。",
             "4. 测试失败要自己改，最多迭代 %s 步。" % (self.settings.get("max_steps") or 14),
             "5. 结束时调用 finish，files 里列出真正写过的文件。",
             "6. 只用标准库或已声明的依赖，不要联网下载。",
@@ -548,19 +635,29 @@ class ToolAgent:
 
     # ---------------- 主流程 ----------------
     @staticmethod
+    def _effective_kind(node, ctx):
+        task = (ctx or {}).get("task") or {}
+        kind = node.get("kind") or task.get("kind")
+        # 模板直接生成的汇总测试节点有时没有 task_id/kind；由其角色和
+        # test-v1 契约识别为集成验收，避免落入“必须写代码”的通用分支。
+        if not kind and node.get("role") == "tester" and node.get("out_schema") == "test-v1":
+            return "integration"
+        return kind
+
+    @staticmethod
     def _required_targets(node, ctx):
         """任务声明里必须真实落盘的文件，不能靠模型一句“完成”跳过。"""
         task = (ctx or {}).get("task") or {}
         files = [str(item).replace("\\", "/")
                  for item in (task.get("files") or []) if str(item).strip()]
-        kind = node.get("kind")
+        kind = ToolAgent._effective_kind(node, ctx)
         if kind == "verification":
             return [
                 path for path in files
                 if path.startswith("tests/")
                 or "test" in os.path.basename(path).lower()
             ]
-        if kind in ("implementation", "foundation"):
+        if kind in ("implementation", "foundation", "design", "delivery"):
             return files
         return []
 
@@ -576,8 +673,97 @@ class ToolAgent:
                 missing.append(path)
         return missing
 
+    @staticmethod
+    def _rework_target(targets, ctx):
+        """从返工现场中选择最相关的声明文件，供工具参数兼容模式使用。"""
+        rework = ctx.get("rework") or {}
+        evidence = "\n".join(filter(None, [
+            str(ctx.get("rework_context") or "").strip(),
+            str(rework.get("note") or "").strip(),
+        ])).replace("\\", "/").lower()
+        if not targets:
+            return ""
+        if not evidence:
+            return targets[0] if len(targets) == 1 else ""
+
+        ranked = []
+        for index, path in enumerate(targets):
+            normalized = str(path).replace("\\", "/").lower()
+            module = normalized[:-3].replace("/", ".") if normalized.endswith(".py") else ""
+            exact_count = evidence.count(normalized)
+            module_count = evidence.count(module) if module else 0
+            last = max(evidence.rfind(normalized), evidence.rfind(module) if module else -1)
+            if exact_count or module_count:
+                ranked.append((exact_count + module_count, last, -index, path))
+        return max(ranked)[-1] if ranked else (targets[0] if len(targets) == 1 else "")
+
+    def _plain_file_fallback(self, node, ctx, target, timeout_s, output_budget):
+        """工具参数连续为空时，退化为普通文本生成，但只写唯一声明路径。"""
+        language = os.path.splitext(target)[1].lstrip(".") or "text"
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    "你是单文件代码生成器。只输出目标文件的完整正文，不要解释，"
+                    "不要调用工具，不要输出 JSON。可以使用一个 Markdown 代码围栏。"
+                ),
+            },
+            {
+                "role": "user",
+                "content": (
+                    self._user_prompt(node, ctx)
+                    + "\n\n## 工具调用兼容重试\n"
+                    + "你的 write_file 工具参数连续为空。现在不要调用工具。"
+                    + "请直接输出文件 %s 的完整 %s 正文；不得输出其他文件。"
+                    % (target, language)
+                ),
+            },
+        ]
+        kwargs = {}
+        if _accepts_temperature(getattr(self.client, "chat", None)):
+            kwargs["temperature"] = getattr(self, "temperature", 0.2)
+        try:
+            response = self.client.chat(
+                messages, tools=None, timeout=timeout_s,
+                ai_id=getattr(self, "ai_id", None),
+                max_tokens=output_budget, **kwargs
+            )
+        except Exception as exc:
+            return {"ok": False, "error": str(exc), "usage": {"in": 0, "out": 0}}
+        code = _plain_source(response.get("content") or "")
+        if not code.strip():
+            return {
+                "ok": False,
+                "error": "兼容模式仍没有返回文件正文",
+                "usage": response.get("usage") or {"in": 0, "out": 0},
+            }
+        if target.lower().endswith(".py"):
+            try:
+                compile(code, target, "exec")
+            except SyntaxError as exc:
+                return {
+                    "ok": False,
+                    "error": "兼容模式返回的 Python 语法错误：第 %s 行 %s"
+                             % (exc.lineno or "?", exc.msg),
+                    "usage": response.get("usage") or {"in": 0, "out": 0},
+                }
+        if target.lower().endswith(".json"):
+            try:
+                json.loads(code)
+            except (TypeError, ValueError) as exc:
+                return {
+                    "ok": False,
+                    "error": "兼容模式返回的 JSON 无效：%s" % exc,
+                    "usage": response.get("usage") or {"in": 0, "out": 0},
+                }
+        result = self._exec_tool("write_file", {"path": target, "content": code})
+        result["usage"] = response.get("usage") or {"in": 0, "out": 0}
+        return result
+
     def run(self, node, ctx):
         started = time.time()
+        self._active_task = (ctx or {}).get("task") or {}
+        kind = self._effective_kind(node, ctx)
         before = self.ws.snapshot()
         self.log("开始执行（模型 %s）" % self.settings.get("model"))
         messages = [{"role": "system", "content": self._system_prompt(node)},
@@ -588,8 +774,18 @@ class ToolAgent:
         max_steps = int(self.settings.get("max_steps") or 14)
         transcript = []
         required_targets = self._required_targets(node, ctx)
+        rework = ctx.get("rework") or {}
+        rework_required = bool(
+            str(ctx.get("rework_context") or "").strip()
+            or str(rework.get("note") or "").strip()
+        )
+        rework_target = self._rework_target(required_targets, ctx) if rework_required else ""
         written_paths = []
         tool_errors = []
+        invalid_write_calls = 0
+        empty_write_calls = 0
+        plain_fallback_targets = set()
+        preexecuted_test = None
         no_tool_turns = 0
         last_missing_hint = None
         output_budget = int(self.settings.get("max_tokens") or 4096)
@@ -601,6 +797,12 @@ class ToolAgent:
             steps += 1
             try:
                 missing_before = self._missing_targets(required_targets)
+                current = self.ws.snapshot()
+                changed_targets_before = [
+                    path for path in required_targets
+                    if before.get(path, {}).get("sha256")
+                    != current.get(path, {}).get("sha256")
+                ]
                 if missing_before:
                     hint = "、".join(missing_before)
                     if hint != last_missing_hint:
@@ -613,9 +815,22 @@ class ToolAgent:
                             ),
                         })
                         last_missing_hint = hint
+                elif rework_required and not changed_targets_before:
+                    hint = rework_target or "、".join(required_targets)
+                    if hint != last_missing_hint:
+                        messages.append({
+                            "role": "user",
+                            "content": (
+                                "这是返工任务，现有文件不能证明本轮已经修复。"
+                                "必须根据失败现场实际修改至少一个任务目标文件。"
+                                "优先检查并修改：%s；修改前不要调用 finish。" % hint
+                            ),
+                        })
+                        last_missing_hint = hint
                 tool_choice = None
                 tool_names = {item.get("name") for item in self.tools}
-                if missing_before and self.tools and "write_file" in tool_names:
+                if ((missing_before or (rework_required and not changed_targets_before))
+                        and self.tools and "write_file" in tool_names):
                     tool_choice = {
                         "type": "function",
                         "function": {"name": "write_file"},
@@ -684,10 +899,50 @@ class ToolAgent:
                                              "name": c.get("name"),
                                              "arguments": c.get("arguments") or {}}
                                             for i, c in enumerate(calls)]})
+            fallback_target = ""
             for i, call in enumerate(calls):
                 name = call.get("name")
-                args = call.get("arguments") or {}
-                result = self._exec_tool(name, args)
+                args = dict(call.get("arguments") or {})
+                if name == "write_file" and not str(args.get("path") or "").strip():
+                    # 部分模型漏掉 path。若任务当前只剩一个声明的目标文件，
+                    # 路径没有歧义，即使本次 content 也为空仍补上唯一路径；空文件
+                    # 不会通过 required-target 检查，下一轮会明确提示模型补正文，
+                    # 避免反复陷入“路径不能为空”的无效调用循环。
+                    remaining = self._missing_targets(required_targets)
+                    compatible_targets = remaining
+                    if (not compatible_targets and rework_required
+                            and not changed_targets_before and rework_target):
+                        compatible_targets = [rework_target]
+                    if len(compatible_targets) == 1:
+                        args["path"] = compatible_targets[0]
+                        self.log("write_file 未给路径，已按唯一任务目标补为 %s%s"
+                                 % (compatible_targets[0], "（本次内容为空，后续仍需补正文）"
+                                    if not str(args.get("content") or "").strip() else ""))
+                empty_write = (name == "write_file"
+                               and not str(args.get("content") or "").strip())
+                if empty_write:
+                    # 空正文不是有效落盘：不能反复覆盖成 0 字节文件。
+                    result = {"ok": False,
+                              "error": "write_file 的 content 为空，未写入文件"}
+                    empty_write_calls += 1
+                    remaining = self._missing_targets(required_targets)
+                    compatible_targets = remaining
+                    if (not compatible_targets and rework_required
+                            and not changed_targets_before and rework_target):
+                        compatible_targets = [rework_target]
+                    if empty_write_calls >= 2 and compatible_targets:
+                        # Empty tool arguments are ambiguous only until we anchor
+                        # them to the task's declared file order. When a multi-file
+                        # implementation has already written its earlier targets,
+                        # use the first remaining target for a single-file fallback;
+                        # then continue the normal tool loop for the rest. The model
+                        # cannot pick an arbitrary path because fallback remains
+                        # confined to the task's required-target list.
+                        fallback_target = next(
+                            (path for path in compatible_targets
+                             if path not in plain_fallback_targets), "")
+                else:
+                    result = self._exec_tool(name, args)
                 if not result.get("ok"):
                     tool_errors.append({
                         "step": steps,
@@ -695,10 +950,61 @@ class ToolAgent:
                         "error": str(result.get("error") or "工具执行失败")[:500],
                     })
                     if name == "write_file":
+                        invalid_write_calls += 1
                         self.log("write_file 未落盘：%s"
                                  % str(result.get("error") or "未知原因")[:300])
+                        # 有些模型（尤其 OpenAI 兼容端点）即使被强制选择
+                        # finish，仍会继续调用 write_file 扩展任务范围。越界写入
+                        # 必须继续拒绝，但若这个节点声明的全部目标文件已经真实
+                        # 落盘，就不能让后续越界尝试推翻合法成果并把流程熔断。
+                        # 此时安全收口到现有产物；目标尚缺失时仍按原规则失败。
+                        current_after_error = self.ws.snapshot()
+                        changed_targets_after_error = [
+                            path for path in required_targets
+                            if before.get(path, {}).get("sha256")
+                            != current_after_error.get(path, {}).get("sha256")
+                        ]
+                        if (required_targets
+                                and not self._missing_targets(required_targets)
+                                and (not rework_required or changed_targets_after_error)):
+                            warning = (
+                                "声明的目标文件已全部落盘；模型后续越界写入已拒绝，"
+                                "按现有合法产物安全结束"
+                            )
+                            self.log("⚠ " + warning)
+                            finished = {
+                                "summary": warning,
+                                "files": list(required_targets),
+                                "notes": str(result.get("error") or "")[:500],
+                            }
+                            break
+                        # 同一轮回复可能一次塞进 3 个空 write_file 调用。第二个
+                        # 调用已经选好了单文件兼容目标，此时必须先退出本轮工具
+                        # 循环并执行 plain fallback，不能被第三个空调用提前熔断。
+                        # fallback 若也失败，下一轮仍会按原规则转人工。
+                        if invalid_write_calls >= 3 and not fallback_target:
+                            code = "FAILED_TEST" if kind == "verification" else "E-AGENT"
+                            return {
+                                "ok": False,
+                                "error": {
+                                    "code": code,
+                                    "reason": "模型连续 3 次给出无效 write_file 参数，已停止无效重试",
+                                },
+                                "output": {
+                                    "artifact": node.get("out_schema") or "code-result-v1",
+                                    "steps": steps,
+                                    "tool_errors": tool_errors[-3:],
+                                },
+                            }
                 if name == "write_file" and result.get("ok") and result.get("path"):
+                    invalid_write_calls = 0
                     written_paths.append(result["path"])
+                if (name == "run_command" and result.get("ok")
+                        and result.get("code") == 0 and kind == "integration"):
+                    command = str(args.get("command") or "").strip()
+                    if re.match(r"(?i)^(?:npm\s+test|(?:python(?:\d+(?:\.\d+)?)?|py)(?:\s|$).*pytest|pytest(?:\s|$)|node\s+--test(?:\s|$)|npx\s+(?:jest|vitest))",
+                                command):
+                        preexecuted_test = (command, result)
                 if result.get("done"):
                     summary = result.get("summary") or ""
                     finished = {
@@ -712,12 +1018,53 @@ class ToolAgent:
                     "tool_call_id": call.get("id") or "call_%d" % i,
                     "name": name,
                     "content": json.dumps(result, ensure_ascii=False)[:6000]})
+            if fallback_target and not finished:
+                plain_fallback_targets.add(fallback_target)
+                self.log("↻ write_file 连续返回空参数，切换单文件纯代码兼容模式：%s"
+                         % fallback_target)
+                fallback = self._plain_file_fallback(
+                    node, ctx, fallback_target, timeout_s, output_budget)
+                fallback_usage = fallback.pop("usage", {}) or {}
+                usage["in"] += int(fallback_usage.get("in") or 0)
+                usage["out"] += int(fallback_usage.get("out") or 0)
+                if fallback.get("ok"):
+                    written_paths.append(fallback_target)
+                    invalid_write_calls = 0
+                    empty_write_calls = 0
+                    self.log("✓ 兼容模式写入 %s（%d 字节）"
+                             % (fallback_target, int(fallback.get("bytes") or 0)))
+                    if not self._missing_targets(required_targets):
+                        finished = {
+                            "summary": "模型工具参数为空，已通过单文件兼容模式完成",
+                            "files": list(required_targets),
+                        }
+                else:
+                    tool_errors.append({
+                        "step": steps,
+                        "tool": "plain_file_fallback",
+                        "error": str(fallback.get("error") or "兼容生成失败")[:500],
+                    })
+                    self.log("兼容模式未产出有效正文：%s"
+                             % str(fallback.get("error") or "未知原因")[:300])
             if finished:
+                break
+            if preexecuted_test and kind == "integration":
+                # 集成测试已有真实的成功退出结果；不要再要求模型为了结束而
+                # 改文件或消耗剩余工具轮次，后续会直接用这份结果生成 test-v1。
+                finished = {"summary": "集成测试命令成功：%s" % preexecuted_test[0],
+                            "files": []}
                 break
 
         after = self.ws.snapshot()
-        changed = sorted(p for p, meta in after.items()
-                         if before.get(p, {}).get("sha256") != meta["sha256"])
+        workspace_changed = sorted(
+            p for p, meta in after.items()
+            if before.get(p, {}).get("sha256") != meta["sha256"]
+        )
+        # 多个节点会共享同一个运行工作区并发执行。若任务声明了目标文件，
+        # 只能把这些目标的变化算作本节点产物；否则别的节点恰好在本轮写入的
+        # staging/代码会被误挂到当前节点（曾出现 N13 把 N11 manifest 当产物）。
+        changed = ([path for path in required_targets if path in workspace_changed]
+                   if required_targets else workspace_changed)
         loc = 0
         for path in changed:
             try:
@@ -726,9 +1073,13 @@ class ToolAgent:
                     loc += sum(1 for _ in f)
             except OSError:
                 continue
-        digest = sha256_bytes("".join(after[p]["sha256"] for p in changed).encode())[:16]
         elapsed = round(time.time() - started, 1)
         missing_targets = self._missing_targets(required_targets)
+        changed_targets = [
+            path for path in required_targets
+            if before.get(path, {}).get("sha256")
+            != after.get(path, {}).get("sha256")
+        ]
 
         if missing_targets:
             detail = (finished or {}).get("summary") or "模型没有给出完成说明"
@@ -755,14 +1106,40 @@ class ToolAgent:
                 },
             }
 
-        if (not changed and node.get("kind") in (None, "implementation", "foundation", "delivery")
+        if rework_required and required_targets and not changed_targets:
+            return {
+                "ok": False,
+                "output": {
+                    "artifact": node.get("out_schema") or "code-result-v1",
+                    "files": changed,
+                    "steps": steps,
+                    "required_files": required_targets,
+                    "suggested_file": rework_target,
+                    "transcript": transcript[-3:],
+                    "tool_errors": tool_errors[-8:],
+                },
+                "error": {
+                    "code": "E-AGENT",
+                    "reason": "返工没有修改任何任务目标文件，不能报告修复成功",
+                },
+            }
+
+        if (not changed and kind in ("implementation", "foundation", "delivery")
                 and not (finished and finished.get("summary"))):
             return {"ok": False, "output": {"artifact": node.get("out_schema") or "code-result-v1",
                                             "steps": steps},
                     "error": {"code": "E-AGENT",
                               "reason": "模型跑了 %d 步但没写入任何文件" % steps}}
 
-        files = changed or ((finished or {}).get("files") or [])
+        files = changed or list((finished or {}).get("files") or [])
+        if not files and required_targets and not missing_targets:
+            # 人工重试/服务恢复时，目标文件可能已由上一轮合法写入；本轮模型只需
+            # finish。仍把这些已验证存在的目标登记为节点产物，避免成功节点的
+            # 产物面板为空。
+            files = list(required_targets)
+        digest = sha256_bytes("".join(
+            after[path]["sha256"] for path in files if path in after
+        ).encode())[:16]
         summary = (finished or {}).get("summary") or "完成 %d 个文件" % len(files)
         perms = sorted({item["path"] for item in self.ws.list("", depth=6)
                         if item["path"].endswith((".sh", ".bash", ".bat", ".ps1", ".cmd"))})
@@ -800,7 +1177,7 @@ class ToolAgent:
 
         # 测试/评审类任务：真的跑一次测试，用退出码与输出说话
         if (self.run_tests
-                and node.get("kind") in ("verification", "integration", "review")):
+                and kind in ("verification", "integration", "review")):
             cmd = detect_test_command(self.ws)
             if not cmd:
                 return {"ok": False, "output": dict(payload, passed=0, total=0),
@@ -808,10 +1185,20 @@ class ToolAgent:
                                   "reason": "工作区里没有可执行的测试"
                                             "（需要 tests/ 目录或 package.json 的 test 脚本），"
                                             "不能声称通过"}}
-            res = self.ws.run(cmd, timeout=int(self.settings.get("timeout") or 180))
+            same_test = bool(preexecuted_test and (
+                preexecuted_test[0].strip() == cmd.strip()
+                or (preexecuted_test[0].lower().startswith("npm test")
+                    and cmd.lower().startswith("npm test"))))
+            if kind == "integration" and same_test:
+                res = preexecuted_test[1]
+            else:
+                res = self.ws.run(cmd, timeout=int(self.settings.get("timeout") or 180))
             parsed = parse_test_output(res["output"])
             passed, total = parsed["passed"], parsed["total"]
-            ok = res["ok"] and (total == 0 or passed == total)
+            # 集成验收不能只凭退出码为 0 判绿：脚本可能没有实际发现测试，
+            # 或输出格式无法解析。至少要拿到一条可识别的测试结果。
+            ok = (res["ok"] and parsed["found"] and total > 0
+                  and passed == total)
             checks = [{"criterion": str(a), "status": "pass" if ok else "fail",
                        "evidence": "%s · exit %s" % (cmd, res["code"])}
                       for a in (node.get("acceptance") or [])]
@@ -824,6 +1211,11 @@ class ToolAgent:
                 return {"ok": False, "output": payload,
                         "error": {"code": code,
                                   "reason": "测试失败：%s 退出码 %s" % (cmd, res["code"])}}
+            if not parsed["found"] or total <= 0:
+                return {"ok": False, "output": payload,
+                        "error": {"code": "E-REVIEW",
+                                  "reason": "测试命令退出码为 0，但没有识别到实际测试用例统计；"
+                                            "不能据此判定集成验收通过"}}
             if total and passed < total:
                 return {"ok": False, "output": payload,
                         "error": {"code": "E-TEST-FAIL",

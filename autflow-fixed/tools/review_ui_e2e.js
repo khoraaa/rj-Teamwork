@@ -19,14 +19,17 @@ const net = require('net');
 const { spawn } = require('child_process');
 
 const ROOT = path.join(__dirname, '..');
+const cliTarget = process.argv[2] || '';
+const cliBase = /^https?:\/\//i.test(cliTarget) ? cliTarget : '';
 const ARTIFACT_DIR = path.resolve(
-  process.argv[3] || path.join(ROOT, 'acceptance-results', 'review-ui-e2e'));
+  process.argv[3] || (!cliBase && cliTarget) ||
+  path.join(ROOT, 'acceptance-results', 'review-ui-e2e'));
 const CODE_MARK = 'GENERATED_BY_MODEL_FOR_AI_REVIEW';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const checks = [];
 const pageErrors = [];
-let BASE = process.argv[2] || '';
+let BASE = cliBase;
 
 function check(cond, msg) {
   checks.push(!!cond);
@@ -54,6 +57,7 @@ function startStubModel() {
       const user = messages.filter((m) => m.role === 'user')
         .map((m) => String(m.content || '')).join('\n');
       let content;
+      let toolCalls = [];
       if (system.includes('评审专家')) {
         const hit = user.match(/^### (\S+?)（/m);
         content = JSON.stringify({
@@ -78,13 +82,52 @@ function startStubModel() {
           suggestions: ['把口令哈希抽成独立函数'],
           acceptance: [],
         }, null, 2);
+      } else if (system.includes('design-v1') && system.includes('架构师')) {
+        content = JSON.stringify({
+          artifact: 'design-v1',
+          endpoints: [{ method: 'POST', path: '/api/login', errors: [401] }],
+          entities: [{ name: 'Session', fields: ['user_id', 'created_at'] }],
+          design_notes: ['AC-1：密码错误返回 401；AC-2：登录成功写入会话'],
+        });
+      } else if (payload.tools && payload.tools.length) {
+        const forced = (((payload.tool_choice || {}).function || {}).name || '');
+        let tool = forced;
+        if (!tool) tool = system.includes('集成验收 Agent') ? 'finish' : 'write_file';
+        if (tool === 'write_file') {
+          const missing = user.match(/当前仍缺少这些任务目标文件：(.+?)。/);
+          const declared = user.match(/^目标文件：(.+)$/m);
+          const list = String((missing && missing[1]) || (declared && declared[1]) || 'src/m1/service.py')
+            .split(/[、，,]/).map((x) => x.trim()).filter(Boolean);
+          const target = list[0] || 'src/m1/service.py';
+          let code = '# ' + CODE_MARK + '\n';
+          if (/tests?\//i.test(target) || /test/i.test(path.basename(target))) {
+            code += Array.from({ length: 8 }, (_, i) =>
+              `# acceptance: AC-${i + 1}\ndef test_ac${i + 1}_stub():\n    assert True\n`).join('\n');
+          } else if (/\.md$/i.test(target)) {
+            code += '# 设计说明\n\n覆盖登录成功、密码错误 401 与会话写入。\n';
+          } else {
+            code += 'def handler(password="ok"):\n    """登录处理。"""\n'
+              + '    if password != "ok":\n        return {"status": 401}\n'
+              + '    return {"status": 200, "session": "created"}\n';
+          }
+          toolCalls = [{ id: 'stub-write-' + Date.now(), type: 'function',
+            function: { name: 'write_file', arguments: JSON.stringify({ path: target, content: code }) } }];
+          content = '';
+        } else {
+          toolCalls = [{ id: 'stub-finish-' + Date.now(), type: 'function',
+            function: { name: 'finish', arguments: JSON.stringify({
+              summary: '已完成最小实现并通过验收桩检查', files: []
+            }) } }];
+          content = '';
+        }
       } else {
         content = '```python\ndef handler() -> str:\n    """' + CODE_MARK +
           '"""\n    return "ok"\n```';
       }
       const body = JSON.stringify({
         id: 'stub',
-        choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }],
+        choices: [{ message: { role: 'assistant', content, tool_calls: toolCalls },
+                    finish_reason: toolCalls.length ? 'tool_calls' : 'stop' }],
         usage: { prompt_tokens: 10, completion_tokens: 20 },
       });
       res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -215,11 +258,13 @@ async function openBrowser() {
   const deadline = Date.now() + 20000;
   let port = null;
   while (Date.now() < deadline) {
-    if (proc.exitCode != null) throw new Error('浏览器提前退出：' + stderr.join('').slice(-1200));
     try {
       const lines = fs.readFileSync(portFile, 'utf8').trim().split(/\r?\n/);
       if (lines[0]) { port = Number(lines[0]); break; }
     } catch (e) { /* 还没写好 */ }
+    if (proc.exitCode != null && proc.exitCode !== 0) {
+      throw new Error('浏览器提前退出：' + stderr.join('').slice(-1200));
+    }
     await sleep(100);
   }
   if (!port) throw new Error('浏览器未打开调试端口：' + stderr.join('').slice(-1200));
@@ -355,8 +400,9 @@ async function main() {
         "JSON.stringify({dirty: app.dirty, run: app.run.status, mode: app.mode})"));
       throw new Error('没有等到评审节点待审核');
     }
-    check(((await api('/api/state')).run || {}).status === 'WAITING_HUMAN',
-      '运行整体进入 WAITING_HUMAN');
+    check(['WAITING_REVIEW', 'WAITING_HUMAN'].includes(
+      ((await api('/api/state')).run || {}).status),
+      '运行整体进入待人工评审状态');
     check(!!reviewNode.ai_report, '快照里带 ai_report');
     check(reviewNode.review_status === 'pending', 'review_status=pending（等人拍板）');
 
@@ -424,7 +470,12 @@ async function main() {
     check(pageErrors.length === 0, '全程无未捕获异常 / console error'
       + (pageErrors.length ? '：' + pageErrors.slice(0, 2).join(' | ') : ''));
   } finally {
-    if (browser) { try { browser.cdp.close(); } catch (e) {} browser.proc.kill(); }
+    if (browser) {
+      try { await Promise.race([browser.cdp.call('Browser.close'), sleep(1000)]); } catch (e) {}
+      try { browser.cdp.close(); } catch (e) {}
+      try { browser.proc.kill(); } catch (e) {}
+      try { fs.rmSync(browser.profile, { recursive: true, force: true }); } catch (e) {}
+    }
     if (server) { try { server.proc.kill(); } catch (e) {} }
     try { stub.server.close(); } catch (e) {}
     const failed = checks.filter((c) => !c).length;

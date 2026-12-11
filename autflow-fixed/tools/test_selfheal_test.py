@@ -280,7 +280,7 @@ class JunitUtf8Test(unittest.TestCase):
         self.assertIn("订单消息为空", cases[0]["detail"])
 
 
-class EscalationTest(unittest.TestCase):
+class RepeatedTestFailureTest(unittest.TestCase):
     def setUp(self):
         self.engine = server.Engine()
         self.node = {
@@ -301,7 +301,7 @@ class EscalationTest(unittest.TestCase):
             "nodes": {"N7": self.node, "N6": impl}, "events": [], "workflow": {},
         }
 
-    def test_same_test_signature_escalates_to_implementation(self):
+    def test_same_test_signature_stays_with_test_generator(self):
         report = {
             "failure_owner": "test",
             "failure_signature": "AttributeError: 'Item' object has no attribute 'created_at'",
@@ -311,10 +311,12 @@ class EscalationTest(unittest.TestCase):
             output={"output": "E AttributeError: 'Item' object has no attribute 'created_at'",
                     "test_report": report})
         self.engine._handle_test_failure(self.node, result)
-        self.assertEqual(self.node["rollback_count"], 1)
-        self.assertEqual(self.engine.run["nodes"]["N6"]["status"], "READY")
-        self.assertEqual(self.node["rework_history"][-1]["owner"], "implementation")
-        self.assertIn("created_at", self.node["rework_history"][-1]["signature"])
+        self.assertEqual(self.node["test_gen_retries"], 2)
+        self.assertFalse(self.node.get("rollback_count"))
+        self.assertEqual(self.node["status"], "PENDING")
+        self.assertEqual(self.node["test_phase"], "generate")
+        self.assertEqual(self.engine.run["nodes"]["N6"]["status"], "SUCCESS")
+        self.assertIn("created_at", self.node["test_gen_history"][-1]["signature"])
 
 
 if __name__ == "__main__":

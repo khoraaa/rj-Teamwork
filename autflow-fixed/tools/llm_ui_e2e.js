@@ -112,11 +112,13 @@ async function openBrowser() {
   const deadline = Date.now() + 20000;
   let port = null;
   while (Date.now() < deadline) {
-    if (proc.exitCode != null) throw new Error('浏览器提前退出：' + stderr.join('').slice(-1500));
     try {
       const lines = fs.readFileSync(portFile, 'utf8').trim().split(/\r?\n/);
       if (lines[0]) { port = Number(lines[0]); break; }
     } catch (e) {}
+    if (proc.exitCode != null && proc.exitCode !== 0) {
+      throw new Error('浏览器提前退出：' + stderr.join('').slice(-1500));
+    }
     await sleep(100);
   }
   if (!port) throw new Error('浏览器未打开调试端口：' + stderr.join('').slice(-1500));
@@ -567,8 +569,10 @@ async function main() {
     check(false, '执行异常：' + (err && err.message ? err.message : err));
     try { await shot('99-failure'); } catch (e) {}
   } finally {
+    try { await Promise.race([cdp.call('Browser.close'), sleep(1000)]); } catch (e) {}
     cdp.close();
     try { browser.proc.kill(); } catch (e) {}
+    try { fs.rmSync(browser.profile, { recursive: true, force: true }); } catch (e) {}
     try { fake.srv.close(); } catch (e) {}
   }
 

@@ -216,22 +216,25 @@ def scenario_test_rollback():
     check(test_node["status"] == "WAITING_HUMAN", "测试回退耗尽后转人工")
     if test_node["status"] != "WAITING_HUMAN":
         return
-    check(test_node.get("rollback_count") == 2,
-          "达到上限前实际回退 2 轮（%s）" % test_node.get("rollback_count"))
-    check(len(test_node.get("rollback_history") or []) == 3
+    rollback_limit = int(test_node.get("max_rollbacks", 2))
+    check(test_node.get("rollback_count") == rollback_limit,
+          "达到上限前实际回退 %d 轮（%s）"
+          % (rollback_limit, test_node.get("rollback_count")))
+    check(len(test_node.get("rollback_history") or []) == rollback_limit + 1
           and (test_node["rollback_history"][-1]).get("exhausted"),
-          "两轮回退和第三次失败均留在回退历史中")
-    check(len(code_node.get("attempts") or []) == 3,
-          "编码节点执行 3 次（初次 + 2 轮修正）")
+          "回退记录包含每轮修正和耗尽失败")
+    check(len(code_node.get("attempts") or []) == rollback_limit + 1,
+          "编码节点执行次数与回退上限一致")
     check(len(nodes[upstream_id].get("attempts") or []) == 1,
           "编码节点之前的成功上游没有重复执行")
     check((test_node.get("output") or {}).get("error_code") == "E-TEST-FAIL",
           "超过上限后保留测试失败报告")
     types = [e.get("type") for e in s.get("events", [])]
-    check(types.count("rollback.started") == 2 and "rollback.exhausted" in types,
+    check(types.count("rollback.started") == rollback_limit
+          and "rollback.exhausted" in types,
           "时间线记录每轮回退及回退耗尽事件")
-    check(s["run"]["stats"].get("rollbacks") == 2,
-          "运行统计记录 2 次受控回退")
+    check(s["run"]["stats"].get("rollbacks") == rollback_limit,
+          "运行统计记录受控回退次数")
 
     call("/api/config", {"fail_mode": "off"})
     retried = call("/api/nodes/%s/retry" % test_id, {})
@@ -246,6 +249,12 @@ def scenario_test_rollback():
         for node in waiting:
             call("/api/nodes/%s/approval" % node["id"],
                  {"decision": "approve", "comment": "回退修正后通过"})
+        for node in s["nodes"]:
+            if (node.get("kind") == "verification"
+                    and node.get("status") == "WAITING_REVIEW"
+                    and node.get("test_phase") == "review"):
+                call("/api/nodes/%s/test-review" % node["id"],
+                     {"decision": "approve", "comment": "场景测试自动审查"})
         time.sleep(0.2)
     check(s["run"]["status"] == "SUCCESS", "人工重试后流程继续并成功完成")
 
