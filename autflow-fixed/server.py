@@ -1311,6 +1311,29 @@ class SpecStore:
             self._flush()
             return _clone(spec), None
 
+    def delete(self, spec_id):
+        """删除一份规格；只动 data/specs.json，已生成的工作流草稿不受影响。"""
+        with self.lock:
+            if spec_id not in self.specs:
+                return False, "规格不存在"
+            removed = self.specs.pop(spec_id)
+            self._flush()
+            return True, removed.get("name") or spec_id
+
+    def delete_many(self, ids):
+        """批量删除：返回 (删掉的 id, 本来就不存在的 id)；只落盘一次。"""
+        deleted, missing = [], []
+        with self.lock:
+            for spec_id in ids:
+                if spec_id in self.specs:
+                    self.specs.pop(spec_id, None)
+                    deleted.append(spec_id)
+                else:
+                    missing.append(spec_id)
+            if deleted:
+                self._flush()
+        return deleted, missing
+
 
 STORE = Store()
 ARCHIVE = RunArchive(os.path.join(DATA_DIR, "runs.json"))
@@ -1588,13 +1611,22 @@ def _brief(text, limit=80):
 
 
 def _clauses(text):
-    """把目标拆成可执行的小句：逗号/分号/句号/“并且”切开，去掉序号与空白。"""
-    parts = re.split(r"[，,；;。\n]+|(?:并且|同时|以及)", str(text or ""))
+    """把目标拆成可执行的小句：按逗号/分号/句号切开，去掉序号与空白。
+
+    “并且/同时/以及”不再单切：它们后面往往是一个动作的补语，切开后会得到
+    “不依赖定时器累加”这种没有谓语的半句，变成不可能完成的子步骤。
+    切完仍然很短、又没有动作词的碎片，按原顺序并回上一句。
+    """
+    parts = re.split(r"[，,；;。\n]+", str(text or ""))
     out = []
     for p in parts:
         p = p.strip(" \t\u3000·、0123456789.（）()")
-        if len(p) >= 2 and p not in out:
-            out.append(p)
+        if len(p) < 2 or p in out:
+            continue
+        if out and len(p) <= 8 and not _has_action(p) and _cap_of(p) is None:
+            out[-1] = "%s，%s" % (out[-1], p)
+            continue
+        out.append(p)
     return out
 
 
@@ -1618,6 +1650,52 @@ def _cap_of(clause, hint=""):
             if best_key is None or key > best_key:
                 best, best_key = item, key
     return best
+
+
+# 约束/质量属性用词 vs 动作/落点用词。子步骤的标题必须是“要写什么”，
+# 不能是“要满足什么”——后者没有可实现的符号，模型只能写解释性文字，
+# 语法门必然报“第 1 行：invalid syntax”，然后整条任务反复重试。
+CONSTRAINT_HINT_RE = re.compile(
+    r"响应时间|响应|耗时|延迟|性能|吞吐|并发|离线|断网|无网络|纯单机|可用性|稳定性|"
+    r"兼容|内存|体积|包体|带宽|不超过|小于|大于|以内|至少|验收|通过率|准确率|覆盖率|%|毫秒|ms")
+ACTION_HINT_RE = re.compile(
+    r"校验|验证|计算|渲染|绘制|生成|保存|写入|读取|存储|加载|查询|筛选|排序|导出|导入|"
+    r"发送|推送|通知|同步|解析|转换|压缩|解码|编码|匹配|合并|拆分|统计|计数|更新|删除|"
+    r"新增|创建|注册|登录|鉴权|加密|解密|签名|去重|重试|回滚|调度|轮询|恢复|续算|启动|"
+    r"停止|暂停|继续|结束|计时|倒计时|记录|上报|绑定|解绑|挂载|监听|处理|格式化|映射|"
+    r"装配|定义|声明|建立|搭建|实现|编写|设计|接通|补齐|提供|维护|展示|显示|管理")
+
+
+def _has_action(text):
+    return bool(ACTION_HINT_RE.search(str(text or "")))
+
+
+def _is_constraint_clause(clause, cap=None):
+    """这条小句是“约束”吗？命中能力词表的一律当实现，保持原有行为。"""
+    text = str(clause or "")
+    if not text:
+        return False
+    if text.startswith("满足约束") or text.startswith("并确保"):
+        return True
+    if cap:
+        return False
+    if not CONSTRAINT_HINT_RE.search(text):
+        return False
+    if _has_action(text):
+        return bool(re.search(r"小于|大于|不超过|以内|至少|%|毫秒|ms|响应时间", text))
+    return True
+
+
+def _constraint_step(module, acceptance, svc, cn):
+    """整条目标都是约束时的兜底步骤：把验收口径落成可调用的自检函数。"""
+    detail = "；".join(_brief(str(a), 50) for a in (acceptance or [])[:2])
+    detail = detail or "把验收口径落成可调用的检查函数"
+    return {"title": "实现%s的可校验约束" % cn,
+            "how": ("写 %s：把验收口径落成可调用的保障/自检函数（例如 ensure_offline_mode()、"
+                    "measure_response_ms()），返回可断言的布尔值或整数毫秒；数值用整数常量，"
+                    "不要写 0.2秒、200ms 这类字面量。需要满足：%s" % (svc, detail)),
+            "file": svc, "symbols": ["ensure_offline_mode()", "measure_response_ms()"],
+            "assertion": detail, "est_lines": 25}
 
 
 def _impl_steps(module, role, acceptance, has_data=False, has_api=False, profile=None):
@@ -1656,10 +1734,15 @@ def _impl_steps(module, role, acceptance, has_data=False, has_api=False, profile
 
     goal = module.get("goal") or ""
     clauses = _clauses(goal)[:5] or [module.get("name") or "业务逻辑"]
-    steps, used_models = [], False
+    steps, used_models, deferred = [], False, []
     hint = module.get("name") or ""
     for clause in clauses:
         cap = _cap_of(clause, hint)
+        if _is_constraint_clause(clause, cap):
+            # “响应时间小于 0.2 秒”“纯单机离线运行”是验收口径，不是代码落点：
+            # 不建子步骤，改为挂到同文件的实现步骤上作为硬性约束。
+            deferred.append(clause)
+            continue
         if cap:
             fname = cap[1]
             used_models = used_models or fname == "models.py"
@@ -1676,6 +1759,14 @@ def _impl_steps(module, role, acceptance, has_data=False, has_api=False, profile
                           "how": "写 %s：把这条行为落成函数，入参、返回值、失败分支写清楚" % svc,
                           "file": svc, "symbols": [], "assertion": _brief(clause, 40),
                           "est_lines": 25})
+    if deferred and steps:
+        tail = "；".join(_brief(c, 40) for c in deferred[:3])
+        steps[-1]["how"] = "%s；同时必须满足（不得为了满足它写出非法字面量）：%s" % (
+            steps[-1].get("how") or "", tail)
+    if not steps:
+        # 整个模块的目标都是约束（典型：“性能与离线约束”）：落成一个可调用的自检实现，
+        # 否则会得到只写散文、必然卡在语法门的空转任务。
+        steps.append(_constraint_step(module, acceptance, svc, cn))
     if not has_data and not used_models:
         steps.insert(0, {"title": "定义%s的数据结构" % cn,
                          "how": "写 src/%s/models.py：数据类 + 字段校验" % slug,
@@ -1734,17 +1825,6 @@ def _test_steps(module, acceptance, profile=None):
     return steps
 
 
-def _review_steps(module, acceptance):
-    """评审节点：一条验收条款核对一项，最后给结论。"""
-    steps = [{"title": "核对：%s" % _brief(a, 36),
-              "how": "读实现与用例，标出未满足项与证据位置",
-              "assertion": str(a)[:60]} for a in (acceptance or [])[:5]]
-    steps.append({"title": "检查代码质量",
-                  "how": "重复逻辑、异常处理、硬编码、越界与注入风险"})
-    steps.append({"title": "给出评审结论", "how": "pass/fail + 阻塞问题清单，必须可执行"})
-    return steps
-
-
 def _design_steps(module, acceptance, profile=None):
     """设计节点：把模块目标翻成接口/字段/错误码约定，不写实现。"""
     slug = _module_slug(module)
@@ -1792,7 +1872,10 @@ def _steps_for(kind, module, role, acceptance, has_data=False, has_api=False, pr
     if kind == "verification":
         return _test_steps(module, acceptance, profile)
     if kind == "review":
-        return _review_steps(module, acceptance)
+        # 阶段4（评审）是"读代码 + 给结论"的一次性动作，没有可交付的代码片段，
+        # 拆子步骤只会让画布上多出一层空节点、并诱导逐步审核逐条停下等人工。
+        # 这里显式返回空列表：评审任务不带子步骤。
+        return []
     if kind == "integration":
         if (profile or {}).get("project_type") == "frontend_static":
             return [{"title": "加载完整单页入口",
@@ -2365,12 +2448,19 @@ def _defined_names(code):
 
 
 def _module_path(rel):
-    """src/m1/models.py → src.m1.models"""
+    """src/m1/models.py → src.m1.models
+
+    目录名带连字符、点开头或处于依赖目录（.venv/node_modules/site-packages）时
+    返回空串：那种路径根本不能当模块名，补进 import 只会让第 1 行变非法。
+    """
     parts = [p for p in str(rel or "").replace("\\", "/").split("/") if p]
     if parts and parts[-1].endswith(".py"):
         parts[-1] = parts[-1][:-3]
     if parts and parts[-1] == "__init__":
         parts = parts[:-1]
+    for part in parts:
+        if not part.isidentifier():
+            return ""
     return ".".join(parts)
 
 
@@ -2439,7 +2529,7 @@ STEP_LANG = {".py": "python", ".js": "javascript", ".ts": "typescript",
 
 def _generate_step_code(task, step, target, ai_id=None, prior="", feedback="",
                         previous="", mode="file", workspace=None,
-                        design_context=""):
+                        design_context="", temperature=0.2):
     """让模型生成一段代码。
 
     mode="snippet"：只生成当前子步骤的片段，prompt 里带上同文件已生成的代码、
@@ -2531,17 +2621,37 @@ def _generate_step_code(task, step, target, ai_id=None, prior="", feedback="",
         messages = [{"role": "system", "content": system},
                     {"role": "user", "content": "\n\n".join(parts)}]
     else:
+        parts = [
+            "目标文件：%s" % target,
+            "任务：%s" % (task.get("title") or ""),
+            "这一步：%s" % doing,
+            "怎么做：%s" % how,
+            "验收：%s" % acceptance,
+            "完成标准：%s" % done,
+            interface_rule,
+        ]
+        if design_context.strip():
+            parts.append("该模块已审核的设计契约（必须遵守，不要另造接口）：\n"
+                         "```text\n%s\n```" % design_context.strip()[-8000:])
+        if interface_text:
+            parts.append("本任务相关的现有源码接口（只读；调用必须与这些真实定义一致）：\n%s"
+                         % interface_text[-16000:])
+        if previous.strip():
+            parts.append("这个文件现在的完整内容（上一次的产物，有问题，需要改）：\n"
+                         "```%s\n%s\n```" % (lang, previous.strip()[-8000:]))
+        if prior.strip():
+            parts.append("同一个文件里已经写好的代码（不要重复，直接复用其中的名字）：\n"
+                         "```%s\n%s\n```" % (lang, prior.strip()[-6000:]))
+        if feedback.strip():
+            parts.append("人工修改意见（必须逐条落实）：%s" % feedback.strip()[:1500])
+        parts.append(
+            "跨包 import（src./app./lib. 开头）只能引用工作区里真实存在的文件，"
+            "不确定就不要 import，直接在本文件实现，严禁臆造模块或函数。")
+        parts.append("请给出可直接写入 %s 的完整代码。" % target)
         messages = [
             {"role": "system", "content": "你是资深工程师。只输出目标文件的完整源码，"
                                           "不要解释、不要 Markdown 围栏。"},
-            {"role": "user", "content":
-                "目标文件：%s\n任务：%s\n这一步：%s\n怎么做：%s\n验收：%s\n完成标准：%s\n"
-                "%s\n\n%s\n\n"
-                "跨包 import（src./app./lib. 开头）只能引用工作区里真实存在的文件，"
-                "不确定就不要 import，直接在本文件实现，严禁臆造模块或函数。\n\n"
-                "请给出可直接写入 %s 的完整代码。"
-                % (target, task.get("title") or "", doing, how, acceptance, done,
-                   interface_rule, interface_text[-16000:], target)},
+            {"role": "user", "content": "\n\n".join(parts)},
         ]
     finish = ""
     saw_reasoning = False
@@ -2554,7 +2664,7 @@ def _generate_step_code(task, step, target, ai_id=None, prior="", feedback="",
                                             % (target, doing, how, interface_rule,
                                                interface_text[-16000:])},
             ]
-        reply = LLM.chat(messages, timeout=120, temperature=0.2,
+        reply = LLM.chat(messages, timeout=120, temperature=temperature,
                          max_tokens=16000, ai_id=ai_id)
         finish = reply.get("finish") or ""
         if reply.get("reasoning"):
@@ -2598,9 +2708,10 @@ def decompose_spec(spec):
       P1 设计：工程骨架打头；P0 或涉及接口/数据模型的模块追加「方案与接口设计」
       P2 编码：每个模块一条「功能实现」，写明目标文件、技术路线、验收条款
       P3 测试：每个模块一条「单元测试与回归」，要求 pytest 用例矩阵
-      P4 评审：每个模块一条「代码评审」，对照验收条款给结论
+      P4 评审：每个模块一条「代码评审」，对照验收条款给结论（不拆子步骤）
       P5 交付：集成联调 + 交付清单，收所有分支
-    每条任务都带 what（做什么）/ how（怎么做）/ files（落在哪）/ steps（子步骤），
+    除 P4 外每条任务都带 what（做什么）/ how（怎么做）/ files（落在哪）/ steps（子步骤）；
+    P4 的 steps 恒为空列表——评审是一次性读码出结论，没有可逐段交付的代码，
     `plan_from_tasks` 再把它们变成 DAG 节点。
     """
     modules = [dict(m) for m in (spec.get("modules") or [])]
@@ -2806,8 +2917,8 @@ def decompose_spec(spec):
                     for x in cap[2]]
             if any(x in used_syms for x in syms):
                 continue
-            impl_steps.append({"title": "满足约束：%s" % _brief(c, 34),
-                               "how": cap[4],
+            impl_steps.append({"title": "实现 %s" % syms[0],
+                               "how": "%s（同时满足约束：%s）" % (cap[4], _brief(c, 30)),
                                "file": "src/%s/%s" % (slug, cap[1]),
                                "symbols": syms,
                                "assertion": cap[3],
@@ -3004,6 +3115,8 @@ AGENT_ERR = {
     "E-NETWORK": {"category": "network", "label": "网络/服务", "retryable": True},
     "E-QUOTA":   {"category": "quota",   "label": "模型额度", "retryable": False},
     "E-AGENT":   {"category": "agent",   "label": "执行器",   "retryable": False},
+    # 同一上下文连续重跑拿到逐字相同的输出：不是暂时性故障，重试只会重复失败
+    "E-STALL":   {"category": "stall",   "label": "重试无变化", "retryable": False},
     # 阶段 3 测试单元的稳定分级；这些错误都由测试单元逻辑决定回退目标。
     "FAILED_ENV":       {"category": "environment", "label": "环境阻断", "retryable": False},
     "FAILED_TEST":      {"category": "test_code",  "label": "测试代码错误", "retryable": False},
@@ -3498,6 +3611,8 @@ class Engine:
                     "agent": ("llm" if SETTINGS.public()["active"] else "mock")
                     if LOCAL_CODE_EXECUTION_ENABLED else "mock"}
         self.state_store = RunStateStore(RUN_STATE_PATH)
+        # 每个子步骤上一次产出的哈希：用来识别“重试拿到逐字相同的答案”
+        self._step_digests = {}
         # 当前运行所绑定的定义（运行时冻结，避免运行中编辑影响执行）
         self.wf = _clone(WORKFLOW)
         with self.lock:
@@ -4150,7 +4265,113 @@ class Engine:
             if edge.get("source") in reset_ids and edge.get("target") in reset_ids:
                 edge["active"] = True
 
-    def retry_node(self, node_id):
+    def _workspace_signature(self, n):
+        """这一节点落点文件的内容签名。
+
+        人工重试前后如果不改文件，签名不变——这正是“同样的输入再点一次还是同样结果”
+        的可观测证据，用它决定能不能继续消耗重试次数。
+        """
+        ws = self.run.get("workspace") or ""
+        paths = []
+        task = n.get("task") or {}
+        for item in list(task.get("files") or []) + [
+                f.get("path") for f in (n.get("files") or []) if isinstance(f, dict)]:
+            rel = str(item or "").strip()
+            if rel and rel not in paths:
+                paths.append(rel)
+        digest = hashlib.sha1()
+        for rel in sorted(paths)[:24]:
+            full = _workspace_path(ws, rel) if ws else None
+            text = _read_text(full) if full else ""
+            digest.update(rel.encode("utf-8"))
+            digest.update((text or "").encode("utf-8"))
+        # 换模型/换服务地址也算“输入变了”：此时允许再试一次，
+        # 否则改好配置也会被“文件没变”挡在门外。
+        try:
+            conf = SETTINGS.spec(n.get("ai_id")) if n.get("ai_id") else SETTINGS.data
+        except Exception:
+            conf = {}
+        digest.update(("|%s|%s|%s" % ((conf or {}).get("base_url"),
+                                      (conf or {}).get("model"),
+                                      (conf or {}).get("temperature"))).encode("utf-8"))
+        if not paths:
+            return self._artifact_hash(n)
+        return digest.hexdigest()[:16]
+
+    def _retry_evidence(self, n, feedback=""):
+        """把上一轮的真实失败现场摘成一段文本，随重跑一起送进 prompt。
+
+        没有这段，重跑等于把逐字相同的 prompt 再发一次，模型只能给出同样的错误答案。
+        """
+        lines = []
+        message = str(n.get("message") or "").strip()
+        if message:
+            lines.append("失败结论：%s" % message[:400])
+        gate = n.get("gate") or {}
+        failed_gates = ["%s=%s" % (k, v) for k, v in gate.items() if v == "fail"]
+        if failed_gates:
+            lines.append("未通过的门：%s" % "、".join(failed_gates))
+        output = n.get("output") or {}
+        if isinstance(output, dict):
+            for key in ("error", "reason", "syntax_error", "failed_tests", "verify_error"):
+                value = output.get(key)
+                if value:
+                    lines.append("%s：%s" % (key, str(value)[:400]))
+            for item in (output.get("failed") or [])[:8]:
+                if isinstance(item, dict) and item.get("error"):
+                    lines.append("%s：%s" % (item.get("path") or "?",
+                                             str(item["error"])[:300]))
+            uncovered = output.get("uncovered_acceptance") or []
+            if uncovered:
+                lines.append("未覆盖的验收：%s" % "；".join(
+                    str(x)[:120] for x in uncovered[:8]))
+            context = test_unit.failure_context(output, self.run.get("workspace") or None,
+                                               limit=24)
+            if context.strip():
+                lines.append("测试失败现场：\n%s" % context.strip()[:1600])
+        report_path = str(n.get("test_report_path") or "")
+        if report_path and os.path.isfile(report_path):
+            try:
+                with open(report_path, encoding="utf-8") as handle:
+                    report = json.load(handle)
+            except (OSError, ValueError):
+                report = {}
+            if isinstance(report, dict):
+                uncovered = report.get("uncovered_acceptance") or []
+                if uncovered:
+                    lines.append("报告里未覆盖的验收：%s" % "；".join(
+                        str(x)[:120] for x in uncovered[:8]))
+                summary = report.get("summary") or {}
+                if isinstance(summary, dict) and int(summary.get("failed") or 0):
+                    lines.append("报告汇总：通过 %s、失败 %s" % (
+                        summary.get("passed"), summary.get("failed")))
+                tail = str(report.get("output_tail") or "")
+                if tail.strip():
+                    context = test_unit.failure_context(
+                        {"output": tail}, self.run.get("workspace") or None, limit=24)
+                    if context.strip():
+                        lines.append("测试报告里的失败现场：\n%s" % context.strip()[:1600])
+        if n.get("test_feedback"):
+            lines.append("上一轮人工对测试代码的意见（必须落实）：%s"
+                         % str(n["test_feedback"])[:600])
+        for line in (n.get("logs") or [])[-10:]:
+            text = str(line or "").strip()
+            if text.startswith("✗") or text.startswith("↻") and "失败" in text:
+                lines.append(text[:300])
+        if feedback.strip():
+            lines.append("人工本次要求（优先级最高，必须逐条落实）：%s"
+                         % feedback.strip()[:1200])
+        seen, picked = set(), []
+        for line in lines:
+            if line not in seen:
+                seen.add(line)
+                picked.append(line)
+        return "\n".join(picked)[:4000]
+
+    def retry_node(self, node_id, feedback=""):
+        feedback = str(feedback or "").strip()
+        if len(feedback) > 2000:
+            feedback = feedback[:2000]
         with self.lock:
             if self.run.get("status") in ("SUCCESS", "FAILED", "CANCELLED"):
                 return False, "本次运行已经结束，不能重试单个节点；请点击顶部「重新运行」创建新运行"
@@ -4158,6 +4379,23 @@ class Engine:
             if not n or n["status"] not in ("FAILED", "WAITING_HUMAN", "WAITING_REVIEW",
                                              "UNCERTAIN"):
                 return False, "该节点当前不可重试"
+            # 人工重试不带现场 = 把同一份 prompt 再发一次，模型只会给出同样的错误。
+            # 这里的证据会在重跑时注入 prompt（rework_context），没有证据就不再重试。
+            evidence = self._retry_evidence(n, feedback)
+            if not evidence.strip() and n["status"] == "UNCERTAIN":
+                evidence = ("上次执行结果不确定（UNCERTAIN），没有被任何人确认通过："
+                            "请重新执行，并保证输出能被独立验证。")
+            if not evidence.strip():
+                return False, ("这个节点没有可用的失败现场（没有报错、没有日志、没有测试报告），"
+                               "再跑一次也是同样的结果。请先在子步骤里按反馈重写，或换模型后重试。")
+            signature = self._workspace_signature(n)
+            changed = bool(signature) and signature != n.get("retry_signature")
+            n["retry_signature"] = signature
+            n["retry_unchanged"] = 0 if changed else int(n.get("retry_unchanged") or 0) + 1
+            if n["retry_unchanged"] >= 2:
+                return False, ("连续 %d 次重试没有任何文件变化（签名 %s），说明模型在同一上下文下"
+                               "只会重复上一次的答案。请按反馈重写子步骤、换一个模型，或调整规格后再试。"
+                               % (n["retry_unchanged"], signature))
             # 重跑会让下游基于旧产物的结果失效：整段下游一起重置，
             # 否则会出现“上游改了、下游还挂着旧结论”的假成功。
             scope = self._descendants(node_id) - {node_id}
@@ -4172,14 +4410,22 @@ class Engine:
                 n["test_stage"] = ""
                 n["test_gen_retries"] = 0
                 # 人工已经介入并选择“修正后重试”，视为开启一轮新的受控尝试。
-                # 历史列表继续保留用于审计，但旧熔断计数和连续签名不能污染新一轮，
-                # 否则修好测试后遇到一次真实实现失败也会立刻再次熔断。
-                n["rollback_count"] = 0
-                n["failure_owner_history"] = []
+                # 历史列表继续保留用于审计；只有在工作区真的变了（说明这次确实做了修改）
+                # 时才复位熔断，防止“什么都没改、一直点重试”把熔断器刷掉。
+                if changed:
+                    n["rollback_count"] = 0
+                    n["failure_owner_history"] = []
+            rounds = int((n.get("rework") or {}).get("round") or 1) + 1
+            n["rework"] = {"note": feedback, "round": rounds, "kind": "manual_retry",
+                           "by": "人工", "at": round(self.run.get("elapsed") or 0, 2)}
+            n["rework_context"] = evidence
+            n["manual_retries"] = int(n.get("manual_retries") or 0) + 1
             n["retry_count"] = 0
             n["gate"] = {}
             n["message"] = "人工触发重跑"
-            n["logs"].append("↻ 人工触发重跑，尝试计数已重置")
+            n["logs"].append("↻ 人工触发重跑（第 %d 次，携带失败现场 %d 字%s）"
+                             % (n["manual_retries"], len(evidence),
+                                "，含本次要求" if feedback else ""))
             self._invalidate_preview(str(n.get("task_id") or ""))
             self._set_status(n, "READY", "人工重跑")
             # 恢复期的核对流程保持 RECONCILING，直到显式恢复；普通挂起则直接继续
@@ -4768,9 +5014,17 @@ class Engine:
         return AgentResult.success(output)
 
     def _code_symbol_index(self, ws_dir):
-        """工作区里已定义的符号 → 文件，用于自动补 import。"""
+        """工作区里已定义的符号 → 文件，用于自动补 import。
+
+        依赖目录/缓存目录不算项目源码：把 .venv 里的 setattr 当成“本项目的符号”
+        会补出 `from .venv.Lib.site-packages... import setattr` 这种非法 import。
+        """
         index = {}
-        for root, _dirs, names in os.walk(ws_dir):
+        skip = {".venv", "venv", "env", "node_modules", "__pycache__", ".git",
+                ".autflow", "site-packages", "dist", "build", ".mypy_cache",
+                ".pytest_cache", ".idea", ".vscode"}
+        for root, dirs, names in os.walk(ws_dir):
+            dirs[:] = [d for d in dirs if d not in skip and not d.startswith(".")]
             for name in names:
                 if not name.endswith(".py"):
                     continue
@@ -4786,17 +5040,20 @@ class Engine:
                         index.setdefault(str(sym["name"]), rel)
         return index
 
-    def _generate_snippet(self, node, task, step, rel, sym_index, ai_id, prior):
+    def _generate_snippet(self, node, task, step, rel, sym_index, ai_id, prior,
+                          feedback=""):
         """生成一段代码并补 import、做语法自检；返回 (片段, 错误)。"""
         snippet, error = "", ""
+        feedback = str(feedback or "").strip()
         for attempt in range(2):
             try:
                 snippet = _generate_step_code(
                     task, step, rel, ai_id, prior=prior, mode="snippet",
                     workspace=self.run.get("workspace"),
                     previous="" if attempt == 0 else snippet,
-                    feedback="" if attempt == 0 else
-                    "上一次这段代码写进文件后语法检查失败：%s。请修正后重新输出。" % error)
+                    feedback=feedback if attempt == 0 else
+                    "上一次这段代码写进文件后语法检查失败：%s。请修正后重新输出。" % error,
+                    temperature=(0.5 if feedback and attempt == 0 else 0.2))
             except llm_client.LLMNotConfigured:
                 raise
             except Exception as exc:
@@ -4820,7 +5077,8 @@ class Engine:
         self._agent_log(node["id"], "→ 子步骤 %d/%d：%s（先放 staging，等待审核）"
                         % (i + 1, len(steps), step.get("title") or rel))
         snippet, error = self._generate_snippet(
-            node, task, step, rel, self._code_symbol_index(root), ai_id, prior)
+            node, task, step, rel, self._code_symbol_index(root), ai_id, prior,
+            feedback=(node.get("rework_context") or "") if i == 0 else "")
         if not snippet:
             return None, rel, error
         if not _write_text(stage, _append_snippet(prior, snippet)):
@@ -4938,7 +5196,13 @@ class Engine:
 
         index = self._code_symbol_index(ws_dir)
         state, written, failed, loc = [], [], [], 0
-        round_no = (ctx.get("rework") or {}).get("round") or 1
+        seen_files = set()
+        rework = ctx.get("rework") or {}
+        round_no = rework.get("round") or 1
+        # 人工重跑：必须把失败现场和本次要求真正送进 prompt，并换一个采样温度，
+        # 否则同一份 prompt 只会拿到同一份输出（这就是“一直人工重试”的根因）。
+        retry_context = str(ctx.get("rework_context") or "").strip()
+        fresh = (rework.get("kind") == "manual_retry")
         design_context = ""
         if task.get("module"):
             module_slug = _module_slug({
@@ -4954,9 +5218,11 @@ class Engine:
                 failed.append({"index": i, "path": rel, "error": "路径越界"})
                 continue
             base = _read_text(target) or ""
-            if base and round_no == 1 and i == 0:
-                # 本轮是第一次生成：清空旧文件，避免把上一轮的代码再拼一遍
+            if (round_no == 1 or fresh) and rel not in seen_files:
+                # 本轮是第一次生成（或人工重跑）：清空这个文件的旧内容，
+                # 避免把上一轮的代码再拼一遍；同文件后续子步骤才继续追加。
                 base = ""
+            seen_files.add(rel)
             self._agent_log(node["id"], "→ 子步骤 %d/%d：%s" % (i + 1, len(steps), step.get("title") or rel))
             snippet, error = "", ""
             for attempt in range(2):
@@ -4966,9 +5232,10 @@ class Engine:
                         workspace=self.run.get("workspace"),
                         design_context=design_context,
                         previous="" if attempt == 0 else snippet,
-                        feedback="" if attempt == 0 else
+                        feedback=retry_context if attempt == 0 else
                         "上一次合并后的源码检查失败（可能是语法或模块初始化错误）：%s。请修正后重新输出。"
-                        % error)
+                        % error,
+                        temperature=(0.55 if fresh and attempt == 0 else 0.2))
                 except llm_client.LLMNotConfigured:
                     return AgentResult.failure(make_error(
                         "E-AGENT", "还没配置模型，无法生成代码：在右上角「模型」填好 base_url 与 API Key"))
@@ -4979,6 +5246,19 @@ class Engine:
                 snippet = _auto_import(snippet, rel, index)
                 merged = _append_snippet(base, snippet)
                 error = _syntax_error(rel, merged)
+                if error:
+                    # 只报“第 1 行：invalid syntax”没法定位：把首行和出错行的原文一起带出来，
+                    # 一眼能看出模型写的是散文、JS 注释、带单位的中文字面量还是非法 import。
+                    lines = (merged or "").splitlines()
+                    head = ((snippet or "").strip().splitlines() or [""])[0][:80]
+                    hit = re.search(r"第\s*(\d+)\s*行", error)
+                    detail = ""
+                    if hit:
+                        no = int(hit.group(1))
+                        if 1 <= no <= len(lines):
+                            detail = "，出错行：%s" % lines[no - 1].strip()[:80]
+                    error = "%s（产出首行：%s%s）" % (error, head, detail)
+                    self._agent_log(node["id"], "· 语法检查未通过：%s%s" % (head, detail))
                 if (not error and task.get("project_type") == "frontend_static"
                         and rel.replace("\\", "/").startswith("src/modules/")
                         and rel.lower().endswith((".js", ".mjs"))):
@@ -4995,6 +5275,38 @@ class Engine:
                 failed.append({"index": i, "path": rel, "error": error or "没有产出"})
                 self._agent_log(node["id"], "✗ %s：%s" % (step.get("title") or rel, error or "没有产出"))
                 continue
+            # 与上一次逐字相同 = 同一上下文下的重复答案，再写一遍只是浪费一次重试。
+            # 先换整文件重写（不同 prompt、不同温度），仍然相同就明确升级，不再假装重试。
+            digest = hashlib.sha1(snippet.encode("utf-8")).hexdigest()
+            stall_key = (self.run.get("run_id") or "", node["id"], i)
+            previous_digest = self._step_digests.get(stall_key)
+            if previous_digest and digest == previous_digest:
+                self._agent_log(node["id"], "· 本步骤输出与上次逐字相同，改为整文件重写")
+                try:
+                    snippet = _generate_step_code(
+                        task, step, rel, ai_id, prior="", mode="file",
+                        workspace=self.run.get("workspace"),
+                        design_context=design_context,
+                        previous=snippet,
+                        feedback="上一次的输出被判定为无效（与失败那一轮逐字相同）。"
+                                 "不要重复同样的写法，换一种实现思路，并直接给出整个文件的完整源码。"
+                                 + (("\n失败现场与人工要求（必须落实）：\n" + retry_context)
+                                    if retry_context else ""),
+                        temperature=0.8)
+                except Exception as exc:
+                    snippet, error = "", str(exc)[:200]
+                snippet = _auto_import(snippet, rel, index) if snippet else ""
+                digest = hashlib.sha1(snippet.encode("utf-8")).hexdigest() if snippet else ""
+                base = ""      # 整文件重写：不追加到旧内容后面
+                if not snippet or digest == previous_digest:
+                    return AgentResult.failure(make_error(
+                        "E-STALL",
+                        "子步骤 %d（%s）连续重试仍输出逐字相同的代码：模型在当前上下文下"
+                        "已经给不出新实现。请换一个模型，或把该子步骤拆得更小后再试"
+                        % (i + 1, rel),
+                        gate={"format": "fail", "compile": "skip",
+                              "review": "skip", "human": "skip"}))
+            self._step_digests[stall_key] = digest
             old = _read_text(target) or ""
             if old:
                 snap = _history_version_path(self.run.get("run_id") or "", round_no, rel)
@@ -7145,6 +7457,22 @@ class Handler(BaseHTTPRequestHandler):
             return self._save_spec(parts[2], self._body())
         return self._json({"error": "not found"}, 404)
 
+    def do_DELETE(self):
+        path = urlparse(self.path).path
+        body = self._body()   # 顺带读掉请求体，避免 keep-alive 连接里残留的 body 污染下一个请求
+        parts = [p for p in path.split("/") if p]
+        try:
+            if len(parts) == 3 and parts[0] == "api" and parts[1] == "specs":
+                return self._delete_spec(parts[2])
+            if len(parts) == 2 and parts[0] == "api" and parts[1] == "specs":
+                return self._delete_specs(body)
+        except Exception as exc:   # noqa: BLE001 - 兜底：把异常变成可读 JSON，不要返回空响应
+            import traceback
+            print("[delete] %s failed: %r" % (path, exc), file=sys.stderr, flush=True)
+            traceback.print_exc()
+            return self._json({"ok": False, "message": "删除失败：%s: %s" % (type(exc).__name__, exc)}, 500)
+        return self._json({"error": "not found"}, 404)
+
     # ---------- 定义编辑 ----------
     def _editor_payload(self):
         wid = STORE.default_id()
@@ -7196,6 +7524,36 @@ class Handler(BaseHTTPRequestHandler):
         if err:
             return self._json({"ok": False, "message": err}, 404)
         return self._json({"ok": True, "message": "规格已保存", "spec": spec})
+
+    def _delete_spec(self, spec_id):
+        ok, info = SPECS.delete(spec_id)
+        if not ok:
+            return self._json({"ok": False, "message": info}, 404)
+        return self._json({"ok": True, "message": "规格「%s」已删除" % info,
+                           "spec_id": spec_id, "specs": SPECS.list()})
+
+    def _delete_specs(self, body):
+        """批量删除规格：body = {"ids": ["SP1", "SP2", ...]}"""
+        raw = body.get("ids")
+        if not isinstance(raw, list):
+            return self._json({"ok": False, "message": "ids 必须是数组"}, 400)
+        ids, seen = [], set()
+        for item in raw[:200]:
+            spec_id = str(item or "").strip()
+            if spec_id and spec_id not in seen:
+                seen.add(spec_id)
+                ids.append(spec_id)
+        if not ids:
+            return self._json({"ok": False, "message": "没有选中要删除的规格"}, 400)
+        deleted, missing = SPECS.delete_many(ids)
+        if not deleted:
+            return self._json({"ok": False, "message": "选中的规格都不存在",
+                               "missing": missing}, 404)
+        message = "已删除 %d 份规格" % len(deleted)
+        if missing:
+            message += "；另有 %d 份已不存在" % len(missing)
+        return self._json({"ok": True, "message": message, "deleted": deleted,
+                           "missing": missing, "specs": SPECS.list()})
 
     def _decompose_spec(self, spec_id):
         """规格 → 任务清单。只读：分解结果由前端暂存，正式编排在 T4 落库。"""
@@ -7823,7 +8181,7 @@ class Handler(BaseHTTPRequestHandler):
                 ok, msg = ENGINE.review_test(node_id, decision,
                                              body.get("comment", ""))
             elif action == "retry":
-                ok, msg = ENGINE.retry_node(node_id)
+                ok, msg = ENGINE.retry_node(node_id, body.get("feedback", ""))
             elif action == "skip":
                 ok, msg = ENGINE.skip_node(node_id)
             elif action == "confirm":

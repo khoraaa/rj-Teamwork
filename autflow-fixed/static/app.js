@@ -50,6 +50,7 @@ const app = {
   frozen: false, histId: null,   // 历史回看：冻结实时刷新
   def: null, defKey: '', dirty: false, errors: [],
   specs: [], specId: null, specModules: [], tasks: [],   // 设计规格 → 任务清单
+  specBatchSel: null,      // 批量删除模式：null=未展开；Set=当前勾选的规格 id
   specTemplate: null,      // 规格面板选中的流程模板（标准 SE / 敏捷精简 / 企业合规）
   // 分解预览：把"规格编排出来的图"临时画在画布上（只读、不落库），退出即还原
   preview: null, previewMode: 'view', specNewFrom: null,
@@ -1215,8 +1216,15 @@ function renderDetail(force) {
                  <button class="btn danger" onclick="doReviewReturn('${n.id}')">退回修改</button>
                </div>`;
   } else if (n.status === 'WAITING_HUMAN' || n.status === 'FAILED') {
-    actions = `<button class="btn warn" onclick="doRetry('${n.id}')">重试该节点</button>
-               <button class="btn ghost" onclick="doSkip('${n.id}')">跳过</button>`;
+    const lastErr = (n.attempts || []).slice().reverse().find(a => a.error_code);
+    actions = `<input id="retryNote" class="ap-input" value="${esc(app.retryNote || '')}"
+                      oninput="app.retryNote = this.value"
+                      placeholder="这次要改什么（可留空：留空时自动附上失败现场与报错）">
+               <div class="ap-note">重试会带上最后一次的真实失败现场（${esc((lastErr && lastErr.error_code) || '无错误码')}）；产物完全没有变化时会被拒绝，避免空转。</div>
+               <div class="ap-btns">
+                 <button class="btn warn" onclick="doRetry('${n.id}')">重试该节点</button>
+                 <button class="btn ghost" onclick="doSkip('${n.id}')">跳过</button>
+               </div>`;
   }
 
   const lastErr = (n.attempts || []).slice().reverse().find(a => a.error_code);
@@ -2847,9 +2855,15 @@ async function doTestReview(id, decision) {
   refresh();
 }
 async function doRetry(id) {
-  const r = await api(`/api/nodes/${id}/retry`);
+  const box = $('#retryNote');
+  const feedback = String((box ? box.value : app.retryNote) || '').trim();
+  const r = await api(`/api/nodes/${id}/retry`, { feedback });
   if (r && r.ok === false) toast(r.message || '节点不能重试', true);
-  else { toast('已重新执行该节点'); await refresh(); }
+  else {
+    app.retryNote = '';
+    toast(feedback ? '已带着你的要求重新执行' : '已带着失败现场重新执行');
+    await refresh();
+  }
 }
 function doSkip(id) { api(`/api/nodes/${id}/skip`); }
 
@@ -3174,6 +3188,20 @@ function syncSpecButtons() {
   }
   const s = $('#btnSpecSave');
   if (s) s.disabled = !!app.preview;
+  // 删除只对"已保存的当前规格"开放：新建未保存、预览中都没有可删的对象
+  const x = $('#btnSpecDelete');
+  if (x) {
+    x.disabled = !app.specId || !!app.preview || busy;
+    x.title = !app.specId
+      ? '当前是新建未保存的规格，没有可删除的对象'
+      : (busy ? '运行进行中，暂不能删除规格' : '删除当前已保存的设计规格（不可恢复；不影响已生成的工作流）');
+  }
+  // 批量：没有已保存的规格就没有可勾选的对象
+  const b = $('#btnSpecBatch');
+  if (b) {
+    b.disabled = !(app.specs || []).length;
+    b.title = b.disabled ? '还没有已保存的规格' : '批量管理：勾选多份规格一次删除';
+  }
 }
 
 async function loadSpecs(selectId) {
@@ -3187,6 +3215,15 @@ async function loadSpecs(selectId) {
   const sel = $('#specSel');
   sel.innerHTML = app.specs.map(s =>
     `<option value="${esc(s.id)}">${esc(s.name)} · ${s.module_count} 模块</option>`).join('');
+  // 批量面板开着时跟着刷新，避免删完还显示已经不存在的规格
+  const batch = $('#specBatch');
+  if (batch && !batch.hidden) {
+    if (!app.specBatchSel) app.specBatchSel = new Set();
+    for (const id of [...app.specBatchSel]) {
+      if (!app.specs.some(s => s.id === id)) app.specBatchSel.delete(id);
+    }
+    renderSpecBatch();
+  }
   if (!app.specs.length) { newSpec(); return; }
   const pick = selectId && app.specs.some(s => s.id === selectId) ? selectId : app.specs[0].id;
   await openSpecById(pick);
@@ -3243,6 +3280,134 @@ async function backToSavedSpec() {
     return;
   }
   await loadSpecs(from || undefined);
+}
+
+/* 删除当前选中的已保存规格：二次确认 → DELETE /api/specs/<id> → 重新载入列表 */
+async function deleteSpec() {
+  const id = app.specId;
+  if (!id) {
+    toast('当前是新建未保存的规格，没有可删除的对象', true);
+    return;
+  }
+  const meta = (app.specs || []).find(s => s.id === id);
+  const name = meta ? meta.name : id;
+  const ok = window.confirm('确定删除设计规格「' + name + '」？\n\n'
+    + '删除后不可恢复；已生成/已保存的工作流草稿不受影响。');
+  if (!ok) return;
+  if (app.preview) cancelPreview({ silent: true });
+  const r = await api('/api/specs/' + encodeURIComponent(id), {}, 'DELETE');
+  if (!r || r.ok === false) return;      // 失败提示已由 api() 统一弹出
+  app.specId = null;
+  app.specModules = [];
+  app.specs = r.specs || [];
+  if (app.specBatchSel) app.specBatchSel.delete(id);
+  toast('已删除规格「' + name + '」');
+  if (!app.specs.length) {
+    // 全删光：留在"新建"状态，不要显示上一份规格的残留字段
+    newSpec();
+    $('#specNote').textContent = '还没有已保存的规格，填完点「保存规格」即可';
+    const box = $('#specBatch');
+    if (box && !box.hidden) renderSpecBatch();
+    return;
+  }
+  await loadSpecs();
+}
+
+/* ---------------------------------------------------- 批量删除设计规格 */
+
+function toggleSpecBatch(force) {
+  const box = $('#specBatch');
+  if (!box) return;
+  const open = typeof force === 'boolean' ? force : box.hidden;
+  if (!open) {
+    box.hidden = true;
+    app.specBatchSel = null;
+    const btn = $('#btnSpecBatch');
+    if (btn) btn.classList.remove('active');
+    return;
+  }
+  app.specBatchSel = new Set();
+  box.hidden = false;
+  const btn = $('#btnSpecBatch');
+  if (btn) btn.classList.add('active');
+  renderSpecBatch();
+}
+
+function renderSpecBatch() {
+  const box = $('#specBatchList');
+  if (!box) return;
+  const list = app.specs || [];
+  const sel = app.specBatchSel || (app.specBatchSel = new Set());
+  if (!list.length) {
+    box.innerHTML = '<div class="empty-mod">还没有已保存的规格</div>';
+    syncSpecBatchCount();
+    return;
+  }
+  box.innerHTML = list.map(s => `
+    <label class="spec-batch-item" title="${esc(s.name)}">
+      <input type="checkbox" data-id="${esc(s.id)}"${sel.has(s.id) ? ' checked' : ''}
+             onchange="toggleSpecBatchOne('${esc(s.id)}', this.checked)">
+      <span class="nm">${esc(s.name)}</span>
+      <span class="mt">${esc(s.id)} · ${s.module_count} 模块 · r${s.revision || 1}</span>
+    </label>`).join('');
+  syncSpecBatchCount();
+}
+
+function toggleSpecBatchOne(id, on) {
+  if (!app.specBatchSel) app.specBatchSel = new Set();
+  if (on) app.specBatchSel.add(id); else app.specBatchSel.delete(id);
+  syncSpecBatchCount();
+}
+
+function toggleSpecBatchAll(on) {
+  app.specBatchSel = on ? new Set((app.specs || []).map(s => s.id)) : new Set();
+  renderSpecBatch();
+}
+
+function syncSpecBatchCount() {
+  const sel = app.specBatchSel || new Set();
+  const n = sel.size;
+  const total = (app.specs || []).length;
+  const cnt = $('#specBatchCount');
+  if (cnt) cnt.textContent = '已选 ' + n + ' / ' + total + ' 份';
+  const del = $('#btnSpecBatchDelete');
+  if (del) del.disabled = !n || !!(app.run && app.run.status && app.run.status !== 'IDLE');
+  const all = $('#specBatchAll');
+  if (all) {
+    all.checked = !!n && n === total;
+    all.indeterminate = n > 0 && n < total;
+  }
+}
+
+async function deleteSpecsBatch() {
+  const ids = app.specBatchSel ? [...app.specBatchSel] : [];
+  if (!ids.length) { toast('先勾选要删除的规格', true); return; }
+  const picked = (app.specs || []).filter(s => app.specBatchSel.has(s.id));
+  const preview = picked.slice(0, 6).map(s => '· ' + s.name).join('\n')
+    + (picked.length > 6 ? '\n· …等 ' + picked.length + ' 份' : '');
+  const ok = window.confirm('确定删除选中的 ' + ids.length + ' 份设计规格？\n\n' + preview
+    + '\n\n删除后不可恢复；已生成/已保存的工作流草稿不受影响。');
+  if (!ok) return;
+  if (app.preview) cancelPreview({ silent: true });
+  const r = await api('/api/specs', { ids }, 'DELETE');
+  if (!r || r.ok === false) return;
+  const deleted = new Set(r.deleted || ids);
+  app.specs = r.specs || [];
+  toast(r.message || ('已删除 ' + ids.length + ' 份规格'));
+  app.specBatchSel = new Set();
+  // 正在编辑的那份也被删了：切到剩下的第一份；一份不剩就回到"新建"
+  if (app.specId && deleted.has(app.specId)) {
+    app.specId = null;
+    app.specModules = [];
+    if (!app.specs.length) {
+      newSpec();
+      $('#specNote').textContent = '还没有已保存的规格，填完点「保存规格」即可';
+    } else {
+      await loadSpecs();
+    }
+  }
+  const box = $('#specBatch');
+  if (box && !box.hidden) renderSpecBatch();
 }
 
 function newSpec() {
@@ -3959,6 +4124,11 @@ function syncDiscussUI() {
         : '已完成 · ' + (s.tasks || []).length + ' 条任务';
       badge.className = 'discuss-badge ok';
     }
+    else if (s && (s.status === 'needs_decision' || s.status === 'rejected')) {
+      badge.hidden = false;
+      badge.textContent = s.status === 'rejected' ? '构想被拒绝 · 未出文档' : '待人工决策 · 未出文档';
+      badge.className = 'discuss-badge bad';
+    }
     else if (s && s.status === 'error') { badge.hidden = false; badge.textContent = '讨论失败'; badge.className = 'discuss-badge bad'; }
     else if (s && s.status === 'cancelled') { badge.hidden = false; badge.textContent = '已取消'; badge.className = 'discuss-badge'; }
     else badge.hidden = true;
@@ -4095,6 +4265,14 @@ function renderDiscuss(s) {
       <div class="dis-hint">${esc(hint)}${err.raw_path ? ' 半截输出已留档：' + esc(err.raw_path) : ''}</div></div>`;
   } else if (s.status === 'cancelled') {
     box.innerHTML = '<div class="dis-hint">讨论已取消，没有生成需求文档。</div>';
+  } else if (s.status === 'needs_decision' || s.status === 'rejected') {
+    const findings = s.findings || [];
+    box.innerHTML = `<div class="dis-err">
+        <b>${s.status === 'rejected' ? '构想被拒绝' : '待人工决策'}</b>：本轮没有生成需求文档。
+        <div class="dis-hint">${esc(s.stage || '')}</div>
+      </div>
+      ${findings.length ? `<ul class="dis-findings">${findings.map(f => `<li>[${esc(f.severity || '')}] ${esc(f.req || '')} ${esc(f.defect || '')}${f.fix ? '<br><span class="dis-hint">建议：' + esc(f.fix) + '</span>' : ''}</li>`).join('')}</ul>` : ''}
+      ${(s.trace || []).map(t => `<div class="trace-line">· ${esc(t)}</div>`).join('')}`;
   } else if (s.status === 'done') {
     if (s.mode === 'requirements') {
       const doc = s.requirements || {};

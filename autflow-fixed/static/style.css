@@ -66,6 +66,7 @@ body{
 .btn.ghost{background:#f8fafc; color:#475569}
 .btn.warn{background:#fff7ed; border-color:#fdba74; color:#b45309}
 .btn.danger{background:#fef2f2; border-color:#fecaca; color:#b91c1c}
+.btn.active{border-color:#93b4f8; background:#eff6ff; color:#1d4ed8}
 
 .switch{display:flex; align-items:center; gap:6px; font-size:12px; color:#475569; cursor:pointer;
   padding:0 6px; user-select:none}
@@ -493,8 +494,25 @@ table.att td{padding:3px 5px; color:#475569; border-bottom:1px solid #f1f5f9}
   display:flex; align-items:center; gap:10px; padding:10px 14px;
   border-top:1px solid var(--line); background:#fff;
 }
-.spec-bar{display:flex; align-items:center; gap:8px; margin-bottom:4px}
-.spec-bar .select{max-width:240px; flex:1}
+.spec-bar{display:flex; align-items:center; gap:8px; margin-bottom:4px; flex-wrap:wrap}
+.spec-bar .select{max-width:240px; flex:1 1 140px}
+/* 批量删除：规格列表 + 勾选，展开时占一行高度，不挤压下面的编辑表单 */
+.spec-batch{
+  margin:6px 0 10px; padding:8px; border:1px solid var(--line);
+  border-radius:9px; background:#f8fafc;
+}
+.spec-batch-head{display:flex; align-items:center; gap:8px; margin-bottom:6px}
+.spec-batch-all{display:flex; align-items:center; gap:5px; font-size:12px; color:#334155; cursor:pointer}
+.spec-batch-spacer{flex:1}
+.spec-batch-list{max-height:200px; overflow:auto; display:flex; flex-direction:column; gap:1px}
+.spec-batch-item{
+  display:flex; align-items:center; gap:8px; padding:4px 6px; border-radius:6px;
+  cursor:pointer; font-size:12px; color:#334155;
+}
+.spec-batch-item:hover{background:#eef2f7}
+.spec-batch-item .nm{flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.spec-batch-item .mt{color:#94a3b8; font-size:11px; white-space:nowrap}
+.spec-batch-item input{margin:0; cursor:pointer}
 /* 规格面板的模板选择：整行宽，说明文字跟在下面，避免"选完不知道差别在哪" */
 .select.wide{width:100%; max-width:none}
 .tpl-desc{
