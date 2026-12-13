@@ -1,4 +1,4 @@
-#!/usr/bin/env python
+﻿#!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """B 任务 · 运行中重启恢复 端到端测试。
 
@@ -16,6 +16,11 @@ import socket
 import shutil
 import subprocess
 import sys
+
+try:  # Windows 控制台下打印 ✓/✗ 会撞 GBK，兜底成 replace 再输出
+    import _console  # noqa: F401
+except ImportError:
+    pass
 import tempfile
 import time
 import urllib.error

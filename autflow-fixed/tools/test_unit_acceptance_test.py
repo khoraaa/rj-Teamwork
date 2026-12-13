@@ -2025,6 +2025,711 @@ class EngineTestUnitIntegration(unittest.TestCase):
         self.assertIn("total 整数", prompt)
         self.assertIn("acceptance_results 数组", prompt)
 
+class TestGeneratedTestImportAttribution(unittest.TestCase):
+    """RUN-20261213-727F/N16：测试文件 import 写错名字被判成"实现缺陷"，
+    引擎于是去改业务实现而不是重写测试，导致 0/28 后连续 3 次转人工。"""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="autflow-import-attribution-")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.workspace = os.path.join(self.root, "workspace")
+        os.makedirs(self.workspace, exist_ok=True)
+
+    def _write(self, rel, text):
+        path = os.path.join(self.workspace, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        return path
+
+    def test_generated_test_import_mistake_is_a_test_defect(self):
+        self._write("src/pkg/__init__.py", "")
+        self._write("src/pkg/models.py", "class Thing:\n    pass\n")
+        self._write("tests/test_x.py",
+                    "from src.pkg.models import Nope, Thing\n\n\n"
+                    "def test_thing():\n    assert Thing\n")
+        scan = test_unit._missing_python_source_imports(
+            self.workspace, ["tests/test_x.py"])
+        self.assertTrue(any("Nope" in item for item in scan["test"]), scan)
+        self.assertEqual([], scan["implementation"],
+                         "测试侧 import 错误被误判给实现：%r" % (scan["implementation"],))
+
+    def test_business_module_import_mistake_still_blames_implementation(self):
+        self._write("src/pkg/__init__.py", "")
+        self._write("src/pkg/models.py", "class Thing:\n    pass\n")
+        self._write("src/pkg/service.py",
+                    "from .models import Missing, Thing\n\n\n"
+                    "def serve():\n    return Thing()\n")
+        self._write("tests/test_x.py",
+                    "from src.pkg.service import serve\n\n\n"
+                    "def test_serve():\n    assert serve is not None\n")
+        scan = test_unit._missing_python_source_imports(
+            self.workspace, ["tests/test_x.py"])
+        self.assertTrue(
+            any("Missing" in item for item in scan["implementation"]),
+            "业务模块自身的坏 import 必须仍归实现：%r" % (scan,))
+        self.assertEqual([], scan["test"])
+
+    def test_test_prompt_lists_real_api_surface(self):
+        """测试生成 prompt 必须给出真实类/构造器签名，避免模型臆造
+        BorrowService()/add_book 这类不存在的接口。"""
+        self._write("src/pkg/service.py",
+                    "class BorrowService:\n"
+                    "    def __init__(self, readers, rules, items, clock=None):\n"
+                    "        self.readers = readers\n"
+                    "    def confirm_checkout(self, barcode, operator_id):\n"
+                    "        return barcode\n")
+        agent = test_unit.TestGenAgent(None, {}, self.workspace)
+        prompt = agent._prompt(
+            {"id": "N1", "name": "测试"},
+            {"id": "T1", "files": ["tests/test_x.py", "src/pkg/service.py"],
+             "acceptance": ["AC-1：能确认借出"]})
+        self.assertIn("__init__(self, readers, rules, items, clock=None)", prompt)
+        self.assertIn("confirm_checkout(self, barcode, operator_id)", prompt)
+        # 被测模块必须排在上下文最前，不能被 src/api/* 挤出 20k 预算。
+        body = prompt.split("【被测业务代码全文】", 1)[1]
+        first_header = body.split("### ", 1)[1].split("\n", 1)[0]
+        self.assertEqual("src/pkg/service.py", first_header)
+
+    def test_rework_prompt_forbids_dropping_passed_tests(self):
+        """返工提示必须要求“保留已通过测试、只补未覆盖 AC”，防止 AC 覆盖倒退。"""
+        self._write("src/pkg/__init__.py", "")
+        self._write("src/pkg/service.py",
+                    "class Service:\n"
+                    "    def __init__(self, db):\n        self.db = db\n")
+        agent = test_unit.TestGenAgent(None, {}, self.workspace)
+        prompt = agent._prompt(
+            {"id": "N1", "name": "测试"},
+            {"id": "T1", "files": ["tests/test_x.py"],
+             "acceptance": ["AC-1：能创建", "AC-2：能查询"]},
+            rework="pytest 失败：缺 AC-2 覆盖")
+        self.assertIn("验收覆盖只增不减", prompt)
+        self.assertIn("保留上一轮已经能通过", prompt)
+
+    def test_rework_attempt_must_change_test_file(self):
+        """重试轮若原样复制旧测试文件，必须判 FAILED_TEST 而不是再次 promote。"""
+        self._write("tests/test_x.py",
+                    "import pytest\n\n\n"
+                    "def test_ac1_normal():\n    assert 1 == 1\n\n\n"
+                    "def test_ac1_boundary():\n    assert 0 == 0\n\n\n"
+                    "def test_ac1_error():\n    with pytest.raises(ValueError):\n"
+                    "        int('x')\n")
+
+        class _FakeTool(object):
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def run(self, node, ctx):
+                return {"output": {"files": []}}
+
+        original = test_unit._ToolGenAdapter
+        test_unit._ToolGenAdapter = _FakeTool
+        try:
+            agent = test_unit.TestGenAgent(None, {}, self.workspace)
+            result = agent.generate(
+                {"id": "N9", "type": "test.integration", "name": "测试"},
+                {"attempt": 2,
+                 "task": {"files": ["tests/test_x.py"], "acceptance": []},
+                 "rework_context": "上一轮 pytest 失败"})
+        finally:
+            test_unit._ToolGenAdapter = original
+        self.assertFalse(result["ok"])
+        self.assertEqual("FAILED_TEST", result["error"]["code"])
+        self.assertIn("没有改写", result["error"]["reason"])
+
+
+
+class TestGeneratedTestCtorArguments(unittest.TestCase):
+    """RUN-20261213-727F/N16：测试里 ``BorrowService()`` 漏传 readers/rules/items，
+    引擎要能在落盘前按真实 __init__ 签名拦下，而不是等 pytest 28 个全红。"""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="autflow-ctor-args-")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.workspace = os.path.join(self.root, "workspace")
+        os.makedirs(self.workspace, exist_ok=True)
+
+    def _write(self, rel, text):
+        path = os.path.join(self.workspace, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        return path
+
+    def _service(self):
+        self._write("src/m3/__init__.py", "")
+        self._write("src/m3/service.py",
+                    "class BorrowService:\n"
+                    "    def __init__(self, readers, rules, items, clock=None):\n"
+                    "        self.readers = readers\n")
+
+    def test_missing_ctor_args_are_reported_before_running(self):
+        self._service()
+        self._write("tests/test_m3.py",
+                    "from src.m3.service import BorrowService\n\n\n"
+                    "def test_ac1_build():\n    BorrowService()\n")
+        problems = test_unit._python_test_api_problems(
+            self.workspace, ["tests/test_m3.py"])
+        self.assertTrue(any("缺少必需参数" in item for item in problems), problems)
+        self.assertIn("readers、rules、items", problems[0])
+        self.assertIn("src/m3/service.py", problems[0])
+
+    def test_complete_keyword_args_pass(self):
+        self._service()
+        self._write("tests/test_m3.py",
+                    "from src.m3.service import BorrowService\n\n\n"
+                    "def test_ac1_build():\n"
+                    "    BorrowService(readers={}, rules={}, items={})\n")
+        self.assertEqual([], test_unit._python_test_api_problems(
+            self.workspace, ["tests/test_m3.py"]))
+
+    def test_star_kwargs_call_is_not_flagged(self):
+        self._service()
+        self._write("tests/test_m3.py",
+                    "from src.m3.service import BorrowService\n\n\n"
+                    "def test_ac1_build(**config):\n"
+                    "    BorrowService(**config)\n")
+        self.assertEqual([], test_unit._python_test_api_problems(
+            self.workspace, ["tests/test_m3.py"]))
+
+    def test_ctor_without_required_args_pass(self):
+        self._write("src/m3/__init__.py", "")
+        self._write("src/m3/service.py",
+                    "class Plain:\n    def __init__(self):\n        self.x = 1\n")
+        self._write("tests/test_m3.py",
+                    "from src.m3.service import Plain\n\n\n"
+                    "def test_ac1_build():\n    Plain()\n")
+        self.assertEqual([], test_unit._python_test_api_problems(
+            self.workspace, ["tests/test_m3.py"]))
+
+    def test_generate_blocks_missing_ctor_args(self):
+        """generate() 必须在落盘前拦下 BorrowService()，而不是等 pytest 全红。"""
+        self._service()
+        self._write("tests/test_x.py",
+                    "def test_ac1_placeholder():\n    assert True\n")
+
+        class _FakeTool(object):
+            def __init__(self, *args, **kwargs):
+                self.root = args[2].root
+
+            def run(self, node, ctx):
+                path = os.path.join(self.root, "tests", "test_x.py")
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write("from src.m3.service import BorrowService\n\n\n"
+                             "def test_ac1_build():\n    BorrowService()\n"
+                             "    assert True\n")
+                return {"output": {"files": ["tests/test_x.py"]}, "ok": True}
+
+        original = test_unit._ToolGenAdapter
+        test_unit._ToolGenAdapter = _FakeTool
+        try:
+            agent = test_unit.TestGenAgent(None, {}, self.workspace)
+            result = agent.generate(
+                {"id": "N1", "name": "测试"},
+                {"attempt": 1,
+                 "task": {"files": ["tests/test_x.py"], "acceptance": []}})
+        finally:
+            test_unit._ToolGenAdapter = original
+        self.assertFalse(result["ok"])
+        self.assertEqual("FAILED_TEST", result["error"]["code"])
+        self.assertIn("缺少必需参数", result["error"]["reason"])
+        self.assertIn("readers、rules、items", result["error"]["reason"])
+
+
+class TestFailureContextExcerpt(unittest.TestCase):
+    """实现节点返工时，失败现场必须带上失败测试的源码片段。"""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="autflow-excerpt-")
+        os.makedirs(os.path.join(self.root, "tests"), exist_ok=True)
+        path = os.path.join(self.root, "tests", "m1.test.mjs")
+        with open(path, "w", encoding="utf-8") as stream:
+            stream.write("\n".join([
+                "import assert from 'node:assert';",
+                "test('回归：扩展名回退', () => {",
+                "  const mime = detectMime(makeFile('a.jpeg', 10, ''));",
+                "  assert.strictEqual(mime, 'image/jpeg');",
+                "});",
+            ]) + "\n")
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def test_failure_context_appends_test_source_window(self):
+        output = {"output": "\n".join([
+            "not ok 13 - 回归：扩展名回退",
+            "  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:",
+            "    actual: 'image/png'",
+            "    expected: 'image/jpeg'",
+            "      at TestContext.<anonymous> (tests/m1.test.mjs:4:10)",
+        ])}
+        context = test_unit.failure_context(output, self.root)
+        self.assertIn("【失败测试源码】tests/m1.test.mjs:4", context)
+        self.assertIn("assert.strictEqual(mime, 'image/jpeg');", context)
+        self.assertIn("ERR_ASSERTION", context)
+
+    def test_failure_context_keeps_old_shape_without_workspace(self):
+        output = {"output": "AssertionError: boom\n  at x (tests/a.mjs:3:1)"}
+        context = test_unit.failure_context(output)
+        self.assertIn("AssertionError: boom", context)
+        self.assertNotIn("【失败测试源码】", context)
+
+    def test_failure_excerpts_empty_when_no_test_location(self):
+        self.assertEqual("", test_unit.failure_excerpts(self.root, "TypeError: nope"))
+
+
+class TestNodeReportStatistics(unittest.TestCase):
+    """Node 报告要把“没映射到 AC 的回归用例失败”统计进来。"""
+
+    def test_unmapped_failed_titles_are_reported(self):
+        statuses = {"AC-1 通过": "passed", "回归：坏": "failed", "AC-2 跳过": "skipped"}
+        cases = [{"case_id": "AC-1 通过"}]
+        self.assertEqual(["回归：坏"],
+                         test_unit._unmapped_failed_titles(statuses, cases))
+
+    def test_unmapped_failed_titles_ignore_mapped_failures(self):
+        statuses = {"AC-1 坏": "failed"}
+        cases = [{"case_id": "AC-1 坏"}]
+        self.assertEqual([], test_unit._unmapped_failed_titles(statuses, cases))
+
+
+
+class TestJsTestFileGuard(unittest.TestCase):
+    """RUN-20261213-6BDE：截断的 tests/*.test.mjs 必须在落盘校验时被拒绝。"""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="autflow-js-guard-")
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def _write(self, name, text):
+        path = os.path.join(self.root, name)
+        with open(path, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+        return path
+
+    @unittest.skipUnless(shutil.which("node"), "需要 node 才能做语法校验")
+    def test_truncated_test_file_reports_truncation(self):
+        path = self._write(
+            "m1.test.mjs",
+            "import test from 'node:test';\n"
+            "test('AC-1', () => {\n  const rendered =\n")
+        problem = test_unit._js_syntax_problem(path)
+        self.assertIn("文件被截断", problem)
+        self.assertIn("第", problem)
+
+    @unittest.skipUnless(shutil.which("node"), "需要 node 才能做语法校验")
+    def test_complete_esm_test_file_passes(self):
+        path = self._write(
+            "m1.test.mjs",
+            "import test from 'node:test';\n"
+            "import assert from 'node:assert/strict';\n"
+            "test('AC-1', () => { assert.equal(1, 1); });\n")
+        self.assertEqual("", test_unit._js_syntax_problem(path))
+
+    def test_prompt_requires_complete_file_and_every_ac(self):
+        agent = test_unit.TestGenAgent(None, {}, self.root)
+        js_task = {
+            "id": "T4", "module_id": "m1",
+            "files": ["tests/m1.test.mjs"],
+            "acceptance": ["a", "b", "c", "d"],
+            "acceptance_sources": ["SP/M1/acceptance/%d" % i
+                                   for i in (1, 2, 3, 4)],
+        }
+        prompt = agent._prompt({"id": "N8", "name": "测试"}, js_task)
+        self.assertIn("不允许在半截停止", prompt)
+        self.assertIn("包括最后一条", prompt)
+        py_task = dict(js_task, files=["tests/test_m1.py"])
+        py_prompt = agent._prompt({"id": "N8", "name": "测试"}, py_task)
+        self.assertIn("不允许写到一半", py_prompt)
+
+
+class TestFailureDiagnosis(unittest.TestCase):
+    """失败归类：日志要能直接看出是截断、依赖、契约还是断言问题。"""
+
+    def test_truncated_output_is_classified(self):
+        diag = test_unit.diagnose_failure(
+            "FAILED_TEST",
+            "dom.selectBtn.dispatch('click',\n\n"
+            "SyntaxError: Unexpected end of input\n"
+            "    at compileSourceTextModule (node:internal/modules/esm/utils:318:16)")
+        self.assertEqual("TRUNCATED_OUTPUT", diag["class"])
+        self.assertIn("SyntaxError", diag["evidence"])
+        self.assertTrue(diag["advice"])
+
+    def test_missing_dependency_is_classified(self):
+        diag = test_unit.diagnose_failure(
+            "FAILED_TEST", "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'jsdom'")
+        self.assertEqual("MISSING_DEPENDENCY", diag["class"])
+
+    def test_local_import_mismatch_is_contract_problem(self):
+        diag = test_unit.diagnose_failure(
+            "FAILED_TEST", "Cannot find module '../src/modules/m1.js'")
+        self.assertEqual("IMPORT_CONTRACT", diag["class"])
+
+    def test_uncovered_acceptance_is_coverage_gap(self):
+        diag = test_unit.diagnose_failure(
+            "FAILED_COVERAGE", "有未验证的验收条款：AC-4",
+            report={"uncovered_acceptance": ["AC-4"]})
+        self.assertEqual("COVERAGE_GAP", diag["class"])
+
+    def test_assertion_failure_is_implementation_problem(self):
+        diag = test_unit.diagnose_failure(
+            "FAILED_ASSERTION", "AssertionError [ERR_ASSERTION]: expected 20 received 19")
+        self.assertEqual("ASSERTION_MISMATCH", diag["class"])
+
+    def test_timeout_and_env_are_classified(self):
+        self.assertEqual("TIMEOUT", test_unit.diagnose_failure("FAILED_TIMEOUT", "")["class"])
+        self.assertEqual("ENVIRONMENT", test_unit.diagnose_failure("FAILED_ENV", "")["class"])
+
+    def test_failed_case_beats_coverage_gap(self):
+        """有用例跑挂时先报告断言问题，不能拿"有条款未覆盖"盖住真实失败。"""
+        report = {
+            "failed": 1, "uncovered_acceptance": ["AC-3", "AC-6"],
+            "cases": [
+                {"status": "passed", "case_id": "AC-1"},
+                {"status": "failed", "case_id": "边界：取消仅在 running 时生效",
+                 "detail": "expected 'cancelled', got 'partial'",
+                 "traceback": "at m2.test.mjs:293:12\n"
+                              "AssertionError [ERR_ASSERTION]: expected 'cancelled', actual 'partial'"}]}
+        diag = test_unit.diagnose_failure(
+            "FAILED_ASSERTION",
+            "✔ 边界：mount 需要可查询容器，否则抛 TypeError (0.5606ms)",
+            "有未验证的验收条款：AC-3、AC-6", report)
+        self.assertEqual("ASSERTION_MISMATCH", diag["class"])
+        self.assertIn("cancelled", diag["evidence"])
+        self.assertNotIn("file:///", diag["evidence"])
+
+    def test_evidence_does_not_use_passing_line(self):
+        diag = test_unit.diagnose_failure(
+            "FAILED_TEST",
+            "✔ 边界：mount 需要可查询容器，否则抛 TypeError (0.5606ms)\n"
+            "﹣ AC-3 Network 面板无图片上传请求 # SKIP\n"
+            "✖ 边界：取消仅在 running 时生效 (2.1ms)\n"
+            "AssertionError [ERR_ASSERTION]: expected 'cancelled', actual 'partial'")
+        self.assertNotIn("✔", diag["evidence"])
+        self.assertTrue(diag["evidence"].startswith("✖")
+                        or "AssertionError" in diag["evidence"])
+
+
+class TestExecTimeLimit(unittest.TestCase):
+    """测试节点生成阶段不能套 60s 的 test_timeout，否则正常生成会被误杀。"""
+
+    def _engine(self):
+        import server
+        engine = server.Engine.__new__(server.Engine)
+        engine.run = {"nodes": {}, "events": [], "seq": 0}
+        engine.version = 0
+        return engine
+
+    def test_generation_phase_gets_generation_budget(self):
+        import server
+        engine = self._engine()
+        limit = engine._exec_time_limit(
+            {"kind": "verification", "test_timeout": 60,
+             "test_phase": "generate"})
+        self.assertGreaterEqual(limit, server.GEN_TIMEOUT_DEFAULT)
+
+    def test_approved_phase_still_uses_test_timeout(self):
+        engine = self._engine()
+        self.assertEqual(65.0, engine._exec_time_limit(
+            {"kind": "verification", "test_timeout": 60,
+             "test_phase": "approved"}))
+
+    def test_explicit_node_timeout_wins_in_generation(self):
+        engine = self._engine()
+        self.assertEqual(600.0, engine._exec_time_limit(
+            {"kind": "verification", "test_timeout": 60,
+             "test_phase": "generate", "timeout": 600}))
+
+
+class TestBlockedReason(unittest.TestCase):
+    """上游等人工时，下游阻断原因要写清楚是谁、什么状态。"""
+
+    def test_blocked_note_names_waiting_upstream(self):
+        import server
+        engine = server.Engine.__new__(server.Engine)
+        engine.run = {
+            "nodes": {
+                "N12": {"id": "N12", "name": "生成测试", "status": "WAITING_HUMAN",
+                        "deps": [], "message": "等待人工"},
+                "N13": {"id": "N13", "name": "代码评审", "status": "PENDING",
+                        "deps": ["N12"], "message": ""},
+            },
+            "edges": [], "events": [], "seq": 0, "stats": {"skipped": 0},
+            "conditional": False,
+        }
+        engine.version = 0
+        engine._branch_excluded = lambda n: False
+        engine._degraded_review_ready = lambda n, deps: False
+        engine._compute_ready()
+        node = engine.run["nodes"]["N13"]
+        self.assertEqual("BLOCKED", node["status"])
+        self.assertIn("N12", node["message"])
+        self.assertIn("待人工", node["message"])
+
+
+class TestAutoApproveSelftest(unittest.TestCase):
+    """方案 A：生成后 staging 自测；绿灯自动放行、红灯走重写，人工可打回。"""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="autflow_selftest_")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        os.makedirs(os.path.join(self.root, "tests"), exist_ok=True)
+        with open(os.path.join(self.root, "tests", "test_m3.py"), "w",
+                  encoding="utf-8") as handle:
+            handle.write("def test_old():\n    assert True\n")
+
+    def _engine(self):
+        import server
+        engine = server.Engine.__new__(server.Engine)
+        engine.run = {"workspace": self.root, "elapsed": 1.0}
+        engine._agent_log = lambda node_id, message: None
+        return engine
+
+    def test_snapshot_and_restore_roundtrip(self):
+        path = os.path.join(self.root, "tests", "test_new.py")
+        snapshot = test_unit._snapshot_test_files(
+            self.root, ["tests/test_m3.py", "tests/test_new.py"])
+        self.assertIn("tests/test_m3.py", snapshot)
+        self.assertIsNone(snapshot["tests/test_new.py"])
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("broken")
+        with open(os.path.join(self.root, "tests", "test_m3.py"),
+                  "w", encoding="utf-8") as handle:
+            handle.write("changed")
+        test_unit._restore_test_files(self.root, snapshot)
+        self.assertFalse(os.path.exists(path))
+        with open(os.path.join(self.root, "tests", "test_m3.py"),
+                  encoding="utf-8") as handle:
+            self.assertIn("test_old", handle.read())
+
+    def test_selftest_pass_keeps_files_and_marks_ok(self):
+        engine = self._engine()
+        node = {"id": "N16", "logs": []}
+        out = {"test_stage": "stage", "test_files": ["tests/test_m3.py"]}
+        fake = {"ok": True, "output": {"passed": 2, "total": 2, "duration_ms": 5},
+                "error": None, "report": {"summary": {"passed": 2}}}
+        with mock.patch.object(test_unit, "execute_test_unit",
+                               return_value=fake) as run:
+            result = engine._selftest_tests(node, out)
+        self.assertTrue(result["ok"])
+        self.assertTrue(node["selftest"]["ok"])
+        self.assertEqual(2, node["selftest"]["passed"])
+        run.assert_called_once()
+
+    def test_selftest_failure_restores_workspace_files(self):
+        engine = self._engine()
+        node = {"id": "N16", "logs": []}
+        out = {"test_stage": "stage", "test_files": ["tests/test_m3.py"]}
+        target = os.path.join(self.root, "tests", "test_m3.py")
+
+        def fake_execute(workspace, stage, node_, task, timeout=None):
+            # 模拟 execute_test_unit 先把测试拷进工作区、随后执行失败
+            with open(target, "w", encoding="utf-8") as handle:
+                handle.write("generated broken test")
+            return {"ok": False, "status": "FAILED_TEST",
+                    "error": {"code": "FAILED_TEST", "reason": "boom"},
+                    "output": {"passed": 0, "total": 1}}
+
+        with mock.patch.object(test_unit, "execute_test_unit",
+                               side_effect=fake_execute):
+            result = engine._selftest_tests(node, out)
+        self.assertFalse(result["ok"])
+        self.assertFalse(node["selftest"]["ok"])
+        with open(target, encoding="utf-8") as handle:
+            self.assertIn("test_old", handle.read())
+
+    def test_auto_approve_setting_defaults_and_switch(self):
+        import server
+        engine = self._engine()
+        with mock.patch.object(server, "SETTINGS") as settings:
+            settings.data = {}
+            self.assertTrue(engine._auto_approve_setting())
+            settings.data = {"test_auto_approve": False}
+            self.assertFalse(engine._auto_approve_setting())
+
+
+    def test_generation_branch_auto_approves_green_selftest(self):
+        import server
+        engine = self._engine()
+        engine.run = {"workspace": self.root, "elapsed": 1.0, "status": "RUNNING"}
+        calls = {}
+        engine._store_test_result = lambda n, out: calls.setdefault("stored", out)
+        def _succeed(n, msg):
+            calls["succeed"] = msg
+            return "ok"
+        engine._succeed = _succeed
+        def _failed(n, r):
+            calls["failed"] = r
+            return "fail"
+        engine._handle_test_failure = _failed
+        engine._emit = lambda *args, **kwargs: None
+        node = {"id": "N16", "kind": "verification", "logs": [], "attempts": [{}],
+                "test_phase": "generate", "out_schema": None}
+        result = server.AgentResult.success({
+            "test_stage": "stage", "test_files": ["tests/test_m3.py"],
+            "uncovered_acceptance": []})
+        fake_ok = {"ok": True,
+                   "output": {"passed": 2, "total": 2, "test_stage": "stage"},
+                   "error": None, "report": {"summary": {"passed": 2}}}
+        def _fake_selftest(n, out):
+            n["selftest"] = {"ok": True, "passed": 2, "total": 2, "error_code": ""}
+            return fake_ok
+        engine._selftest_tests = _fake_selftest
+        with mock.patch.object(server, "SETTINGS") as settings:
+            settings.data = {}
+            outcome = engine._apply_agent_result(node, result)
+        self.assertEqual("ok", outcome)
+        self.assertEqual("auto", node["test_review"]["status"])
+        self.assertEqual("success", node["attempts"][-1]["result"])
+        self.assertEqual(2, node["selftest"]["passed"])
+        self.assertIn("succeed", calls)
+        self.assertNotIn("failed", calls)
+
+    def test_generation_branch_selftest_red_goes_to_rewrite(self):
+        import server
+        engine = self._engine()
+        engine.run = {"workspace": self.root, "elapsed": 1.0, "status": "RUNNING"}
+        calls = {}
+        engine._store_test_result = lambda n, out: None
+        engine._succeed = lambda n, msg: "ok"
+        def _failed(n, r):
+            calls["failed"] = r
+            return "fail"
+        engine._handle_test_failure = _failed
+        engine._emit = lambda *args, **kwargs: None
+        node = {"id": "N16", "kind": "verification", "logs": [], "attempts": [{}],
+                "test_phase": "generate", "out_schema": None}
+        result = server.AgentResult.success({
+            "test_stage": "stage", "test_files": ["tests/test_m3.py"],
+            "uncovered_acceptance": []})
+        fake_fail = {"ok": False,
+                     "output": {"passed": 0, "total": 1},
+                     "error": {"code": "FAILED_TEST", "reason": "boom"},
+                     "report": {"summary": {"passed": 0}}}
+        engine._selftest_tests = lambda n, out: fake_fail
+        with mock.patch.object(server, "SETTINGS") as settings:
+            settings.data = {}
+            outcome = engine._apply_agent_result(node, result)
+        self.assertEqual("fail", outcome)
+        self.assertIn("failed", calls)
+        self.assertEqual("FAILED_TEST", calls["failed"].error["code"])
+
+
+class TestReviewDegradation(unittest.TestCase):
+    """方案 B：评审节点在上游未全部成功时降级运行，给出 runtime_verified=false。"""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="autflow_review_degrade_")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        os.makedirs(os.path.join(self.root, "src", "modules"), exist_ok=True)
+
+    def _engine(self, nodes, policy="on"):
+        import server
+        engine = server.Engine.__new__(server.Engine)
+        engine.run = {"workspace": self.root, "elapsed": 1.0, "nodes": nodes,
+                      "tasks": [], "ai_review_policy": policy}
+        engine._agent_log = lambda node_id, message: None
+        engine._emit = lambda *args, **kwargs: None
+        engine._ai_review_enabled = lambda n: True
+        return engine
+
+    def _node(self, nid, status, deps=None, kind="agent"):
+        return {"id": nid, "status": status, "deps": deps or [], "kind": kind,
+                "logs": [], "deps_status": None}
+
+    def test_degraded_ready_only_for_review_nodes_with_settled_failed_deps(self):
+        ok_dep = self._node("N1", "SUCCESS")
+        bad_dep = self._node("N2", "FAILED")
+        engine = self._engine({"N1": ok_dep, "N2": bad_dep})
+        review = {"id": "N3", "kind": "review", "deps": ["N2"]}
+        self.assertTrue(engine._degraded_review_ready(review, [bad_dep]))
+        # 依赖还在跑时不能降级
+        self.assertFalse(engine._degraded_review_ready(
+            review, [self._node("N2", "RUNNING")]))
+        # 依赖全成功时走正常路径
+        self.assertFalse(engine._degraded_review_ready(review, [ok_dep]))
+        # 非评审节点不放宽
+        impl = {"id": "N4", "kind": "implementation", "deps": ["N2"]}
+        self.assertFalse(engine._degraded_review_ready(impl, [bad_dep]))
+        # 显式关闭时不降级
+        off = {"id": "N3", "kind": "review", "deps": ["N2"], "degraded_review": False}
+        self.assertFalse(engine._degraded_review_ready(off, [bad_dep]))
+
+    def test_compute_ready_marks_review_ready_and_impl_blocked(self):
+        nodes = {
+            "N2": self._node("N2", "FAILED"),
+            "N3": dict(self._node("N3", "PENDING", ["N2"]), kind="review"),
+            "N4": dict(self._node("N4", "PENDING", ["N2"]), kind="implementation"),
+        }
+        engine = self._engine(nodes)
+        engine._branch_excluded = lambda n: False
+        engine._set_status = lambda n, status, msg=None: n.update(
+            status=status, message=msg or "")
+        engine._compute_ready()
+        self.assertEqual("READY", nodes["N3"]["status"])
+        self.assertTrue(nodes["N3"]["degraded_review"])
+        self.assertFalse(nodes["N3"]["runtime_verified"])
+        self.assertEqual("BLOCKED", nodes["N4"]["status"])
+
+    def test_ai_review_without_code_still_returns_degraded_report(self):
+        import server
+        nodes = {"N2": self._node("N2", "FAILED")}
+        engine = self._engine(nodes)
+        engine._collect_review_scope = lambda n: {
+            "files": [], "review_nodes": [], "missing": [],
+            "acceptance": [{"text": "AC-1：可提交", "node_id": "N7"}]}
+        engine._task_of = lambda n: {"acceptance": ["AC-1：可提交"]}
+        node = {"id": "N3", "kind": "review", "name": "代码评审",
+                "deps": ["N2"], "out_schema": "review-v1"}
+        result = engine._run_ai_review({"node": node})
+        self.assertTrue(result.ok)
+        out = result.output or {}
+        self.assertTrue(out.get("degraded"))
+        self.assertFalse(out.get("runtime_verified"))
+        self.assertEqual("warn", out.get("verdict"))
+        self.assertTrue(any("运行时未验证" in x for x in out.get("blocking") or []))
+
+    def test_ai_review_with_code_caps_pass_to_warn_when_degraded(self):
+        import server
+        nodes = {"N2": self._node("N2", "FAILED")}
+        engine = self._engine(nodes)
+        engine._collect_review_scope = lambda n: {
+            "files": [{"path": "src/modules/m1.js",
+                       "code": "export const a = 1;\n"}],
+            "review_nodes": [], "missing": [], "acceptance": []}
+        engine._task_of = lambda n: {}
+        node = {"id": "N3", "kind": "review", "name": "代码评审",
+                "deps": ["N2"], "out_schema": "review-v1", "ai": None}
+        with mock.patch.object(server, "SETTINGS") as settings:
+            settings.public.return_value = {"active": False, "any_active": False}
+            settings.data = {"max_tokens": 4000}
+            result = engine._run_ai_review({"node": node, "ai_id": None})
+        self.assertTrue(result.ok)
+        out = result.output or {}
+        self.assertTrue(out.get("degraded"))
+        self.assertEqual("warn", out.get("verdict"))
+        self.assertFalse(out.get("runtime_verified"))
+        self.assertTrue(any("运行时未验证" in x for x in out.get("blocking") or []))
+
+    def test_tool_review_without_report_degrades_instead_of_failing(self):
+        import server
+        nodes = {"N2": self._node("N2", "FAILED")}
+        engine = self._engine(nodes)
+        engine._task_of = lambda n: {"acceptance": ["AC-2：可读"]}
+        node = {"id": "N3", "kind": "review", "name": "代码评审",
+                "deps": ["N2"], "out_schema": "verify-v1"}
+        result = engine._run_tool_agent(
+            {"node": node, "workspace": self.root, "task": {},
+             "ai_id": None, "deps": ["N2"]})
+        self.assertTrue(result.ok)
+        out = result.output or {}
+        self.assertTrue(out.get("degraded"))
+        self.assertFalse(out.get("runtime_verified"))
+        self.assertFalse(out.get("merged"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

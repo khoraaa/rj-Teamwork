@@ -1,4 +1,4 @@
-"""F · 多 AI 接入 / 彻底清除密钥 / 任务分组 验收。
+﻿"""F · 多 AI 接入 / 彻底清除密钥 / 任务分组 验收。
 
 用假 OpenAI 兼容端点 + 两个真实进程（服务器重启）验证：
 
@@ -17,6 +17,11 @@ import os
 import socket
 import subprocess
 import sys
+
+try:  # Windows 控制台下打印 ✓/✗ 会撞 GBK，兜底成 replace 再输出
+    import _console  # noqa: F401
+except ImportError:
+    pass
 import tempfile
 import threading
 import time

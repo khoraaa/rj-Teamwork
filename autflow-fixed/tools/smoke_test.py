@@ -1,4 +1,4 @@
-#!/usr/bin/env python
+﻿#!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """对运行中的原型做一次端到端冒烟测试（不依赖第三方库）。
 
@@ -11,6 +11,11 @@ B. 质量门模式（demo=true + qa_mode=auto，评分 72 < 80）必须在质量
 """
 import json
 import sys
+
+try:  # Windows 控制台下打印 ✓/✗ 会撞 GBK，兜底成 replace 再输出
+    import _console  # noqa: F401
+except ImportError:
+    pass
 import time
 import urllib.request
 

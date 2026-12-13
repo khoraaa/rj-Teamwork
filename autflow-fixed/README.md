@@ -193,6 +193,8 @@ Run ID、版本、开始时间、用时、节点数、事件数、人工操作�
   `E-REVIEW`，不会误触发代码回退。`E-AGENT`、`E-INTERRUPT` 为不可重试错误，**不消耗重试次数**，直接转
   `WAITING_HUMAN`。
 * **超时**：节点超时归入 `E-TIMEOUT`（可重试）；持续超时耗尽 `max_retries` 后转人工，下游阻断。
+  测试节点分两段计时：**生成阶段**（模型写测试）按 `timeout`（默认 300s）计，`test_timeout`（默认 60s）
+  只约束真正执行测试；避免生成大文件时被 60s 看门狗误杀（可用节点 `timeout` 覆盖）。
 * **执行不占引擎锁**：`agent.run()` 在线程池里执行，调度线程只做状态迁移。一次慢的模型请求
   不会阻塞 `/api/state`、SSE 和保存草稿；真实耗时超过节点 `timeout` 时由调度侧判定为 `E-TIMEOUT`，
   迟到的结果按执行令牌丢弃，不会把已经超时的节点又改回成功（`agent_async_test.py` 用 2 秒慢端点验证）。
@@ -313,13 +315,36 @@ node tools/browser_e2e.js
 ```
 
 浏览器套件会实际注入网络中断，确认红色故障条出现、恢复后可继续操作；不会再依赖 Node DOM 桩
-推断页面行为。全量验收现为 27 个套件；新增套件覆盖规格稳定引用、PM 完整任务契约、
+推断页面行为。全量验收现为 34 个套件；新增套件覆盖规格稳定引用、PM 完整任务契约、
 任务级 schema、任务清单与 DAG 的一致性、**阶段 3 测试单元**（生成、人工审查、执行与结构化报告）、
 **AI 评审关口**（真实代码入 prompt、报告结构、人工通过/退回），以及**真实模型链路**
 （`llm_tool_test`：假 OpenAI 端点下发 `write_file`/`run_command`/`finish`，验证工作区里真的落盘、
 测试阶段真的执行并回报通过数）。
 
-\---
+### 跑不起来先自检
+
+"测试跑不通"绝大多数不是用例坏了，而是环境问题。先跑：
+
+```bash
+python tools/check_env.py
+```
+
+它会逐项报告控制台编码、pytest、venv、Node、Chrome/Edge、多 AI 配置，并给出修复建议。常见坑：
+
+* **中文 Windows 控制台是 GBK**：脚本里 `print("✓")` 会抛 `UnicodeEncodeError: 'gbk' codec ...`，
+  看起来像测试失败，其实用例全过了。各测试脚本已在 `import sys` 后接入 `tools/_console.py` 兜底；
+  老脚本没有就补一行 `import _console`。也可先 `chcp 65001`，或设 `PYTHONIOENCODING=utf-8`。
+* **浏览器套件**：需要 Chrome 或 Edge。`browser_e2e.js` 会依次找 `CHROME_PATH` 环境变量、
+  `C:\Program Files\Google\Chrome\Application\chrome.exe`、
+  `C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`；
+  仍找不到就显式设 `set CHROME_PATH=...\msedge.exe`。
+* **pytest / venv**：`tools/test_api.py`、`test_engine.py`、`test_store.py` 需要 `pip install pytest`；
+  `test_venv_env_test.py` 需要 `python -m venv` 和联网装包。它们不在 `acceptance_runner` 套件表里，
+  缺了不影响全量验收。
+* **已下线用例**：`tools/_obsolete/` 里的 `discussion_test.py`（旧 `/api/discussions` 接口）、
+  `codegen_flow_test.py`（旧的"执行时生成代码"约定）已过期，别拿它们判失败，见该目录 README。
+
+\\
 
 ## 2.6 模型接入与子步骤代码查看
 
@@ -590,6 +615,21 @@ node tools/browser_e2e.js
 `max(4000, 配置的 max_tokens)`、上限 16000——评审要输出结论 + 问题清单 + 验收对照的完整 JSON，
 预算给不够时模型容易只吐思考内容或把 JSON 截断。
 
+### 评审解耦（方案 B）：上游失败也出结论
+
+评审节点原先要等依赖**全部成功**才肯运行，测试节点一旦失败/待人工，评审就跟着被阻断，
+退出意见和证据也都没有。方案 B 把「执行」和「结论」解耦：
+
+- **调度**：评审节点（`kind=review`，且接入了 AI 评审）在上游依赖都「已定局」时
+  （成功 / 跳过 / 失败 / 待人工 / 取消 / 待核对）即可运行；依赖还在跑或待审核时仍等待。
+- **执行**：依赖没全部成功、或找不到测试报告时，评审不再报 `E-REVIEW`，而是产出一份
+  **降级静态评审**：`verdict=warn`、`runtime_verified=false`、`degraded=true`，
+  `blocking` 里逐条写清「运行时未验证：N16 未成功（FAILED）」。
+- **人工**：降级评审同样停在待审核，人工照旧通过/退回；不会出现「上游全红、评审通过」的假绿。
+- **关闭**：节点上写 `degraded_review=false` 可单个关闭；`ai_review=off` 时整体回到原 gating。
+
+报告里的 `runtime_verified` 字段就是给人看的：`false` 表示「代码没跑过/测试没执行，结论只来自静态检查」。
+
 ### 常见失败怎么读
 
 | 节点日志 / 报告 | 含义 | 处理 |
@@ -713,6 +753,21 @@ Verification 节点不再由 ToolAgent 一次完成“读代码、写测试、�
 `# acceptance: AC-3`。缺失映射会显示“有未验证的验收条款”，并在报告
 `uncovered_acceptance` 中列出。
 
+### 生成后自测（方案 A）：绿灯自动放行，红灯直接重写
+
+测试写完不直接转人工，先在 staging 里真实执行一次（`server.py` 的 `_selftest_tests`）：
+
+1. **全绿**：自测结果直接作为节点正式结果放行，`test_review.status = "auto"`，
+   日志写明“自测通过（n/m），自动通过；可在详情里打回重审”；
+2. **红灯**：把执行时临时拷进工作区的测试文件恢复到自测前，交回
+   失败分流（`FAILED_TEST` 重写测试 / `FAILED_ASSERTION` 回退实现），
+   不再把坏测试送进人工审查队列；
+3. **自测本身异常**（找不到 staging、执行器崩溃）：退回原人工审查流程，
+   不会因为自测把节点直接判死。
+
+`settings.json` 里写 `"test_auto_approve": false` 可关闭自动放行；自动放行后人工
+仍可打回重审，失败、熔断与人工打回的人闸不变。
+
 错误按稳定错误码分流：
 
 | 错误码 | 触发条件 | 处理 |
@@ -720,7 +775,7 @@ Verification 节点不再由 ToolAgent 一次完成“读代码、写测试、�
 | `FAILED_ENV` | AST + `find_spec` 发现缺包，或运行期 `ModuleNotFoundError` | 阻断并转人工，不回退业务代码 |
 | `FAILED_TEST` | 测试语法、导入/收集错误，或断言引用了规格未约定的辅助 API | 只退回 TestGenAgent |
 | `FAILED_ASSERTION` | 验收断言值不匹配，或异常堆栈明确进入业务源码 | 回退最近实现节点，并携带真实报错 |
-| `FAILED_TIMEOUT` | 默认 60 秒超时 | 强制终止进程树并转人工，不自动回退 |
+| `FAILED_TIMEOUT` | 测试执行默认 60 秒超时（生成阶段看门狗默认 300 秒，见 2.4） | 强制终止进程树并转人工，不自动回退 |
 | `FAILED_COVERAGE` | 有验收条款没有用例映射 | 只重写测试 |
 
 回退上下文固定取测试输出最后 50 行并写入重写节点 Prompt。同一测试节点连续回退
@@ -741,7 +796,8 @@ python3 -m venv .venv
 
 节点状态：`PENDING → READY → RUNNING → SUCCESS / FAILED / WAITING\_HUMAN`；
 逐功能审核与 AI 评审节点会进入 `WAITING\_REVIEW`，由人工决定通过或退回；测试节点还会经过
-`RUNNING（生成）→ WAITING\_REVIEW → RUNNING（执行）→ SUCCESS`，测试代码须经人工审查后才执行。
+`RUNNING（生成）→ [自测绿灯自动放行 | WAITING\_REVIEW] → RUNNING（执行）→ SUCCESS`，
+未开启自测时仍按原流程由人工审查后才执行。
 分支未命中为 `SKIPPED`，上游未成功为 `BLOCKED`，人工取消为 `CANCELLED`，
 崩溃恢复后执行状态不确定的节点为 `UNCERTAIN`（待核对）。
 运行状态：`IDLE / RUNNING / PAUSED / WAITING\_HUMAN / WAITING\_REVIEW / SUCCESS / FAILED / CANCELLED`，

@@ -1,4 +1,4 @@
-#!/usr/bin/env python
+﻿#!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """B 任务 · 执行器接口 / 超时 / 错误分类 / 取消 接口测试。
 
@@ -13,6 +13,11 @@
 """
 import json
 import sys
+
+try:  # Windows 控制台下打印 ✓/✗ 会撞 GBK，兜底成 replace 再输出
+    import _console  # noqa: F401
+except ImportError:
+    pass
 import time
 import urllib.error
 import urllib.request

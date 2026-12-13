@@ -1,4 +1,4 @@
-"""E · 多智能体规划验收：讨论 → 任务清单 → 工作流。
+﻿"""E · 多智能体规划验收：讨论 → 任务清单 → 工作流。
 
 用一个**假 OpenAI 兼容端点**扮演 5 个角色，端到端验证：
 
@@ -16,6 +16,11 @@ import re
 import socket
 import subprocess
 import sys
+
+try:  # Windows 控制台下打印 ✓/✗ 会撞 GBK，兜底成 replace 再输出
+    import _console  # noqa: F401
+except ImportError:
+    pass
 import tempfile
 import threading
 import time

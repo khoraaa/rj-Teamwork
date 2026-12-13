@@ -1,4 +1,4 @@
-#!/usr/bin/env python
+﻿#!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """B 任务 · 慢执行器不阻塞接口与调度（异步执行回归测试）。
 
@@ -21,6 +21,11 @@ import shutil
 import socket
 import subprocess
 import sys
+
+try:  # Windows 控制台下打印 ✓/✗ 会撞 GBK，兜底成 replace 再输出
+    import _console  # noqa: F401
+except ImportError:
+    pass
 import tempfile
 import threading
 import time

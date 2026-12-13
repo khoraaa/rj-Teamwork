@@ -1,9 +1,14 @@
-#!/usr/bin/env python
+﻿#!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """设计规格、PM 任务分解与任务图一致性回归测试。"""
 import json
 import os
 import sys
+
+try:  # Windows 控制台下打印 ✓/✗ 会撞 GBK，兜底成 replace 再输出
+    import _console  # noqa: F401
+except ImportError:
+    pass
 import tempfile
 import urllib.request
 

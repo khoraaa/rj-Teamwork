@@ -20,6 +20,11 @@ import re
 import socket
 import subprocess
 import sys
+
+try:  # Windows 控制台下打印 ✓/✗ 会撞 GBK，兜底成 replace 再输出
+    import _console  # noqa: F401
+except ImportError:
+    pass
 import tempfile
 import threading
 import time
@@ -524,6 +529,10 @@ def main():
         check(any((h.get("return_to") in reviewed_ids) for h in hist),
               "审核记录里的退回目标是被评审节点")
         call("/api/run/cancel", {})
+        # 等上一次运行真正收尾再开下一轮：取消是异步的，紧跟着 start 偶尔会让新运行
+        # 拿到旧引擎线程（表现为一直停在运行中，直到超时）。
+        wait_for(lambda s: (s.get("run") or {}).get("status") in
+                 ("CANCELLED", "SUCCESS", "FAILED"), timeout=30)
 
         # ---------- C. 关掉 AI 评审：行为回到原样 ----------
         print("\n[C] ai_review=off：不留报告、不额外拦人工")
@@ -534,6 +543,11 @@ def main():
                          ("SUCCESS", "FAILED", "CANCELLED"), timeout=120)
         check((state.get("run") or {}).get("status") == "SUCCESS",
               "关掉评审后整条流程直接跑完")
+        if (state.get("run") or {}).get("status") != "SUCCESS":
+            print("    · 运行状态：%s  节点：%s" % (
+                (state.get("run") or {}).get("status"),
+                "、".join("%s=%s" % (n.get("title") or n.get("id"), n.get("status"))
+                         for n in nodes(state))))
         rn = [n for n in review_nodes(state) if n.get("status") == "SUCCESS"]
         check(bool(rn), "评审节点照常完成（走模拟产物）")
         check(not any(n.get("ai_report") for n in review_nodes(state)),

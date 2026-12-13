@@ -286,6 +286,42 @@ def suite_definitions():
             "env": {"PYTHON": py},
         },
         {
+            "name": "review_flow_test",
+            "title": "H · 逐功能人工审核：先停、通过放行、退回级联、证据",
+            "command": [py, "tools/review_flow_test.py"],
+            "server": False,
+        },
+        {
+            "name": "code_preview_test",
+            "title": "代码预览与落盘一致性（单元）",
+            "command": [py, "tools/code_preview_test.py"],
+            "server": False,
+        },
+        {
+            "name": "test_gen_context_test",
+            "title": "阶段 3 · TestGenAgent 上下文与落盘白名单（单元）",
+            "command": [py, "tools/test_gen_context_test.py"],
+            "server": False,
+        },
+        {
+            "name": "test_selfheal_test",
+            "title": "阶段 3 · 自愈链路：失败现场、禁违规写法、跨包 import（单元）",
+            "command": [py, "tools/test_selfheal_test.py"],
+            "server": False,
+        },
+        {
+            "name": "multi_ai_default_test",
+            "title": "多 AI 默认路由（单元）",
+            "command": [py, "tools/multi_ai_default_test.py"],
+            "server": False,
+        },
+        {
+            "name": "split_symbols_test",
+            "title": "代码分段策略（单元）",
+            "command": [py, "tools/split_symbols_test.py"],
+            "server": False,
+        },
+        {
             "name": "browser_e2e",
             "title": "C · 真实浏览器完整验收",
             "command": ["node", "tools/browser_e2e.js"],

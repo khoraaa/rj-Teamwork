@@ -608,7 +608,7 @@ class ToolAgent:
         if rework:
             lines.extend([
                 "",
-                "## 上一轮真实失败现场（最后 50 行，必须修复）",
+                "## 上一轮真实失败现场（报错尾部 + 失败测试源码片段，必须修复）",
                 rework,
             ])
         if rework or rework_note:
@@ -788,7 +788,8 @@ class ToolAgent:
         preexecuted_test = None
         no_tool_turns = 0
         last_missing_hint = None
-        output_budget = int(self.settings.get("max_tokens") or 4096)
+        output_budget = max(int(self.settings.get("max_tokens") or 4096),
+                            int((ctx or {}).get("min_output_tokens") or 0))
         # 节点自带 timeout 时以它为准：超时要能被引擎归类成 E-TIMEOUT 并触发重试
         timeout_s = node.get("timeout") or ctx.get("timeout") or self.settings.get("timeout") or 180
         timeout_s = max(1, min(int(timeout_s), 600))
@@ -858,11 +859,14 @@ class ToolAgent:
             calls = res.get("tool_calls") or []
             if content:
                 transcript.append(content[:600])
+            if res.get("finish") == "length" and output_budget < 16384:
+                # 工具调用里的长文件同样会被截断（如 tests/*.test.mjs 只写到一半）：
+                # 这一轮已经落盘半截文件，下一轮必须抬高预算，否则重写多少次都会再截断。
+                output_budget = min(output_budget * 2, 16384)
 
             if not calls:
                 missing_now = self._missing_targets(required_targets)
-                if res.get("finish") == "length" and output_budget < 16384:
-                    output_budget = min(output_budget * 2, 16384)
+                if res.get("finish") == "length":
                     messages.append({
                         "role": "assistant",
                         "content": content[:800] or "（输出达到长度上限）",

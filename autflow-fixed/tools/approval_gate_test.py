@@ -1,4 +1,4 @@
-#!/usr/bin/env python
+﻿#!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """关键审核关口验收：到点暂停、下游不执行、通过继续、退回指定节点重跑。"""
 import copy
@@ -7,6 +7,11 @@ import os
 import socket
 import subprocess
 import sys
+
+try:  # Windows 控制台下打印 ✓/✗ 会撞 GBK，兜底成 replace 再输出
+    import _console  # noqa: F401
+except ImportError:
+    pass
 import tempfile
 import time
 import urllib.error

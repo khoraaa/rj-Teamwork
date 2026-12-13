@@ -2,7 +2,8 @@
 
 验证的是运行级开关 `review_policy=per_feature` 下的完整闭环：
 
-  1. 实现节点跑完进入 WAITING_REVIEW，整个运行停在 WAITING_HUMAN，下游被阻断；
+  1. 实现节点跑完进入 WAITING_REVIEW，整个运行停在等待态（WAITING_REVIEW/WAITING_HUMAN），
+   下游被阻断；
   2. 审核证据接口给出变更文件、验收对照、测试痕迹与产物哈希；
   3. 通过后节点转 SUCCESS，流程继续；
   4. 退回后本节点与全部下游回到 PENDING，旧的通过结论被清掉；
@@ -15,6 +16,11 @@ import re
 import socket
 import subprocess
 import sys
+
+try:  # Windows 控制台下打印 ✓/✗ 会撞 GBK，兜底成 replace 再输出
+    import _console  # noqa: F401
+except ImportError:
+    pass
 import tempfile
 import time
 import urllib.request
@@ -148,8 +154,10 @@ def main():
         state = wait_for(lambda s: pending(s), timeout=60, on_wait=pass_approvals)
         waiting = pending(state)
         check(bool(waiting), "实现节点进入 WAITING_REVIEW")
-        check(state.get("run", {}).get("status") == "WAITING_HUMAN",
-              "待审时整个运行停在 WAITING_HUMAN")
+        # 运行级状态跟着节点走：有测试/实现待审时 run 显示 WAITING_REVIEW
+        # （见 server.py 里"等待态按节点现状重算"的注释），不再统一压成 WAITING_HUMAN
+        check(state.get("run", {}).get("status") in ("WAITING_REVIEW", "WAITING_HUMAN"),
+              "待审时整个运行停在等待态（WAITING_REVIEW/WAITING_HUMAN）")
         if not waiting:
             raise SystemExit(1)
         target = waiting[0]
@@ -231,7 +239,16 @@ def main():
                 check(False, "能定位运行工作区与目标文件")
             res = call("/api/reviews/batch", {"node_ids": waiting, "action": "approve",
                                               "by": "测试审核人"})
-            check(res.get("ok") is True and res.get("done"), "批量通过返回 done")
+            # 批量通过按设计跳过"测试代码待审"的节点（它们必须逐个「通过并执行」跑 pytest，
+            # 否则批量通过会把 pytest 整个跳过），所以 done 里只会有实现节点，
+            # 测试节点记在 skipped 里——只要每个待审节点都有下落，就不算丢。
+            done_ids = set(res.get("done") or [])
+            skipped_ids = set(res.get("skipped") or [])
+            failed = res.get("failed") or []
+            check(res.get("ok") is True and not failed
+                  and set(waiting) <= (done_ids | skipped_ids),
+                  "批量通过返回 ok，且每个待审节点都有下落（通过 %d / 跳过测试审 %d）"
+                  % (len(done_ids), len(skipped_ids)))
         else:
             check(False, "批量通过前有至少一个待审节点")
     finally:

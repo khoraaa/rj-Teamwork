@@ -1,4 +1,4 @@
-"""D · 真实模型链路验收：模型配置、规格文档导入、带工具的执行器（真写文件 / 真跑测试）。
+﻿"""D · 真实模型链路验收：模型配置、规格文档导入、带工具的执行器（真写文件 / 真跑测试）。
 
 这里**不连外网**：起一个假的 OpenAI 兼容端点，让它在会话里真的下发
 `write_file` / `run_command` / `finish` 工具调用，于是：
@@ -15,6 +15,11 @@ import re
 import socket
 import subprocess
 import sys
+
+try:  # Windows 控制台下打印 ✓/✗ 会撞 GBK，兜底成 replace 再输出
+    import _console  # noqa: F401
+except ImportError:
+    pass
 import tempfile
 import threading
 import time

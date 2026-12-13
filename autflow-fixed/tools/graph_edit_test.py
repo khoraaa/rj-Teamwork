@@ -1,4 +1,4 @@
-#!/usr/bin/env python
+﻿#!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """结构改图端到端：删节点、加节点、改连线 → 保存 → 发布 → 按版本跑完。
 
@@ -7,6 +7,11 @@
 """
 import json
 import sys
+
+try:  # Windows 控制台下打印 ✓/✗ 会撞 GBK，兜底成 replace 再输出
+    import _console  # noqa: F401
+except ImportError:
+    pass
 import time
 import urllib.error
 import urllib.request

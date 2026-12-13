@@ -1,4 +1,4 @@
-#!/usr/bin/env python
+﻿#!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """C 任务 · 需求到历史归档的完整 API 端到端验收。
 
@@ -9,6 +9,11 @@ import copy
 import json
 import os
 import sys
+
+try:  # Windows 控制台下打印 ✓/✗ 会撞 GBK，兜底成 replace 再输出
+    import _console  # noqa: F401
+except ImportError:
+    pass
 import time
 import urllib.error
 import urllib.request

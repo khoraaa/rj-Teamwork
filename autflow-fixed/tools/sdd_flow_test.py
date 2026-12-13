@@ -1,4 +1,4 @@
-"""G · 真实 SDD 全流程验收：《闲贝校园》软件设计规格说明书 → 任务清单 → 工作流 → 跑完。
+﻿"""G · 真实 SDD 全流程验收：《闲贝校园》软件设计规格说明书 → 任务清单 → 工作流 → 跑完。
 
 用的是真实的《软件设计规格说明书（SDD）》原文（`tools/fixtures/xianbei-sdd.md`，
 13KB、10 章、8 个模块的划分表、F1~F6 功能点、非功能表、"范围外"清单），验证这条链路：
@@ -17,6 +17,11 @@ import os
 import socket
 import subprocess
 import sys
+
+try:  # Windows 控制台下打印 ✓/✗ 会撞 GBK，兜底成 replace 再输出
+    import _console  # noqa: F401
+except ImportError:
+    pass
 import tempfile
 import time
 import urllib.error

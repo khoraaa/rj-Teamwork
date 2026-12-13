@@ -1,4 +1,4 @@
-#!/usr/bin/env python
+﻿#!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """场景测试：分支、审批、暂停、校验、重试耗尽与测试失败受控回退。
 
@@ -6,6 +6,11 @@
 """
 import json
 import sys
+
+try:  # Windows 控制台下打印 ✓/✗ 会撞 GBK，兜底成 replace 再输出
+    import _console  # noqa: F401
+except ImportError:
+    pass
 import time
 import urllib.error
 import urllib.request

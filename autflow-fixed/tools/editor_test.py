@@ -1,8 +1,13 @@
-#!/usr/bin/env python
+﻿#!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """FR-01 / 版本管理接口测试：草稿保存、校验拒绝、发布、按版本运行、运行期隔离。"""
 import json
 import sys
+
+try:  # Windows 控制台下打印 ✓/✗ 会撞 GBK，兜底成 replace 再输出
+    import _console  # noqa: F401
+except ImportError:
+    pass
 import time
 import urllib.error
 import urllib.request

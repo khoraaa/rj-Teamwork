@@ -38,6 +38,10 @@ function findChrome() {
     '/usr/bin/google-chrome-stable',
     'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
     'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+    // 与 node_edit_e2e / review_ui_e2e / spec_preview_e2e / llm_ui_e2e 保持一致：
+    // 只装了 Edge 的 Windows 机器上，这四个套件能跑、这个套件却报"未找到浏览器"
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+    'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
   ].filter(Boolean);
   return candidates.find((item) => {
     try { return fs.statSync(item).isFile(); } catch (e) { return false; }
