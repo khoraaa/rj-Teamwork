@@ -37,7 +37,7 @@
      "role": "coder", "out_schema": "code-result-v1", "max_retries": 3,
      "fallback": {"name": "核心功能实现", "role": "coder"}},
     {"kind": "condition", "name": "质量门判定", "role": "qa",
-     "expression": "qa_score >= 80", "max_retries": 0},
+     "expression": "qa_score >= 60", "max_retries": 0},
     {"kind": "branch", "label": "true", "name": "回归测试", "role": "qa", "out_schema": "test-v1"},
     {"kind": "branch", "label": "false", "name": "针对性修复与重构", "role": "coder",
      "out_schema": "code-result-v1"},

@@ -567,11 +567,18 @@ class ToolAgent:
     def _user_prompt(self, node, ctx):
         task = ctx.get("task") or {}
         spec = ctx.get("spec") or {}
+        req = str(ctx.get("requirement") or "").strip()
         lines = [
             "## 规格",
             "名称：%s" % (spec.get("name") or ""),
             "摘要：%s" % (spec.get("summary") or ""),
         ]
+        if not spec.get("summary") and req:
+            # 没有结构化规格时（需求直出工作流），把原始需求原文交给执行方，
+            # 否则任务描述为空，模型只能凭空发挥。
+            lines += ["", "## 原始需求（必须逐条满足）", req[:2000]]
+        if req and spec.get("summary"):
+            lines.append("原始需求：%s" % req[:600])
         modules = spec.get("modules") or []
         if modules:
             lines.append("模块：")

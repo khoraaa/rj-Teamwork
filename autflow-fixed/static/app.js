@@ -50,11 +50,16 @@ const app = {
   frozen: false, histId: null,   // 历史回看：冻结实时刷新
   def: null, defKey: '', dirty: false, errors: [],
   specs: [], specId: null, specModules: [], tasks: [],   // 设计规格 → 任务清单
+  specBatchSel: null,      // 批量删除模式：null=未展开；Set=当前勾选的规格 id
   specTemplate: null,      // 规格面板选中的流程模板（标准 SE / 敏捷精简 / 企业合规）
   // 分解预览：把"规格编排出来的图"临时画在画布上（只读、不落库），退出即还原
   preview: null, previewMode: 'view', specNewFrom: null,
   ais: [], parts: [], partMeta: {},   // 多 AI 接入点 + 任务分组（颜色/名称）
   taskPhaseOpen: {},
+  // 紧凑分组：同阶段同角色的任务折叠成一块，点开可以还原成单个节点
+  compact: localStorage.getItem('autflow.compact') !== '0',
+  compactOpen: JSON.parse(localStorage.getItem('autflow.compact.open') || '{}'),
+  compactMembers: {}, compactRemap: {},
 };
 
 /* ------------------------------------------------------------------ utils */
@@ -205,6 +210,11 @@ function computePhaseLayout(wf, groups) {
     incoming[e.target].push(e.source);
   });
 
+  // 车道内的先后一律按「定义里的节点顺序」，不再按 id 里的数字重排：
+  // 合并视图的合成节点（G:…）没有数字 id，按数字排会被甩到最前/最后，
+  // 这正是合并后顺序和明细对不上的原因。
+  const nodeIndex = {};
+  nodes.forEach((n, i) => { nodeIndex[n.id] = i; });
   const rank = {};
   const taskNodeIds = new Set();
   groups.forEach((group, i) => group.nodes.forEach(n => {
@@ -234,36 +244,47 @@ function computePhaseLayout(wf, groups) {
   nodes.forEach(n => { if (rank[n.id] == null) rank[n.id] = 0; });
 
   const pos = {};
+  const cols = {};
   const phaseX = PAD + (nodes.some(n => rank[n.id] === -1) ? NW + PHASE_GAP : 0);
   const phaseWidth = NW + PHASE_PAD * 2;
   const phaseStep = phaseWidth + PHASE_GAP;
   const rowStep = NH + PHASE_ROW_GAP;
+  const numId = id => parseInt(String(id).replace(/\D/g, ''), 10) || 0;
   let maxRows = 1;
-  groups.forEach((group, i) => {
-    const items = nodes.filter(n => rank[n.id] === i);
+  const columnItems = groups.map((group, i) => {
+    const items = nodes.filter(n => rank[n.id] === i)
+      .sort((a, b) => (nodeIndex[a.id] || 0) - (nodeIndex[b.id] || 0));
+    items.forEach(n => { cols[n.id] = i; });
     maxRows = Math.max(maxRows, items.length);
+    return items;
+  });
+  // 每列顶边对齐，阶段框各自只包住自己的节点（不再拉成等高泳道）
+  columnItems.forEach((items, i) => {
+    const top = PAD + 42;
     items.forEach((n, row) => {
       pos[n.id] = {
         x: phaseX + i * phaseStep + PHASE_PAD,
-        y: PAD + 42 + row * rowStep
+        y: top + row * rowStep
       };
     });
   });
   const startNodes = nodes.filter(n => rank[n.id] === -1);
   const endNodes = nodes.filter(n => rank[n.id] === groups.length);
+  const startTop = PAD + 42;
   startNodes.forEach((n, row) => {
-    pos[n.id] = { x: PAD, y: PAD + 42 + row * rowStep };
+    pos[n.id] = { x: PAD, y: startTop + row * rowStep };
   });
   const endX = phaseX + groups.length * phaseStep;
   const lastPhaseRight = phaseX + (groups.length - 1) * phaseStep + phaseWidth;
+  const endTop = PAD + 42;
   endNodes.forEach((n, row) => {
-    pos[n.id] = { x: endX, y: PAD + 42 + row * rowStep };
+    pos[n.id] = { x: endX, y: endTop + row * rowStep };
   });
   const auxRows = Math.max(startNodes.length, endNodes.length);
   maxRows = Math.max(maxRows, auxRows);
   const worldW = endNodes.length ? endX + NW + PAD : lastPhaseRight + PAD;
   const worldH = PAD * 2 + 42 + maxRows * NH + Math.max(0, maxRows - 1) * PHASE_ROW_GAP;
-  return { pos, worldW: Math.max(worldW, 760), worldH, depth: rank };
+  return { pos, worldW: Math.max(worldW, 760), worldH, depth: rank, cols };
 }
 
 function computeLayout(wf) {
@@ -331,22 +352,276 @@ function defKey(def) {
   ]);
 }
 
-function edgePath(s, t) {
-  if (t.x > s.x + 12) {
-    const sx = s.x + NW, sy = s.y + NH / 2;
-    const tx = t.x, ty = t.y + NH / 2;
-    const dx = Math.max(30, (tx - sx) * 0.42);
-    return `M ${sx} ${sy} C ${sx + dx} ${sy}, ${tx - dx} ${ty}, ${tx - 4} ${ty}`;
+function _roundPath(pts, r) {
+  const clean = [];
+  (pts || []).forEach(p => {
+    const last = clean[clean.length - 1];
+    if (!last || Math.abs(last[0] - p[0]) > 0.5 || Math.abs(last[1] - p[1]) > 0.5) clean.push(p);
+  });
+  if (clean.length < 2) return '';
+  let d = `M ${clean[0][0]} ${clean[0][1]}`;
+  for (let i = 1; i < clean.length - 1; i++) {
+    const a = clean[i - 1], b = clean[i], c = clean[i + 1];
+    const d1 = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+    const d2 = Math.hypot(c[0] - b[0], c[1] - b[1]) || 1;
+    const rr = Math.min(r, d1 / 2, d2 / 2);
+    const ax = b[0] - (b[0] - a[0]) / d1 * rr, ay = b[1] - (b[1] - a[1]) / d1 * rr;
+    const cx = b[0] + (c[0] - b[0]) / d2 * rr, cy = b[1] + (c[1] - b[1]) / d2 * rr;
+    d += ` L ${ax} ${ay} Q ${b[0]} ${b[1]} ${cx} ${cy}`;
   }
-  const sx = s.x + NW / 2, sy = s.y + NH;
-  const tx = t.x + NW / 2, ty = t.y;
-  const dy = Math.max(30, (ty - sy) * 0.42);
-  return `M ${sx} ${sy} C ${sx} ${sy + dy}, ${tx} ${ty - dy}, ${tx} ${ty - 4}`;
+  const last = clean[clean.length - 1];
+  return d + ` L ${last[0]} ${last[1]}`;
 }
 
-function buildGraph(wf) {
-  const { pos, worldW, worldH } = computeLayout(wf);
+function edgePath(s, t, slot, rects) {
+  // 正交排线：右出 → 走列间空隙的竖线 → 左入；跨多列且会压到节点时，
+  // 改走列里节点上/下方的通道绕行。同源多条边按 slot 横向错开，互不重合。
+  const off = (Number(slot) || 0) * 7;
+  const sy = s.y + NH / 2, ty = t.y + NH / 2;
+  const sx = s.x + NW, tx = t.x;
+  const boxes = rects || [];
+  const hitV = (x, y1, y2) => boxes.some(r =>
+    x > r.x - 4 && x < r.x + NW + 4 &&
+    Math.max(y1, y2) > r.y - 4 && Math.min(y1, y2) < r.y + NH + 4);
+  const hitH = (y, x1, x2) => boxes.some(r =>
+    y > r.y - 4 && y < r.y + NH + 4 &&
+    Math.max(x1, x2) > r.x - 4 && Math.min(x1, x2) < r.x + NW + 4);
+
+  if (tx > s.x + NW + 30) {
+    const mid0 = sx + (tx - sx) * 0.5;
+    let mx = mid0 + off;
+    if (hitV(mx, sy, ty)) {
+      // 中缝被节点占用：吸到最近的列间空隙
+      const gaps = [sx + 34].concat(boxes.map(r => r.x - 34))
+        .filter(x => x > sx + 8 && x < tx - 8)
+        .sort((a, b) => Math.abs(a - mid0) - Math.abs(b - mid0));
+      if (gaps.length) mx = gaps[0] + off;
+    }
+    if (Math.abs(ty - sy) < 1.5 && !hitH(ty, sx, tx)) {
+      return `M ${sx} ${sy} L ${tx - 4} ${ty}`;
+    }
+    if (!hitV(mx, sy, ty) && !hitH(ty, mx, tx)) {
+      return _roundPath([[sx, sy], [mx, sy], [mx, ty], [tx - 4, ty]], 12);
+    }
+    // 仍会压节点：从源节点上方或下方的通道绕行
+    const above = Math.min(s.y, t.y) > PAD + 70;
+    const chY = above
+      ? Math.min(s.y, t.y) - 26 - (off % 20)
+      : Math.max(s.y, t.y) + NH + 26 + (off % 20);
+    const gx1 = sx + 34, gx2 = tx - 34;
+    return _roundPath([[sx, sy], [gx1, sy], [gx1, chY], [gx2, chY], [gx2, ty], [tx - 4, ty]], 10);
+  }
+
+  // 回边/同列：从底部出，下绕到目标左侧再进入
+  const bx = s.x + NW / 2, by = s.y + NH;
+  const laneY = by + 26 + (off % 14);
+  const mx = Math.min(s.x, t.x) - 26 - off;
+  return _roundPath([[bx, by], [bx, laneY], [mx, laneY], [mx, ty], [tx - 4, ty]], 10);
+}
+
+/* ------------------------------------------------------- 紧凑分组 */
+/* 同一阶段、同一执行角色的任务视为「差不多的任务」：数量 ≥2 时折叠成一个
+   分组节点，画布高度立刻压下来。点分组节点弹出成员清单，画布布局不动。 */
+function compactRoleKey(node, task) {
+  const phase = (task && task.phase) || node.phase || '';
+  return phase + '|' + (node.role || '');
+}
+function isGroupNode(id) { return typeof id === 'string' && id.startsWith('G:'); }
+function compactSig() {
+  return '|' + (app.compact ? 'C' : 'E') + '|P:' + phaseCollapsed().slice().sort().join(',');
+}
+/* 阶段框上的展开/折叠：折叠后该阶段只留一个占位条，画布不再给它排高 */
+function phaseCollapsed() {
+  if (!app.phaseCollapsed) {
+    try { app.phaseCollapsed = JSON.parse(localStorage.getItem('autflow.phase.collapsed') || '[]'); } catch (e) { app.phaseCollapsed = []; }
+    if (!Array.isArray(app.phaseCollapsed)) app.phaseCollapsed = [];
+  }
+  return app.phaseCollapsed;
+}
+function isPhaseCollapsed(phase) { return phaseCollapsed().indexOf(phase) >= 0; }
+function togglePhase(phase) {
+  const list = phaseCollapsed();
+  const i = list.indexOf(phase);
+  if (i >= 0) list.splice(i, 1); else list.push(phase);
+  try { localStorage.setItem('autflow.phase.collapsed', JSON.stringify(list)); } catch (e) {}
+  app.needFit = true; app.defKey = '';
+  closeGroupPanel();
+  syncCanvas(); render();
+}
+function toggleCompact() {
+  app.compact = !app.compact;
+  try { localStorage.setItem('autflow.compact', app.compact ? '1' : '0'); } catch (e) {}
+  app.needFit = true; app.defKey = '';
+  closeGroupPanel();
+  syncCanvas(); render();
+}
+function closeGroupPanel() {
+  const panel = document.getElementById('groupPanel');
+  if (!panel) return;
+  panel.hidden = true;
+  panel.dataset.key = '';
+  panel.innerHTML = '';
+}
+function groupPanelToggle(key) {
+  const panel = document.getElementById('groupPanel');
+  if (!panel) return;
+  if (!panel.hidden && panel.dataset.key === key) { closeGroupPanel(); return; }
+  renderGroupPanel(key);
+}
+function renderGroupPanel(key) {
+  const panel = document.getElementById('groupPanel');
+  if (!panel) return;
+  const gid = 'G:' + key;
+  const ids = (app.compactMembers || {})[gid] || [];
+  const runById = {}, srcById = {};
+  ((app.run && app.run.nodes) || []).forEach(n => { runById[n.id] = n; });
+  ((app.defSource && app.defSource.nodes) || []).forEach(n => { srcById[n.id] = n; });
+  const head = document.createElement('div');
+  head.className = 'gp-head';
+  const nameEl = document.createElement('span');
+  nameEl.className = 'gp-title';
+  const first = srcById[ids[0]] || {};
+  nameEl.textContent = (roleLabel(first.role) || '分组') + ' ×' + ids.length;
+  const close = document.createElement('button');
+  close.className = 'gp-close'; close.type = 'button'; close.textContent = '×'; close.title = '关闭';
+  close.addEventListener('click', closeGroupPanel);
+  head.appendChild(nameEl); head.appendChild(close);
+  const sub = document.createElement('div');
+  sub.className = 'gp-sub';
+  sub.textContent = '同阶段同类任务，已合并显示';
+  const list = document.createElement('div');
+  list.className = 'gp-list';
+  ids.forEach(id => {
+    const n = runById[id] || {};
+    const d = srcById[id] || {};
+    const row = document.createElement('div');
+    row.className = 'gp-row';
+    row.dataset.state = n.status || 'PENDING';
+    const dot = document.createElement('i'); dot.className = 'gp-dot';
+    const nm = document.createElement('span'); nm.className = 'gp-name';
+    nm.textContent = d.name || n.name || id;
+    nm.title = nm.textContent;
+    const st = document.createElement('span'); st.className = 'gp-state';
+    st.textContent = (STATUS[n.status] || STATUS.PENDING).label;
+    row.appendChild(dot); row.appendChild(nm); row.appendChild(st);
+    list.appendChild(row);
+  });
+  panel.innerHTML = '';
+  panel.appendChild(head); panel.appendChild(sub); panel.appendChild(list);
+  panel.dataset.key = key;
+  panel.hidden = false;
+}
+function worstStatus(ids) {
+  const st = (ids || []).map(id => ((app.nodeById || {})[id] || {}).status || 'PENDING');
+  if (!st.length) return 'PENDING';
+  for (const s of ['FAILED', 'UNCERTAIN', 'WAITING_REVIEW', 'WAITING_HUMAN', 'RUNNING', 'READY']) {
+    if (st.indexOf(s) >= 0) return s;
+  }
+  if (st.every(s => s === 'SUCCESS')) return 'SUCCESS';
+  if (st.every(s => s === 'SKIPPED' || s === 'SUCCESS')) return 'SKIPPED';
+  return 'PENDING';
+}
+function compactWorkflow(def) {
+  const empty = { wf: def, members: {}, remap: {} };
+  if (!def) return empty;
+  const nodes = def.nodes || [];
+  const tasks = def.tasks || [];
+  // 阶段折叠和合并视图是两件事：明细视图下也要能折叠阶段
+  const anyPhaseCollapsed = phaseCollapsed().length > 0;
+  if (!app.compact && !anyPhaseCollapsed) return empty;
+  if (!anyPhaseCollapsed && nodes.length < 2) return empty;
+  const taskOf = {};
+  tasks.forEach(t => { taskOf[t.id] = t; });
+  const buckets = {}, keep = [], collapsedCount = {};
+  const hidden = {}, members = {}, remap = {};
+  nodes.forEach(n => {
+    const task = n.task_id ? taskOf[n.task_id] : null;
+    const phase = (task && task.phase) || n.phase || '';
+    // 阶段框被折叠：该阶段所有节点收进占位条，不再参与排版
+    if (phase && isPhaseCollapsed(phase)) {
+      collapsedCount[phase] = (collapsedCount[phase] || 0) + 1;
+      hidden[n.id] = 'P:' + phase;
+      return;
+    }
+    // 审批/人工门要能直接点，不折叠进分组；其余节点按「阶段+角色」归组，
+    // 任务行不存在（旧定义或手搭画布）时退回节点自身的 phase 判断。
+    if (n.type === 'approval' || n.type === 'start' || n.type === 'end') { keep.push(n); return; }
+    // 没有角色、也没有任务行的节点（手工搭出来的画布）不强行合并，避免误伤
+    if (!n.role && !task) { keep.push(n); return; }
+    // 明细视图：不做同类合并，只保留阶段折叠
+    if (!app.compact) { keep.push(n); return; }
+    const key = compactRoleKey(n, task);
+    (buckets[key] = buckets[key] || []).push(n);
+  });
+  const outNodes = [], outTasks = [], taskSeen = {};
+  const pushTask = t => { if (t && !taskSeen[t.id]) { outTasks.push(t); taskSeen[t.id] = true; } };
+  // 只有 ≥2 个成员的桶才真正合并；先把这些成员映射到合成节点 id，
+  // 下面是按明细顺序原样输出的阶段。
+  Object.keys(buckets).forEach(key => {
+    const arr = buckets[key];
+    if (arr.length >= 2) arr.forEach(n => { hidden[n.id] = 'G:' + key; });
+  });
+  // 合并后按「明细里的先后」输出：分组合成节点 / 阶段占位条出现在它第一个
+  // 成员所在的位置，保证合并视图的顺序与明细（以及任务面板）一致。
+  const emitted = {};
+  nodes.forEach(n => {
+    const gid = hidden[n.id];
+    if (gid) {
+      if (emitted[gid]) return;
+      emitted[gid] = true;
+      if (gid.slice(0, 2) === 'P:') {
+        const phase = gid.slice(2);
+        const label = phase + ' · ' + collapsedCount[phase] + ' 项';
+        outNodes.push({ id: gid, name: label, phase, type: 'phase-collapsed', task_id: 'PT:' + phase });
+        outTasks.push({ id: 'PT:' + phase, phase, title: label, count: collapsedCount[phase] });
+        members[gid] = [];
+      } else {
+        const key = gid.slice(2);
+        const arr = buckets[key] || [];
+        const first = arr[0] || n;
+        const task = (first.task_id && taskOf[first.task_id]) || {};
+        const label = (roleLabel(first.role) || '节点') + ' ×' + arr.length;
+        outNodes.push({
+          id: gid, name: label, role: first.role, type: 'group',
+          group: true, groupKey: key, task_id: 'GT:' + key
+        });
+        outTasks.push({ id: 'GT:' + key, phase: task.phase || first.phase || '',
+                        title: label, count: arr.length });
+        members[gid] = arr.map(x => x.id);
+      }
+      return;
+    }
+    outNodes.push(n); if (n.task_id) pushTask(taskOf[n.task_id]);
+  });
+  const seen = {};
+  const edges = (def.edges || []).map(e => {
+    const s = hidden[e.source] || e.source;
+    const t = hidden[e.target] || e.target;
+    if (s === t) return null;
+    const k = s + '>' + t;
+    if (seen[k]) return null;
+    seen[k] = true;
+    remap[e.source + '>' + e.target] = k;
+    return { source: s, target: t, label: e.label };
+  }).filter(Boolean);
+  return { wf: Object.assign({}, def, { nodes: outNodes, tasks: outTasks, edges }), members, remap };
+}
+
+function buildGraph(defInput) {
+  const compacted = compactWorkflow(defInput);
+  const wf = compacted.wf;
+  app.defSource = defInput;
+  app.compactMembers = compacted.members;
+  app.compactRemap = compacted.remap;
+  app.compactUnmap = {};
+  Object.keys(app.compactRemap || {}).forEach(orig => {
+    const mapped = app.compactRemap[orig];
+    if (!app.compactUnmap[mapped]) app.compactUnmap[mapped] = orig;
+  });
+  const layout = computeLayout(wf);
+  const { pos, worldW, worldH } = layout;
   app.pos = pos;
+  app.colOf = layout.cols || {};
 
   // 世界尺寸按手工坐标扩展，避免节点被拖出画布
   let maxX = worldW - PAD, maxY = worldH - PAD;
@@ -361,12 +636,23 @@ function buildGraph(wf) {
   drawPhaseGroups(wf, pos);
   app.nodeEls = {}; app.edgeEls = {};
 
+  // 同源多条边按出边序号错位，避免中缝竖线完全重合
+  app.edgeSlots = {};
+  const _srcCount = {};
+  wf.edges.forEach(e => {
+    const k = e.source + '>' + e.target;
+    const c = _srcCount[e.source] || 0;
+    _srcCount[e.source] = c + 1;
+    app.edgeSlots[k] = c;
+  });
+  const edgeRects = Object.keys(pos).map(id => ({ x: pos[id].x, y: pos[id].y }));
   wf.edges.forEach((e) => {
     const s = pos[e.source], t = pos[e.target];
     if (!s || !t) return;
     const key = e.source + '>' + e.target;
-    const p = el('path', { d: edgePath(s, t), class: 'edge', 'marker-end': 'url(#arrow)' }, edgeLayer);
-    const hit = el('path', { d: edgePath(s, t), class: 'edge-hit' }, edgeLayer);
+    const dEdge = edgePath(s, t, app.edgeSlots[key], edgeRects);
+    const p = el('path', { d: dEdge, class: 'edge', 'marker-end': 'url(#arrow)' }, edgeLayer);
+    const hit = el('path', { d: dEdge, class: 'edge-hit' }, edgeLayer);
     let label = null;
     if (e.label) {
       label = el('text', {
@@ -399,7 +685,11 @@ function buildGraph(wf) {
     const name = el('text', { class: 'n-name', x: 16, y: 25 }, g);
     name.textContent = truncate(n.name, 13);
     const meta = el('text', { class: 'n-meta', x: 16, y: 43 }, g);
-    meta.textContent = n.id + ' · ' + roleLabel(n.role);
+    meta.textContent = n.type === 'phase-collapsed'
+      ? '阶段已折叠 · 点击展开'
+      : (n.group
+          ? '同阶段同类任务 · 点击查看清单'
+          : (n.id + ' · ' + roleLabel(n.role)));
 
     const dur = el('text', { class: 'n-dur', x: 12, y: NH - 5 }, g);
     dur.textContent = '';
@@ -413,8 +703,10 @@ function buildGraph(wf) {
 
     const port = el('circle', { class: 'port', cx: NW / 2, cy: NH, r: 6 }, g);
 
-    // 选中后出现在右上角的操作按钮：编辑（打开属性表单）/ 删除
-    const editBtn = el('g', { class: 'node-btn' }, g);
+    // 选中后出现在右上角的操作按钮：编辑（打开属性表单）/ 删除；分组节点不提供
+    let editBtn = null, del = null;
+    if (!n.group) {
+    editBtn = el('g', { class: 'node-btn' }, g);
     el('circle', { class: 'nb-bg', cx: NW - 34, cy: -8, r: 12 }, editBtn);
     el('path', {
       class: 'nb-icon',
@@ -422,7 +714,7 @@ function buildGraph(wf) {
       d: 'M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z'
     }, editBtn);
 
-    const del = el('g', { class: 'node-btn del-btn' }, g);
+    del = el('g', { class: 'node-btn del-btn' }, g);
     el('circle', { class: 'del-bg', cx: NW - 8, cy: -8, r: 12 }, del);
     const delText = el('text', { class: 'del-x', x: NW - 8, y: -3, 'text-anchor': 'middle' }, del);
     delText.textContent = '×';
@@ -443,8 +735,15 @@ function buildGraph(wf) {
       deleteSelection();
     });
 
-    g.addEventListener('pointerdown', (ev) => onNodePointerDown(ev, n.id));
-    g.addEventListener('click', (ev) => { ev.stopPropagation(); selectNode(n.id); });
+    }
+
+    if (!n.group) g.addEventListener('pointerdown', (ev) => onNodePointerDown(ev, n.id));
+    g.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      if (n.type === 'phase-collapsed') { togglePhase(n.phase); return; }
+      if (n.group) { groupPanelToggle(n.groupKey); return; }
+      selectNode(n.id);
+    });
     nodeLayer.appendChild(g);
     app.nodeEls[n.id] = g;
     g.__badge = badge; g.__badgeText = bt; g.__dur = dur; g.__state = st;
@@ -452,6 +751,9 @@ function buildGraph(wf) {
   });
 
   app.built = true;
+  // 面板开着时随画布一起刷新成员清单（运行推进、节点状态变化都能跟上）
+  const gp = document.getElementById('groupPanel');
+  if (gp && !gp.hidden && gp.dataset.key) renderGroupPanel(gp.dataset.key);
   if (app.needFit) { app.needFit = false; fit(); }
 }
 
@@ -459,17 +761,25 @@ function drawPhaseGroups(wf, positions) {
   const layer = $('#phaseLayer');
   if (!layer) return;
   layer.innerHTML = '';
+  const cols = app.colOf || {};
+  const worldH = (app.world && app.world.h) || 0;
   const groups = workflowPhaseGroups(wf).map((group, index) => {
-    const xs = group.nodes.map(n => positions[n.id] && positions[n.id].x).filter(Number.isFinite);
-    const ys = group.nodes.map(n => positions[n.id] && positions[n.id].y).filter(Number.isFinite);
+    // 阶段框按「列」取节点：审批等不挂在任务行上的节点也在本列里，框要一起兜住
+    let nodesInCol = wf.nodes.filter(n => cols[n.id] === index);
+    if (!nodesInCol.length) nodesInCol = group.nodes;
+    const xs = nodesInCol.map(n => positions[n.id] && positions[n.id].x).filter(Number.isFinite);
+    const ys = nodesInCol.map(n => positions[n.id] && positions[n.id].y).filter(Number.isFinite);
     if (!xs.length || !ys.length) return null;
     const x = Math.min.apply(null, xs) - PHASE_PAD;
-    const y = Math.min.apply(null, ys) - 38;
     const right = Math.max.apply(null, xs) + NW + PHASE_PAD;
-    const bottom = Math.max.apply(null, ys) + NH + PHASE_PAD;
+    // 框只包住本列节点：高度随列内容变化，不做等高拉伸
+    const top = Math.max(PAD + 10, Math.min.apply(null, ys) - 34);
+    const bottom = Math.max.apply(null, ys) + NH + 16;
     return {
-      phase: group.phase, count: group.tasks.length, index,
-      x, y, width: right - x, height: bottom - y
+      phase: group.phase,
+      count: group.tasks.reduce((a, t) => a + (t.count || 1), 0),
+      index,
+      x, y: top, width: right - x, height: Math.max(bottom - top, NH + 56)
     };
   }).filter(Boolean);
   const overlapping = new Set();
@@ -493,13 +803,26 @@ function drawPhaseGroups(wf, positions) {
     const label = el('text', {
       class: 'phase-label', x: group.x + 12, y: group.y + 21, fill: color
     }, layer);
-    label.textContent = `阶段${group.index + 1} · ${group.phase} · ${group.count}项任务`;
+    const title = `阶段${group.index + 1} · ${group.phase} · ${group.count}项任务`;
+    const collapsedNow = isPhaseCollapsed(group.phase);
+    label.textContent = collapsedNow ? `＋ ${title}（已折叠）` : `${title}  ▾`;
+    // 去掉胶囊按钮：阶段框顶部这条标题栏本身就是折叠/展开的点击区
+    const hit = el('rect', {
+      class: 'phase-hit', x: group.x, y: group.y, width: group.width, height: 26, rx: 10
+    }, layer);
+    hit.addEventListener('click', (ev) => { ev.stopPropagation(); togglePhase(group.phase); });
+    label.addEventListener('click', (ev) => { ev.stopPropagation(); togglePhase(group.phase); });
   });
 }
 
 /* ---------------------------------------------------------------- render */
 function render() {
   syncCanvas();
+  const cbtn = $('#btnCompact');
+  if (cbtn) {
+    cbtn.classList.toggle('on', !!app.compact);
+    cbtn.textContent = app.compact ? '合并视图' : '明细视图';
+  }
   renderTopbar();
   renderWfBar();
   updateReviewBadge();
@@ -526,7 +849,7 @@ function syncCanvas() {
     // 预览期间画布只认预演出来的那份定义，不跟随草稿或运行快照
     app.def = app.preview.definition;
     app.wf = app.preview.definition;
-    const pkey = defKey(app.def);
+    const pkey = defKey(app.def) + compactSig();
     if (pkey !== app.defKey) { app.defKey = pkey; buildGraph(app.def); }
     return;
   }
@@ -538,7 +861,7 @@ function syncCanvas() {
   if (!def) return;
   app.def = def;
   app.wf = def;
-  const key = defKey(def);
+  const key = defKey(def) + compactSig();
   if (key !== app.defKey) { app.defKey = key; buildGraph(def); }
 }
 
@@ -672,6 +995,16 @@ function renderNodes() {
     const n = app.nodeById[src.id] || src;
     const g = app.nodeEls[src.id];
     if (!g) return;
+    if (src.type === 'phase-collapsed') {
+      g.setAttribute('data-state', 'PENDING');
+      g.__name.textContent = truncate(src.name, 13);
+      g.__meta.textContent = '阶段已折叠 · 点击展开';
+      g.__state.textContent = '折叠';
+      g.__state.setAttribute('fill', '#64748b');
+      g.querySelector('.state-strip').setAttribute('fill', '#94a3b8');
+      g.__dur.textContent = '';
+      return;
+    }
     const meta = STATUS[n.status] || STATUS.PENDING;
     g.setAttribute('data-state', n.status || 'PENDING');
     g.classList.toggle('selected', app.selected === src.id);
@@ -697,6 +1030,28 @@ function renderNodes() {
       g.__badge.setAttribute('opacity', 0);
     }
   });
+
+  // 分组节点：状态取组内最“靠前”的状态，时长位显示成员数
+  Object.keys(app.compactMembers || {}).forEach(gid => {
+    const g = app.nodeEls[gid];
+    const ids = app.compactMembers[gid] || [];
+    if (!g || !ids.length) return;
+    const st = worstStatus(ids);
+    const meta = STATUS[st] || STATUS.PENDING;
+    g.setAttribute('data-state', st);
+    g.classList.remove('selected');
+    g.__state.textContent = meta.label;
+    g.__state.setAttribute('fill', meta.color);
+    g.querySelector('.state-strip').setAttribute('fill', meta.color);
+    const retry = ids.reduce((a, id) => a + (((app.nodeById || {})[id] || {}).retry_count || 0), 0);
+    if (retry > 0) {
+      g.__badge.setAttribute('opacity', 1);
+      g.__badgeText.textContent = '×' + retry;
+    } else {
+      g.__badge.setAttribute('opacity', 0);
+    }
+    g.__dur.textContent = ids.length + ' 项';
+  });
 }
 
 /* 画布上的边来源：编辑态以草稿定义为准（新加的连线还没进服务端快照，
@@ -713,7 +1068,9 @@ function canvasEdges() {
 function renderEdges() {
   const byId = app.nodeById;
   canvasEdges().forEach(e => {
-    const rec = app.edgeEls[e.source + '>' + e.target];
+    const origKey = e.source + '>' + e.target;
+    const key = (app.compactRemap && app.compactRemap[origKey]) || origKey;
+    const rec = app.edgeEls[key];
     if (!rec) return;
     const p = rec.path;
     const s = (byId[e.source] || {}).status, t = (byId[e.target] || {}).status;
@@ -722,7 +1079,7 @@ function renderEdges() {
     else if (s === 'SUCCESS' && t === 'SUCCESS') { cls += ' done'; marker = 'url(#arrow-done)'; }
     else if (s === 'SUCCESS' && (t === 'RUNNING' || t === 'READY')) { cls += ' flow'; marker = 'url(#arrow-flow)'; }
     else if (s === 'SUCCESS' && t === 'SKIPPED') { cls += ' off'; }
-    if (app.selEdge === e.source + '>' + e.target) cls += ' sel';
+    if (app.selEdge === origKey) cls += ' sel';
     p.setAttribute('class', cls);
     p.setAttribute('marker-end', marker);
     if (rec.label) rec.label.style.opacity = e.active ? 1 : 0.32;
@@ -912,7 +1269,7 @@ function focusTask(taskId) {
 }
 
 function selectEdge(key) {
-  app.selEdge = key;
+  app.selEdge = (app.compactUnmap && app.compactUnmap[key]) || key;
   app.selected = null;
   showDetailTab();
   renderNodes();
@@ -1215,8 +1572,15 @@ function renderDetail(force) {
                  <button class="btn danger" onclick="doReviewReturn('${n.id}')">退回修改</button>
                </div>`;
   } else if (n.status === 'WAITING_HUMAN' || n.status === 'FAILED') {
-    actions = `<button class="btn warn" onclick="doRetry('${n.id}')">重试该节点</button>
-               <button class="btn ghost" onclick="doSkip('${n.id}')">跳过</button>`;
+    const lastErr = (n.attempts || []).slice().reverse().find(a => a.error_code);
+    actions = `<input id="retryNote" class="ap-input" value="${esc(app.retryNote || '')}"
+                      oninput="app.retryNote = this.value"
+                      placeholder="这次要改什么（可留空：留空时自动附上失败现场与报错）">
+               <div class="ap-note">重试会带上最后一次的真实失败现场（${esc((lastErr && lastErr.error_code) || '无错误码')}）；产物完全没有变化时会被拒绝，避免空转。</div>
+               <div class="ap-btns">
+                 <button class="btn warn" onclick="doRetry('${n.id}')">重试该节点</button>
+                 <button class="btn ghost" onclick="doSkip('${n.id}')">跳过</button>
+               </div>`;
   }
 
   const lastErr = (n.attempts || []).slice().reverse().find(a => a.error_code);
@@ -2516,7 +2880,8 @@ function repaintEdgesFor(id) {
     if (!rec) return;
     const s = app.pos[e.source], t = app.pos[e.target];
     if (!s || !t) return;
-    const d = edgePath(s, t);
+    const rects = Object.keys(app.pos || {}).map(id => ({ x: app.pos[id].x, y: app.pos[id].y }));
+    const d = edgePath(s, t, (app.edgeSlots && app.edgeSlots[e.source + '>' + e.target]) || 0, rects);
     rec.path.setAttribute('d', d);
     rec.hit.setAttribute('d', d);
     if (rec.label) {
@@ -2567,6 +2932,7 @@ function reachable(start, goal) {
 
 function connectNodes(src, dst) {
   if (!src || !dst) return;
+  if (isGroupNode(src) || isGroupNode(dst)) { toast('分组节点不能直接连线，先点开分组', true); return; }
   if (src === dst) { toast('不能连到自己', true); return; }
   if (app.def.edges.some(e => e.source === src && e.target === dst)) {
     toast('这条连线已存在', true); return;
@@ -2847,9 +3213,15 @@ async function doTestReview(id, decision) {
   refresh();
 }
 async function doRetry(id) {
-  const r = await api(`/api/nodes/${id}/retry`);
+  const box = $('#retryNote');
+  const feedback = String((box ? box.value : app.retryNote) || '').trim();
+  const r = await api(`/api/nodes/${id}/retry`, { feedback });
   if (r && r.ok === false) toast(r.message || '节点不能重试', true);
-  else { toast('已重新执行该节点'); await refresh(); }
+  else {
+    app.retryNote = '';
+    toast(feedback ? '已带着你的要求重新执行' : '已带着失败现场重新执行');
+    await refresh();
+  }
 }
 function doSkip(id) { api(`/api/nodes/${id}/skip`); }
 
@@ -3076,6 +3448,8 @@ function bindUI() {
   $('#btnZoomIn').onclick = () => zoom(0.82);
   $('#btnZoomOut').onclick = () => zoom(1.22);
   $('#btnFit').onclick = fit;
+  const compactBtn = $('#btnCompact');
+  if (compactBtn) compactBtn.onclick = toggleCompact;
   $('#selSpeed').onchange = (e) => api('/api/config', { speed: parseFloat(e.target.value) });
   $('#tglDemo').onchange = (e) => api('/api/config', { demo: e.target.checked });
   $('#tglFail').onchange = (e) => api('/api/config', { fail_mode: e.target.checked ? 'persistent' : 'off' });
@@ -3095,6 +3469,7 @@ function bindUI() {
   document.addEventListener('keydown', (e) => {
     const typing = /^(INPUT|SELECT|TEXTAREA)$/.test((e.target.tagName || ''));
     if (e.key === 'Escape') {
+      closeGroupPanel();
       app.selected = null; app.selEdge = null;
       renderNodes(); renderEdges(); renderDetail(true);
       return;
@@ -3174,6 +3549,20 @@ function syncSpecButtons() {
   }
   const s = $('#btnSpecSave');
   if (s) s.disabled = !!app.preview;
+  // 删除只对"已保存的当前规格"开放：新建未保存、预览中都没有可删的对象
+  const x = $('#btnSpecDelete');
+  if (x) {
+    x.disabled = !app.specId || !!app.preview || busy;
+    x.title = !app.specId
+      ? '当前是新建未保存的规格，没有可删除的对象'
+      : (busy ? '运行进行中，暂不能删除规格' : '删除当前已保存的设计规格（不可恢复；不影响已生成的工作流）');
+  }
+  // 批量：没有已保存的规格就没有可勾选的对象
+  const b = $('#btnSpecBatch');
+  if (b) {
+    b.disabled = !(app.specs || []).length;
+    b.title = b.disabled ? '还没有已保存的规格' : '批量管理：勾选多份规格一次删除';
+  }
 }
 
 async function loadSpecs(selectId) {
@@ -3187,6 +3576,15 @@ async function loadSpecs(selectId) {
   const sel = $('#specSel');
   sel.innerHTML = app.specs.map(s =>
     `<option value="${esc(s.id)}">${esc(s.name)} · ${s.module_count} 模块</option>`).join('');
+  // 批量面板开着时跟着刷新，避免删完还显示已经不存在的规格
+  const batch = $('#specBatch');
+  if (batch && !batch.hidden) {
+    if (!app.specBatchSel) app.specBatchSel = new Set();
+    for (const id of [...app.specBatchSel]) {
+      if (!app.specs.some(s => s.id === id)) app.specBatchSel.delete(id);
+    }
+    renderSpecBatch();
+  }
   if (!app.specs.length) { newSpec(); return; }
   const pick = selectId && app.specs.some(s => s.id === selectId) ? selectId : app.specs[0].id;
   await openSpecById(pick);
@@ -3243,6 +3641,134 @@ async function backToSavedSpec() {
     return;
   }
   await loadSpecs(from || undefined);
+}
+
+/* 删除当前选中的已保存规格：二次确认 → DELETE /api/specs/<id> → 重新载入列表 */
+async function deleteSpec() {
+  const id = app.specId;
+  if (!id) {
+    toast('当前是新建未保存的规格，没有可删除的对象', true);
+    return;
+  }
+  const meta = (app.specs || []).find(s => s.id === id);
+  const name = meta ? meta.name : id;
+  const ok = window.confirm('确定删除设计规格「' + name + '」？\n\n'
+    + '删除后不可恢复；已生成/已保存的工作流草稿不受影响。');
+  if (!ok) return;
+  if (app.preview) cancelPreview({ silent: true });
+  const r = await api('/api/specs/' + encodeURIComponent(id), {}, 'DELETE');
+  if (!r || r.ok === false) return;      // 失败提示已由 api() 统一弹出
+  app.specId = null;
+  app.specModules = [];
+  app.specs = r.specs || [];
+  if (app.specBatchSel) app.specBatchSel.delete(id);
+  toast('已删除规格「' + name + '」');
+  if (!app.specs.length) {
+    // 全删光：留在"新建"状态，不要显示上一份规格的残留字段
+    newSpec();
+    $('#specNote').textContent = '还没有已保存的规格，填完点「保存规格」即可';
+    const box = $('#specBatch');
+    if (box && !box.hidden) renderSpecBatch();
+    return;
+  }
+  await loadSpecs();
+}
+
+/* ---------------------------------------------------- 批量删除设计规格 */
+
+function toggleSpecBatch(force) {
+  const box = $('#specBatch');
+  if (!box) return;
+  const open = typeof force === 'boolean' ? force : box.hidden;
+  if (!open) {
+    box.hidden = true;
+    app.specBatchSel = null;
+    const btn = $('#btnSpecBatch');
+    if (btn) btn.classList.remove('active');
+    return;
+  }
+  app.specBatchSel = new Set();
+  box.hidden = false;
+  const btn = $('#btnSpecBatch');
+  if (btn) btn.classList.add('active');
+  renderSpecBatch();
+}
+
+function renderSpecBatch() {
+  const box = $('#specBatchList');
+  if (!box) return;
+  const list = app.specs || [];
+  const sel = app.specBatchSel || (app.specBatchSel = new Set());
+  if (!list.length) {
+    box.innerHTML = '<div class="empty-mod">还没有已保存的规格</div>';
+    syncSpecBatchCount();
+    return;
+  }
+  box.innerHTML = list.map(s => `
+    <label class="spec-batch-item" title="${esc(s.name)}">
+      <input type="checkbox" data-id="${esc(s.id)}"${sel.has(s.id) ? ' checked' : ''}
+             onchange="toggleSpecBatchOne('${esc(s.id)}', this.checked)">
+      <span class="nm">${esc(s.name)}</span>
+      <span class="mt">${esc(s.id)} · ${s.module_count} 模块 · r${s.revision || 1}</span>
+    </label>`).join('');
+  syncSpecBatchCount();
+}
+
+function toggleSpecBatchOne(id, on) {
+  if (!app.specBatchSel) app.specBatchSel = new Set();
+  if (on) app.specBatchSel.add(id); else app.specBatchSel.delete(id);
+  syncSpecBatchCount();
+}
+
+function toggleSpecBatchAll(on) {
+  app.specBatchSel = on ? new Set((app.specs || []).map(s => s.id)) : new Set();
+  renderSpecBatch();
+}
+
+function syncSpecBatchCount() {
+  const sel = app.specBatchSel || new Set();
+  const n = sel.size;
+  const total = (app.specs || []).length;
+  const cnt = $('#specBatchCount');
+  if (cnt) cnt.textContent = '已选 ' + n + ' / ' + total + ' 份';
+  const del = $('#btnSpecBatchDelete');
+  if (del) del.disabled = !n || !!(app.run && app.run.status && app.run.status !== 'IDLE');
+  const all = $('#specBatchAll');
+  if (all) {
+    all.checked = !!n && n === total;
+    all.indeterminate = n > 0 && n < total;
+  }
+}
+
+async function deleteSpecsBatch() {
+  const ids = app.specBatchSel ? [...app.specBatchSel] : [];
+  if (!ids.length) { toast('先勾选要删除的规格', true); return; }
+  const picked = (app.specs || []).filter(s => app.specBatchSel.has(s.id));
+  const preview = picked.slice(0, 6).map(s => '· ' + s.name).join('\n')
+    + (picked.length > 6 ? '\n· …等 ' + picked.length + ' 份' : '');
+  const ok = window.confirm('确定删除选中的 ' + ids.length + ' 份设计规格？\n\n' + preview
+    + '\n\n删除后不可恢复；已生成/已保存的工作流草稿不受影响。');
+  if (!ok) return;
+  if (app.preview) cancelPreview({ silent: true });
+  const r = await api('/api/specs', { ids }, 'DELETE');
+  if (!r || r.ok === false) return;
+  const deleted = new Set(r.deleted || ids);
+  app.specs = r.specs || [];
+  toast(r.message || ('已删除 ' + ids.length + ' 份规格'));
+  app.specBatchSel = new Set();
+  // 正在编辑的那份也被删了：切到剩下的第一份；一份不剩就回到"新建"
+  if (app.specId && deleted.has(app.specId)) {
+    app.specId = null;
+    app.specModules = [];
+    if (!app.specs.length) {
+      newSpec();
+      $('#specNote').textContent = '还没有已保存的规格，填完点「保存规格」即可';
+    } else {
+      await loadSpecs();
+    }
+  }
+  const box = $('#specBatch');
+  if (box && !box.hidden) renderSpecBatch();
 }
 
 function newSpec() {
@@ -3959,6 +4485,11 @@ function syncDiscussUI() {
         : '已完成 · ' + (s.tasks || []).length + ' 条任务';
       badge.className = 'discuss-badge ok';
     }
+    else if (s && (s.status === 'needs_decision' || s.status === 'rejected')) {
+      badge.hidden = false;
+      badge.textContent = s.status === 'rejected' ? '构想被拒绝 · 未出文档' : '待人工决策 · 未出文档';
+      badge.className = 'discuss-badge bad';
+    }
     else if (s && s.status === 'error') { badge.hidden = false; badge.textContent = '讨论失败'; badge.className = 'discuss-badge bad'; }
     else if (s && s.status === 'cancelled') { badge.hidden = false; badge.textContent = '已取消'; badge.className = 'discuss-badge'; }
     else badge.hidden = true;
@@ -4095,6 +4626,14 @@ function renderDiscuss(s) {
       <div class="dis-hint">${esc(hint)}${err.raw_path ? ' 半截输出已留档：' + esc(err.raw_path) : ''}</div></div>`;
   } else if (s.status === 'cancelled') {
     box.innerHTML = '<div class="dis-hint">讨论已取消，没有生成需求文档。</div>';
+  } else if (s.status === 'needs_decision' || s.status === 'rejected') {
+    const findings = s.findings || [];
+    box.innerHTML = `<div class="dis-err">
+        <b>${s.status === 'rejected' ? '构想被拒绝' : '待人工决策'}</b>：本轮没有生成需求文档。
+        <div class="dis-hint">${esc(s.stage || '')}</div>
+      </div>
+      ${findings.length ? `<ul class="dis-findings">${findings.map(f => `<li>[${esc(f.severity || '')}] ${esc(f.req || '')} ${esc(f.defect || '')}${f.fix ? '<br><span class="dis-hint">建议：' + esc(f.fix) + '</span>' : ''}</li>`).join('')}</ul>` : ''}
+      ${(s.trace || []).map(t => `<div class="trace-line">· ${esc(t)}</div>`).join('')}`;
   } else if (s.status === 'done') {
     if (s.mode === 'requirements') {
       const doc = s.requirements || {};

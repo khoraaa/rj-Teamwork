@@ -163,8 +163,11 @@
     <div class="zoombar">
       <button class="zbtn" id="btnZoomIn" title="放大">+</button>
       <button class="zbtn" id="btnZoomOut" title="缩小">−</button>
+      <button class="zbtn wide on" id="btnCompact" title="同阶段同角色的任务合并显示，点分组节点查看成员清单">合并视图</button>
       <button class="zbtn wide" id="btnFit" title="适应窗口">适应</button>
     </div>
+
+    <div id="groupPanel" class="group-panel" hidden></div>
   </section>
 
   <aside class="side">
@@ -308,8 +311,25 @@
     <div class="spec-bar">
       <select class="select sm" id="specSel" title="切换要编辑的规格"></select>
       <button class="btn sm" id="btnSpecNew" onclick="newSpec()">新建</button>
+      <button class="btn sm danger" id="btnSpecDelete" onclick="deleteSpec()"
+              title="删除当前已保存的设计规格（不可恢复；不影响已生成的工作流）">删除</button>
+      <button class="btn sm" id="btnSpecBatch" onclick="toggleSpecBatch()"
+              title="批量管理：勾选多份规格一次删除">批量</button>
       <button class="btn sm ghost" id="btnSpecBack" onclick="backToSavedSpec()" title="放弃新建，回到已保存的规格" hidden>取消新建</button>
       <span class="panel-note" id="specMeta"></span>
+    </div>
+
+    <div class="spec-batch" id="specBatch" hidden>
+      <div class="spec-batch-head">
+        <label class="spec-batch-all">
+          <input type="checkbox" id="specBatchAll" onchange="toggleSpecBatchAll(this.checked)"> 全选
+        </label>
+        <span class="panel-note" id="specBatchCount">已选 0 份</span>
+        <span class="spec-batch-spacer"></span>
+        <button class="btn sm danger" id="btnSpecBatchDelete" onclick="deleteSpecsBatch()" disabled>删除所选</button>
+        <button class="btn sm ghost" onclick="toggleSpecBatch(false)">收起</button>
+      </div>
+      <div class="spec-batch-list" id="specBatchList"></div>
     </div>
 
     <label class="label-sm" for="specName">规格名称</label>

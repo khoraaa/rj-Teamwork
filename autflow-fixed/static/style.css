@@ -66,6 +66,7 @@ body{
 .btn.ghost{background:#f8fafc; color:#475569}
 .btn.warn{background:#fff7ed; border-color:#fdba74; color:#b45309}
 .btn.danger{background:#fef2f2; border-color:#fecaca; color:#b91c1c}
+.btn.active{border-color:#93b4f8; background:#eff6ff; color:#1d4ed8}
 
 .switch{display:flex; align-items:center; gap:6px; font-size:12px; color:#475569; cursor:pointer;
   padding:0 6px; user-select:none}
@@ -207,6 +208,34 @@ body{
   color:#475569; font-size:15px; cursor:pointer; box-shadow:var(--shadow)}
 .zbtn.wide{width:auto; padding:0 10px; font-size:12px}
 .zbtn:hover{background:#f8fafc}
+.zbtn.on{background:#eef4ff; border-color:#c7d8fb; color:#1f5fd6}
+
+/* 合并视图：分组节点背后的层叠卡片 */
+.node-stack{fill:#eef2f7; stroke:#d9e1ec; stroke-width:1; pointer-events:none; opacity:.9}
+.node-stack.back{opacity:.55}
+
+/* 分组节点点击后的成员清单：浮在画布右上，不参与布局，不改变缩放 */
+.group-panel{position:absolute; top:12px; right:12px; width:262px; max-height:64%;
+  background:#fff; border:1px solid var(--line); border-radius:12px;
+  box-shadow:0 12px 32px rgba(15,23,42,.14); display:flex; flex-direction:column;
+  z-index:30; overflow:hidden}
+.gp-head{display:flex; align-items:center; justify-content:space-between;
+  padding:10px 12px; border-bottom:1px solid var(--line)}
+.gp-title{font-weight:600; font-size:13px; color:#0f172a}
+.gp-close{border:0; background:none; font-size:16px; line-height:1; cursor:pointer; color:#64748b}
+.gp-close:hover{color:#0f172a}
+.gp-sub{padding:8px 12px 4px; font-size:11px; color:#94a3b8}
+.gp-list{overflow:auto; padding:4px 6px 8px; display:flex; flex-direction:column; gap:2px}
+.gp-row{display:flex; align-items:center; gap:8px; padding:6px; border-radius:8px; font-size:12px}
+.gp-row:hover{background:#f8fafc}
+.gp-dot{width:7px; height:7px; border-radius:50%; background:#cbd5e1; flex:0 0 auto}
+.gp-row[data-state="SUCCESS"] .gp-dot{background:#16a34a}
+.gp-row[data-state="FAILED"] .gp-dot{background:#dc2626}
+.gp-row[data-state="RUNNING"] .gp-dot{background:#2563eb}
+.gp-row[data-state="WAITING_HUMAN"] .gp-dot,
+.gp-row[data-state="WAITING_REVIEW"] .gp-dot{background:#f59e0b}
+.gp-name{flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#334155}
+.gp-state{color:#64748b; flex:0 0 auto}
 
 .banner{position:absolute; left:50%; top:14px; transform:translateX(-50%); z-index:12;
   display:flex; align-items:center; gap:18px; max-width:calc(100% - 32px);
@@ -493,8 +522,25 @@ table.att td{padding:3px 5px; color:#475569; border-bottom:1px solid #f1f5f9}
   display:flex; align-items:center; gap:10px; padding:10px 14px;
   border-top:1px solid var(--line); background:#fff;
 }
-.spec-bar{display:flex; align-items:center; gap:8px; margin-bottom:4px}
-.spec-bar .select{max-width:240px; flex:1}
+.spec-bar{display:flex; align-items:center; gap:8px; margin-bottom:4px; flex-wrap:wrap}
+.spec-bar .select{max-width:240px; flex:1 1 140px}
+/* 批量删除：规格列表 + 勾选，展开时占一行高度，不挤压下面的编辑表单 */
+.spec-batch{
+  margin:6px 0 10px; padding:8px; border:1px solid var(--line);
+  border-radius:9px; background:#f8fafc;
+}
+.spec-batch-head{display:flex; align-items:center; gap:8px; margin-bottom:6px}
+.spec-batch-all{display:flex; align-items:center; gap:5px; font-size:12px; color:#334155; cursor:pointer}
+.spec-batch-spacer{flex:1}
+.spec-batch-list{max-height:200px; overflow:auto; display:flex; flex-direction:column; gap:1px}
+.spec-batch-item{
+  display:flex; align-items:center; gap:8px; padding:4px 6px; border-radius:6px;
+  cursor:pointer; font-size:12px; color:#334155;
+}
+.spec-batch-item:hover{background:#eef2f7}
+.spec-batch-item .nm{flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.spec-batch-item .mt{color:#94a3b8; font-size:11px; white-space:nowrap}
+.spec-batch-item input{margin:0; cursor:pointer}
 /* 规格面板的模板选择：整行宽，说明文字跟在下面，避免"选完不知道差别在哪" */
 .select.wide{width:100%; max-width:none}
 .tpl-desc{
@@ -940,7 +986,9 @@ table.att td{padding:3px 5px; color:#475569; border-bottom:1px solid #f1f5f9}
 
 /* ---------- 画布阶段分区与阶段任务 ---------- */
 .phase-box{pointer-events:none}
-.phase-label{font-size:11px;font-weight:700;opacity:.9;pointer-events:none}
+.phase-label{font-size:11px;font-weight:700;opacity:.9;pointer-events:auto;cursor:pointer;user-select:none}
+.phase-label:hover{opacity:1}
+.phase-hit{fill:transparent;cursor:pointer}
 .part-tag {
   display: inline-block; font-size: 10px; line-height: 1.4; padding: 1px 6px;
   border-radius: 999px; border: 1px solid var(--line); margin-right: 4px;
