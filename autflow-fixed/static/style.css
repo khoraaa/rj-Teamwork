@@ -826,8 +826,61 @@ table.att td{padding:3px 5px; color:#475569; border-bottom:1px solid #f1f5f9}
 }
 .discuss-log .dis-actions .panel-note { color: #aab8cc; }
 
-/* ---------- 规格面板：全局约束与其他长文本 ---------- */
-.label-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+/* ---------- 需求决策卡（批注轮结束仍未收敛时自动生成）---------- */
+.discuss-log .req-card { margin: 8px 0 4px; }
+.discuss-log .req-card-item {
+  margin: 6px 0; padding: 8px; border: 1px solid #3b2b2b; border-radius: 7px;
+  background: #1a1214;
+}
+.discuss-log .req-q {
+  font-size: 12px; color: #f0dfe1; line-height: 1.6; margin-bottom: 5px;
+  overflow-wrap: anywhere;
+}
+.discuss-log .req-q code {
+  color: #ffd08a; background: #2a1f16; border-radius: 4px;
+  padding: 0 4px; font-size: 11px;
+}
+.discuss-log .req-level {
+  margin-left: 6px; font-size: 9px; letter-spacing: .04em;
+  color: #ff9aa2; border: 1px solid #5c2b30; border-radius: 999px; padding: 0 5px;
+  vertical-align: 1px;
+}
+.discuss-log .req-opt,
+.discuss-log .req-free {
+  display: block; width: 100%; box-sizing: border-box; margin-top: 4px;
+  padding: 5px 7px; font-size: 12px; border-radius: 6px;
+  border: 1px solid #33415a; background: #0e1622; color: #d5dfee;
+}
+.discuss-log .req-opt:focus,
+.discuss-log .req-free:focus { outline: none; border-color: #3f6ea8; }
+.discuss-log .req-decisions { margin: 4px 0 8px; padding-left: 18px; }
+.discuss-log .req-decisions li { font-size: 12px; line-height: 1.6; color: #cfd9e8; margin-bottom: 3px; }
+.discuss-log .req-choice { color: #8ff0b6; }
+.discuss-log .req-body { margin-top: 8px; }
+.discuss-log .req-body summary {
+  cursor: pointer; font-size: 11px; color: #8b98ab; user-select: none;
+}
+.discuss-log .req-body .requirements-body {
+  margin-top: 6px; padding: 8px; border: 1px solid #223047; border-radius: 6px;
+  background: #0b121b; color: #b9c6d8; font-size: 11px; line-height: 1.65;
+  max-height: 320px; overflow: auto; white-space: normal;
+}
+.discuss-log .dis-freeze { font-weight: 600; }
+.discuss-log .req-stale {
+  margin-top: 6px; font-size: 11px; color: #ffd08a;
+}
+
+/* ---------- 规格元信息里的需求版本标记 ---------- */
+.req-badge {
+  display: inline-block; font-size: 10px; line-height: 1.6; padding: 0 6px;
+  border-radius: 999px; border: 1px solid var(--line);
+  color: #64748b; background: #f1f5f9; vertical-align: 1px;
+}
+.req-badge.ok { color: #05603a; background: #dcfce7; border-color: #a7e3c0; }
+.req-badge.bad { color: #9a3412; background: #ffedd5; border-color: #fbd0a8; }
+.req-badge-at { margin-left: 4px; font-size: 10px; color: #94a3b8; }
+
+/* ---------- 规格面板：全局约束与其他长文本 ---------- */.label-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .label-row .label-sm { margin-bottom: 4px; }
 .grow-area {
   min-height: 120px;
