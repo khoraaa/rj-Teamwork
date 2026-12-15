@@ -231,7 +231,8 @@ def test_apply_actions():
     log2 = ma.apply_actions(draft, comments, [
         {"comment": "C1", "action": "accept", "resolved_how": "把阈值写进验收，测试可断言",
          "patch": {"target": "M1", "field": "priority", "new": "P0"}}])
-    check("非法字段的补丁被拒", any("拒绝" in x for x in log2), str(log2))
+    check("非法字段/改错地方的补丁被拒",
+          any(("拒绝" in x) or ("必须改被批注的那一处" in x) for x in log2), str(log2))
     eq("非法补丁不关闭批注", c1["state"], "open")
 
     log3 = ma.apply_actions(draft, comments, [
@@ -350,13 +351,21 @@ def test_question_dedupe():
     c1 = make_comment(draft, cid="C1", defect="缺超时分支")
     c2 = make_comment(draft, cid="C2", defect="缺重试上限")
     ma.apply_actions(draft, [c1, c2], [
-        {"comment": "C1", "action": "defer", "note": "超时要不要重试由人定"},
-        {"comment": "C2", "action": "defer", "note": ""}])
+        {"comment": "C1", "action": "defer", "kind": "business",
+         "note": "超时要不要重试由人定"},
+        {"comment": "C2", "action": "defer", "kind": "business", "note": ""}])
     eq("同一处只生成一个问题", len(draft["open_questions"]), 1)
     question = draft["open_questions"][0]
     check("第二个缺陷被并入", "缺重试上限" in question["question"], question["question"])
     eq("两个批注都记来源", question["sources"], ["C1", "C2"])
     eq("默认值取第一条的 note", question["default"], "超时要不要重试由人定")
+
+    draft2 = make_draft()
+    tech = make_comment(draft2, cid="C9", defect="缺重试上限（技术细节）")
+    errs = []
+    ma.apply_actions(draft2, [tech], [{"comment": "C9", "action": "defer"}], errs)
+    eq("技术问题不给默认值不许转人工", tech["state"], "open")
+    check("技术问题无默认值 defer 记为不合规", len(errs) == 1, str(errs))
 
 
 def test_simple():

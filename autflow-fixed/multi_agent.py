@@ -12,6 +12,7 @@
 
 所有进度都以"发言"为单位抛给上层（`on_minute`），前端可以边讨论边显示。
 """
+import hashlib
 import json
 import os
 import re
@@ -494,6 +495,18 @@ ANNOTATE_ROLES = ("reviewer", "architect", "tester", "coder")
 MAX_COMMENTS_PER_ROUND = 5
 MAX_REOPENS = 2
 MAX_GATE_BLOCKERS = 12
+MAX_NO_PROGRESS = 1      # 收口后未关闭数没下降，允许几次；超过就停机转人工
+MAX_FAKE_FIX = 2         # 同一条「说改好了但验证不通过」最多容忍几次
+
+# 重开不再靠「再开一轮讨论」，而是靠可被代码判断的复查条件（借 am-workflow D-066）。
+# 这几种都能在草案文本上直接求值，PM 只能说这几种，不许写自由文本。
+RECHECK_KINDS = ("ac_text_changed", "ac_contains", "ac_not_contains", "field_present")
+
+# 只有这些词出现在批注里，才把「转人工」算成业务取舍；否则算技术问题，
+# 技术问题必须由 PM 用行业默认值解决，不许留给人类。
+BUSINESS_WORDS = ("付费", "价格", "定价", "预算", "成本", "合规", "法律", "合同",
+                  "优先级", "排期", "上线时间", "谁负责", "负责人", "范围", "取舍",
+                  "客户", "用户群", "商业模式", "采购", "隐私政策", "SLA")
 
 VAGUE_WORDS = ("正常", "良好", "友好", "尽快", "尽量", "合理", "完善", "稳定",
                "流畅", "丰富", "高效", "适当", "足够", "较好", "优秀", "及时",
@@ -542,7 +555,8 @@ DRAFT_SYSTEM = (
     "只输出 JSON 对象，不要围栏和解释。格式："
     '{"name":"需求名称","summary":"一句话说清做什么、给谁用",'
     '"modules":[{"name":"模块名","goal":"这个模块要达成的可观察目标","priority":"P0|P1|P2",'
-    '"acceptance":[{"text":"验收条款","measure":"怎么验证才算过","source":"来自构想的哪句/assumption"}]}],'
+    '"acceptance":[{"text":"验收条款","measure":"怎么验证才算过",'
+    '"probe":"可选：能直接跑的命令，退出码即判据","source":"来自构想的哪句/assumption"}]}],'
     '"constraints":[{"text":"全局约束","measure":"怎么检查"}],'
     '"out_of_scope":["这次不做的事"],'
     '"open_questions":[{"question":"还没定的事","options":[{"label":"选项","impact":"选它的影响"}],'
@@ -565,16 +579,22 @@ ANNOTATE_SYSTEM = (
 CLOSE_SYSTEM = (
     "你是产品经理，负责按批注改自己的草案。你只能做三件事："
     "①accept：用 patch 改一个字段（target + field + new），必须写 resolved_how 说明改在哪儿、"
-    "为什么这样就解决了；②defer：这条我没法自己定，转人工决策（必须写 note 说明要人定什么）；"
-    "③reject：只对 ADVISORY 有效。BLOCKING 不许驳回，VETO 你动不了。"
-    "取舍原则：**能用行业默认值解决的一律 accept 并 patch**，把选定的默认值写进 resolved_how"
-    "（人工会在决策记录里看到并能否决）；只有真正的业务取舍（谁付费、优先级、合规口径）才 defer。"
+    "为什么这样就解决了；②defer：这条我没法自己定，转人工决策（前提是你给出建议默认值——"
+    "note 里写你建议怎么办）；③reject：只对 ADVISORY 有效。BLOCKING 不许驳回，VETO 你动不了。"
+    "硬规则：**(a) patch 的 target 必须就是被批注的那一处**（AC-1.2 的批注只能改 AC-1.2，"
+    "改别处一律不认）；**(b) 验收条款只能靠改 text/measure/probe 解决**，改 source 不算修复；"
+    "**(c) 技术问题不许 defer**——能用行业默认值解决的一律 accept 并 patch，默认值写进 "
+    "resolved_how（人工会在决策记录里看到并能否决）；只有真正的业务取舍（谁付费、优先级、"
+    "合规口径、范围）才 defer，且 defer 时必须写 kind=\"business\"。"
     "多条批注指同一处时，一次 patch 解决，不要逐条 defer。"
-    "patch 的 field 只能是：验收条款 text/measure/source，模块 goal，约束 text/measure。"
+    "可选：给动作附 recheck 说明「什么情况下这条要复查」，只能是 "
+    "{\"kind\":\"ac_contains|ac_not_contains|ac_text_changed|field_present\","
+    "\"target\":\"AC-1.2\",\"pattern\":\"正则或关键词\"}；不写就按「那处一改就复查」处理。"
+    "patch 的 field 只能是：验收条款 text/measure/probe，模块 goal，约束 text/measure。"
     "不要重写整份文档，不要改没被批注的地方。只输出 JSON："
     '{"actions":[{"comment":"C1","action":"accept","patch":{"target":"AC-1.2",'
     '"field":"measure","new":"新内容"},"resolved_how":"改了什么、为什么够了"},'
-    '{"comment":"C2","action":"defer","note":"要人定什么"}]}'
+    '{"comment":"C2","action":"defer","kind":"business","note":"我建议默认这样，但要你确认"}]}'
 )
 
 COLD_READ_SYSTEM = (
@@ -590,6 +610,27 @@ COLD_CHECK_SYSTEM = (
     "逐条判断：清单里说的修改，能不能在草案的指定位置看到？看不到就是 false。"
     "只输出 JSON：{\"checks\":[{\"comment\":\"C1\",\"path\":\"AC-1.2.measure\","
     "\"ok\":true,\"why\":\"看到的原文\"}]}"
+)
+
+VERIFY_SYSTEM = (
+    "你是之前提过批注的评审员，现在只做一件事：核对「我提的问题到底改没改到点上」。"
+    "给你我自己的批注、产品经理的改动说明、以及那一处改动前后的原文。"
+    "规则：①只判断这条批注指出的缺陷是否已被消除，**不许提新问题、不许扩大范围**；"
+    "②resolved=true 时必须给 quote，quote 必须是改动后原文里逐字存在的片段（不要改写）；"
+    "③改动没落到我指的那个字段/那句话上，就是 false，why 要说清差在哪；"
+    "④拿不准就判 false（宁可让人再看一眼，也不要放行假修复）。"
+    "只输出 JSON：{\"verdicts\":[{\"id\":\"C7\",\"resolved\":true,"
+    "\"quote\":\"改动后原文片段\"},{\"id\":\"C9\",\"resolved\":false,\"why\":\"差在哪\"}]}"
+)
+
+COLD_AUDIT_SYSTEM = (
+    "你是没参加过讨论的验收执行者，不是评审员。给你一份需求草案，你只做两件事："
+    "①对每条验收条款，判断一个没参与讨论的人能不能照着 measure/probe 真跑一遍拿到明确结论"
+    "（不能是「人工核对」「看是否正常」这种）；②判断它是否与文档里其它条款互相矛盾。"
+    "**不许提新需求、不许评价写作风格、不许扩大范围。**"
+    "只输出 JSON：{\"audit\":[{\"ac\":\"AC-1.2\",\"ok\":false,"
+    "\"kind\":\"unexecutable|contradiction\",\"reason\":\"照做会卡在哪\","
+    "\"fix\":\"measure 该怎么写\"}]}，最多 3 条失败项，ok=true 的不必列出。"
 )
 
 
@@ -656,6 +697,7 @@ def normalize_draft(raw):
                 continue
             acs.append({"id": "AC-%d.%d" % (i, j), "text": text,
                         "measure": _s(ac.get("measure"), 300),
+                        "probe": _s(ac.get("probe") or ac.get("probe_cmd"), 300),
                         "source": _s(ac.get("source"), 160)})
         if not goal:
             errors.append("第 %d 个模块缺 goal" % i)
@@ -731,13 +773,132 @@ def draft_targets(draft):
 
 
 PATCH_FIELDS = {
-    "ac": ("text", "measure", "source"),
+    "ac": ("text", "measure", "probe", "source"),
     "module": ("goal", "name"),
     "constraint": ("text", "measure"),
     "doc": ("name", "summary"),
     "oos": ("text",),
     "question": (),
 }
+
+
+def _hash8(text):
+    return hashlib.sha1(str(text or "").encode("utf-8")).hexdigest()[:8]
+
+
+def _target_obj(draft, target):
+    return draft_targets(draft).get(target, (None, None))
+
+
+def _target_text(draft, target):
+    """某一处的全部可读文本（用于冷读核对、复查哈希、证据比对）。"""
+    kind, obj = _target_obj(draft, target)
+    if kind is None or not isinstance(obj, dict):
+        return ""
+    keys = ("text", "measure", "probe", "goal", "summary", "name")
+    return "\n".join(str(obj.get(k) or "") for k in keys if obj.get(k))
+
+
+def _defect_key(text):
+    """批注身份归一：去掉数字/标点/空白，只留中文词与英文词。"""
+    return set(re.findall(r"[A-Za-z]{3,}|[\u4e00-\u9fa5]{2,}", _s(text, 400).lower()))
+
+
+def _same_issue(a, b, threshold=0.6):
+    """同一处 + 缺陷措辞高度重合 = 同一个问题（防止换个说法反复新开）。"""
+    if (a.get("target") or "") != (b.get("target") or ""):
+        return False
+    ka = _defect_key(a.get("defect") or a.get("missing"))
+    kb = _defect_key(b.get("defect") or b.get("missing"))
+    if not ka or not kb:
+        return (a.get("defect") or "") == (b.get("defect") or "")
+    return len(ka & kb) / float(len(ka | kb)) >= threshold
+
+
+def comment_kind(comment):
+    """技术问题 vs 业务取舍：只有业务问题允许留给人，技术问题必须 PM 自己定。"""
+    text = " ".join([_s(comment.get("defect"), 200), _s(comment.get("missing"), 200),
+                     _s(comment.get("fix"), 200), _s(comment.get("evidence"), 200)])
+    return "business" if any(word in text for word in BUSINESS_WORDS) else "technical"
+
+
+def validate_recheck(raw, draft):
+    """PM 给的复查条件必须是可被代码求值的枚举之一。返回 (trigger, error)。"""
+    if not isinstance(raw, dict):
+        return None, "复查条件必须是对象（kind/target/pattern）"
+    kind = _s(raw.get("kind"), 30)
+    if kind not in RECHECK_KINDS:
+        return None, "复查条件的 kind 只能是 %s" % "/".join(RECHECK_KINDS)
+    trigger = {"kind": kind}
+    if kind == "field_present":
+        target = _s(raw.get("target"), 40)
+        field = _s(raw.get("field"), 20)
+        if not target or not field:
+            return None, "field_present 需要 target 与 field"
+        if _target_obj(draft, target)[0] is None:
+            return None, "复查条件的 target 不存在：%s" % target
+        trigger.update({"target": target, "field": field})
+        return trigger, ""
+    target = _s(raw.get("target"), 40)
+    if not target or _target_obj(draft, target)[0] is None:
+        return None, "复查条件的 target 不存在：%s" % (target or "（空）")
+    trigger["target"] = target
+    if kind in ("ac_contains", "ac_not_contains"):
+        pattern = _s(raw.get("pattern"), 120)
+        if not pattern:
+            return None, "%s 需要 pattern" % kind
+        trigger["pattern"] = pattern
+    return trigger, ""
+
+
+def recheck_hit(draft, trigger):
+    """复查条件是否命中（命中 = 该条批注应该重新打开）。纯代码判断，不问模型。"""
+    if not isinstance(trigger, dict) or not trigger:
+        return False
+    kind = trigger.get("kind")
+    target = trigger.get("target")
+    text = _target_text(draft, target)
+    if kind == "ac_text_changed":
+        return _hash8(text) != trigger.get("hash")
+    if kind == "ac_contains":
+        try:
+            return re.search(trigger.get("pattern") or "", text) is not None
+        except re.error:
+            return (trigger.get("pattern") or "") in text
+    if kind == "ac_not_contains":
+        try:
+            return re.search(trigger.get("pattern") or "", text) is None
+        except re.error:
+            return (trigger.get("pattern") or "") not in text
+    if kind == "field_present":
+        return bool(_s((_target_obj(draft, target)[1] or {}).get(trigger.get("field")), 600))
+    return False
+
+
+def converged(draft, comments):
+    """收口不变量：每条批注都必须落进「改好（带复查条件）／转人工（带默认值）／驳回」。
+
+    返回违反项；空列表 = 机器侧已经收口，剩下的只可能是人的业务取舍。
+    """
+    problems = []
+    for item in comments or []:
+        state = item.get("state")
+        if state in OPEN_STATES:
+            if item.get("level") in ("VETO", "BLOCKING"):
+                problems.append({"rule": "open_blocking", "id": item.get("id"),
+                                 "target": item.get("target")})
+            continue
+        close = item.get("close") or {}
+        if close.get("action") == "human" or state == "rejected":
+            continue
+        if not close.get("recheck"):
+            problems.append({"rule": "closed_without_recheck", "id": item.get("id"),
+                             "target": item.get("target")})
+    for question in (draft or {}).get("open_questions") or []:
+        if (question.get("kind") or "technical") == "technical" and not question.get("default"):
+            problems.append({"rule": "technical_without_default",
+                             "id": question.get("id"), "target": question.get("id")})
+    return problems
 
 
 def apply_patch(draft, patch):
@@ -767,9 +928,14 @@ def apply_patch(draft, patch):
 
 
 def measure_problem(ac):
-    """验收条款的验证方式够不够硬：空、复述、空话、没有可执行手段都算不合格。"""
+    """验收条款的验证方式够不够硬：空、复述、空话、没有可执行手段都算不合格。
+
+    measure 是给人看的步骤，probe 是机器/人皆可照跑的命令（退出码即判据）；
+    两者有一处能落到可执行手段上就算过，都没有就不合格。
+    """
     text = _s(ac.get("text"), 300)
     measure = _s(ac.get("measure"), 300)
+    probe = _s(ac.get("probe"), 300)
     if not text:
         return "没有验收条款"
     if not measure:
@@ -779,10 +945,13 @@ def measure_problem(ac):
     if len(measure) < 6:
         return "验证方式太短，别人照着验不了"
     vague = [w for w in VAGUE_WORDS if w in measure]
-    if vague and not MEASURE_STRONG_RE.search(measure):
+    if vague and not (MEASURE_STRONG_RE.search(measure)
+                      or (probe and MEASURE_STRONG_RE.search(probe))):
         return "验证方式里有空话（%s），要写可观察的输入/命令/输出/数值" % "、".join(vague[:3])
-    if not MEASURE_EVIDENCE_RE.search(measure):
+    if not (MEASURE_EVIDENCE_RE.search(measure) or (probe and MEASURE_EVIDENCE_RE.search(probe))):
         return "验证方式里没有可执行的手段（命令、接口、函数名或「数字+单位」）"
+    if probe and not MEASURE_STRONG_RE.search(probe) and not MEASURE_EVIDENCE_RE.search(probe):
+        return "probe 不像能直接跑的命令（退出码要能判过不过）"
     return ""
 
 
@@ -882,25 +1051,29 @@ def _merge_comment(existing, item):
 
 
 def _add_comments(session, items, log_prefix=""):
-    """去重 + 截断后并入会话；同一处已有未关闭批注就合并，返回本次新增的批注。"""
+    """归一 + 去重后并入会话。
+
+    同一个问题（同一处 + 缺陷措辞重合）只保留一条；已经关过的同一问题再被提起，
+    只记 seen_again，不重开——重开只认复查条件，否则讨论永远收不了口。
+    """
     with session["_lock"]:
         existing = session.get("comments") or []
-        seen = {(c.get("target"), _s(c.get("defect"), 40)) for c in existing}
-        open_by_target = {c.get("target"): c for c in existing
-                          if c.get("state") in OPEN_STATES}
         fresh = []
         for item in items:
-            key = (item.get("target"), _s(item.get("defect"), 40))
-            if key in seen:
-                continue
-            seen.add(key)
-            twin = open_by_target.get(item.get("target"))
+            # ① 同一处已经有未关闭批注：并进去（四路各说一遍不能算四问题）
+            twin = next((cand for cand in existing
+                         if cand.get("target") == item.get("target")
+                         and cand.get("state") in OPEN_STATES), None)
             if twin is not None:
                 _merge_comment(twin, item)
                 continue
+            # ② 已经关过的同一个问题又被提起：只记次数，不重开（重开只认复查条件）
+            twin = next((cand for cand in existing if _same_issue(cand, item)), None)
+            if twin is not None:
+                twin["seen_again"] = int(twin.get("seen_again") or 0) + 1
+                continue
             fresh.append(item)
             existing.append(item)
-            open_by_target[item.get("target")] = item
         session["comments"] = existing
         return fresh
 
@@ -952,8 +1125,13 @@ def _question_from_comment(draft, comment, note=""):
     return question
 
 
-def apply_actions(draft, comments, actions):
-    """把 PM 的收口动作落到草案上；返回可读的处理日志。"""
+def apply_actions(draft, comments, actions, errors=None):
+    """把 PM 的收口动作落到草案上；返回可读的处理日志。
+
+    errors 传进来时，会把**不合规**的动作追加进去：这类动作不改文档，
+    调用方据此打回 PM 重做一次——宁可重做，也不许假修复流过去。
+    """
+    errors = errors if errors is not None else []
     by_id = {c["id"]: c for c in comments}
     log = []
     for action in actions or []:
@@ -963,6 +1141,7 @@ def apply_actions(draft, comments, actions):
         item = by_id.get(cid)
         if not item:
             log.append("未知批注 %s，已忽略" % cid)
+            errors.append("%s：未知批注 ID" % (cid or "（空）"))
             continue
         if item.get("state") not in OPEN_STATES:
             log.append("%s 已经关闭，动作忽略" % cid)
@@ -971,7 +1150,9 @@ def apply_actions(draft, comments, actions):
         level = item.get("level")
         if act == "reject":
             if level != "ADVISORY":
-                log.append("%s 是 %s，PM 不能驳回" % (cid, level))
+                msg = "%s 是 %s，PM 不能驳回（只能改，或转人工）" % (cid, level)
+                log.append(msg)
+                errors.append(msg)
                 continue
             item["state"] = "rejected"
             item["close"] = {"action": "reject", "note": _s(action.get("note"), 300),
@@ -979,31 +1160,78 @@ def apply_actions(draft, comments, actions):
             log.append("%s 已驳回（建议类）" % cid)
             continue
         if act == "defer":
-            question = _question_from_comment(draft, item, _s(action.get("note"), 300))
+            note = _s(action.get("note"), 300)
+            kind = _s(action.get("kind"), 12).lower()
+            if kind not in ("business", "technical"):
+                kind = comment_kind(item)
+            if kind == "technical" and len(note) < 4:
+                msg = ("%s 是技术问题（不是业务取舍），defer 必须用 note 写清你采用的"
+                       "行业默认值；技术问题不能留给人" % cid)
+                log.append(msg)
+                errors.append(msg)
+                continue
+            trigger, err = validate_recheck(action.get("recheck"), draft)
+            if err:
+                trigger = {"kind": "field_present", "target": item["target"],
+                           "field": "text"}
+                log.append("%s 的复查条件不合规（%s），按「该处一被补写就复查」处理"
+                           % (cid, err))
+            question = _question_from_comment(draft, item, note)
+            question["kind"] = kind
+            question["recheck"] = trigger
             item["state"] = "deferred"
-            item["close"] = {"action": "defer", "question": question["id"],
-                             "note": _s(action.get("note"), 300), "by": "pm", "at": _now()}
-            log.append("%s 转人工决策（%s）" % (cid, question["id"]))
+            item["close"] = {"action": "defer", "question": question["id"], "note": note,
+                             "by": "pm", "at": _now(), "recheck": trigger}
+            log.append("%s 转人工决策（%s，%s）" % (cid, question["id"], kind))
             continue
         if act != "accept":
-            log.append("%s 用了未知动作 %s" % (cid, act or "（空）"))
+            msg = "%s 用了未知动作 %s" % (cid, act or "（空）")
+            log.append(msg)
+            errors.append(msg)
             continue
         if level == "VETO":
-            log.append("%s 是 VETO，只有人能处理" % cid)
+            msg = "%s 是 VETO，只有人能处理" % cid
+            log.append(msg)
+            errors.append(msg)
             continue
         resolved = _s(action.get("resolved_how"), 400)
         if len(resolved) < 8:
-            log.append("%s 的补丁被拒绝：没写 resolved_how" % cid)
+            msg = "%s 的补丁被拒绝：没写 resolved_how（说清改在哪儿、为什么够了）" % cid
+            log.append(msg)
+            errors.append(msg)
             continue
-        error, touched = apply_patch(draft, action.get("patch"))
+        patch = action.get("patch")
+        target = _s((patch or {}).get("target"), 40) if isinstance(patch, dict) else ""
+        field = _s((patch or {}).get("field"), 20) if isinstance(patch, dict) else ""
+        # 假修复的第一道防线：批注指的是哪一处，就必须改那一处
+        if item.get("target", "").startswith("AC-") and target != item.get("target"):
+            msg = "%s 指的是 %s，补丁却改 %s（必须改被批注的那一处）" % (
+                cid, item.get("target"), target or "（空）")
+            log.append(msg)
+            errors.append(msg)
+            continue
+        if item.get("target", "").startswith("AC-") and field not in ("text", "measure", "probe"):
+            msg = "%s 的验收条款只能靠改 text/measure/probe 解决，改 %s 不算修" % (
+                cid, field or "（空）")
+            log.append(msg)
+            errors.append(msg)
+            continue
+        _kind, obj = _target_obj(draft, target)
+        before = _s((obj or {}).get(field), 600) if isinstance(obj, dict) else ""
+        error, touched = apply_patch(draft, patch)
         if error:
-            log.append("%s 的补丁被拒绝：%s" % (cid, error))
+            msg = "%s 的补丁被拒绝：%s" % (cid, error)
+            log.append(msg)
+            errors.append(msg)
             continue
+        after = _s((obj or {}).get(field), 600) if isinstance(obj, dict) else ""
         item["state"] = "closed"
-        item["close"] = {"action": "patch", "patch": action.get("patch"),
-                         "resolved_how": resolved, "by": "pm", "at": _now()}
+        item["close"] = {"action": "patch", "patch": patch, "before": before,
+                         "after": after, "resolved_how": resolved, "by": "pm",
+                         "at": _now(),
+                         "recheck": {"kind": "ac_text_changed", "target": touched,
+                                     "hash": _hash8(_target_text(draft, touched))}}
         log.append("%s 已修：%s" % (cid, resolved[:60]))
-        _reopen_related(comments, item, touched, log)
     return log
 
 
@@ -1156,11 +1384,12 @@ def render_requirements(draft, decisions, gate, version=1):
         lines += ["### %s %s（%s）" % (module.get("id"), module.get("name"),
                                       module.get("priority")),
                   "", "目标：%s" % module.get("goal"), "",
-                  "| 验收编号 | 验收条款 | 验证方式 | 来源 |",
-                  "| --- | --- | --- | --- |"]
+                  "| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |",
+                  "| --- | --- | --- | --- | --- |"]
         for ac in module.get("acceptance") or []:
-            lines.append("| %s | %s | %s | %s |" % (
+            lines.append("| %s | %s | %s | %s | %s |" % (
                 ac.get("id"), ac.get("text"), ac.get("measure") or "（缺）",
+                ("`%s`" % ac.get("probe")) if ac.get("probe") else "—",
                 ac.get("source") or "—"))
         lines.append("")
     if draft.get("constraints"):
@@ -1717,8 +1946,20 @@ class PlanManager:
                              "content": text, "points": points or [],
                              "at": _now()})
 
+    def _pending_blocking(self, session):
+        with self.lock:
+            return [c for c in session.get("comments") or []
+                    if c.get("state") in OPEN_STATES
+                    and c.get("level") in ("VETO", "BLOCKING")]
+
     def _requirements_flow(self, session, idea):
-        """草案 → 批注 → 收口 → 冷读 → 门禁 → 冻死/等人决策。"""
+        """草案 → 批注 → 收口 → 复核（只验不改）→ 冷读审计 → 门禁 → 冻结/等人决策。
+
+        收口的三条硬规矩：
+        ① 每条批注只能走「改好（带复查条件）／转人工（带默认值）／驳回」；
+        ② 第 2 轮是**验证轮**，原批注人只回答改没改到点上，不许提新问题；
+        ③ 每轮收口后未关闭数必须下降，否则判这轮无效并直接停机（不空转烧 token）。
+        """
         with self.lock:
             session["stage"] = "起草 · 产品经理出结构化草案"
         draft = self._draft(session, idea)
@@ -1729,43 +1970,51 @@ class PlanManager:
             session["comments"] = []
             session["decisions"] = []
             session["round"] = 1
+            session["stop_reason"] = ""
+            session["no_progress"] = 0
         self._note(session, "pm", "草案 v1：%d 个模块 / %d 条验收 / %d 个待确认问题"
                    % (len(draft["modules"]), len(_all_acceptance(draft)),
                       len(draft["open_questions"])))
         simple = _is_simple_draft(draft)
+        roles = ("tester",) if simple else ANNOTATE_ROLES
         if simple:
             self._note(session, "pm", "只有 1 个模块、没有接口/并发/迁移类内容："
                                       "只跑测试的验收可执行性专项检查，省掉另外三路批注")
-        rounds = 1 if simple else 2
-        for round_no in range(1, rounds + 1):
-            if not self._alive(session):
-                return
-            with self.lock:
-                pending = [c for c in session["comments"]
-                           if c.get("state") in OPEN_STATES
-                           and c.get("level") in ("VETO", "BLOCKING")]
-            if round_no > 1 and not pending:
-                self._note(session, "pm", "没有未关闭的阻断批注，跳过第 2 轮批注")
-                break
-            roles = ("tester",) if simple else ANNOTATE_ROLES
-            with self.lock:
-                session["round"] = round_no
-                session["stage"] = "第 %d 轮 · %d 路批注" % (round_no, len(roles))
-            self._annotate(session, draft, round_no, roles, open_only=round_no > 1)
-            if not self._alive(session):
-                return
-            with self.lock:
-                session["stage"] = "第 %d 轮 · 产品经理按批注收口" % round_no
-            self._close(session, draft, label="第 %d 轮" % round_no)
+        with self.lock:
+            session["stage"] = "第 1 轮 · %d 路批注" % len(roles)
+        self._annotate(session, draft, 1, roles)
         if not self._alive(session):
             return
         with self.lock:
-            session["stage"] = "冷读 · 没参加过讨论的评审员"
+            session["stage"] = "第 1 轮 · 产品经理按批注收口"
+        self._close_round(session, draft, "第 1 轮")
+        # 验证轮：只核对「说改好了」是否真改到点上，不许长出新问题
+        if not simple and self._alive(session) and self._pending_blocking(session) \
+                and not session.get("stop_reason"):
+            with self.lock:
+                session["round"] = 2
+                session["stage"] = "第 2 轮 · 原批注人逐条核对"
+            confirmed, reopened = self._verify(session, draft)
+            if reopened and self._alive(session):
+                with self.lock:
+                    session["stage"] = "第 2 轮 · 复核未通过的再收口一次"
+                self._close_round(session, draft, "复核后")
+            elif confirmed:
+                self._note(session, "pm", "第 2 轮：%d 条已确认改到点上" % confirmed)
+        if not self._alive(session):
+            return
+        with self.lock:
+            session["stage"] = "冷读 · 没参加过讨论的验收执行者"
         added = self._cold_read(session, draft)
         if added and self._alive(session):
             with self.lock:
                 session["stage"] = "冷读后收口"
-            self._close(session, draft, label="冷读后")
+            self._close_round(session, draft, "冷读后")
+        if not self._alive(session):
+            return
+        self._gate_repair(session, draft)
+        if not self._alive(session):
+            return
         self._settle(session, requirements_gate(draft, session.get("comments") or []))
 
     def _draft(self, session, idea):
@@ -1881,69 +2130,280 @@ class PlanManager:
         if fresh_all:
             _add_comments(session, fresh_all)
 
+    def _verify(self, session, draft):
+        """验证轮：原批注人只核对「我提的那条改没改到点上」，不许提新问题。
+
+        返回 (confirmed, reopened)。没有原文引用的 true 一律按假修复处理。
+        """
+        with self.lock:
+            mine = [c for c in session.get("comments") or []
+                    if c.get("state") == "closed"
+                    and (c.get("close") or {}).get("action") == "patch"
+                    and not c.get("verified")
+                    and c.get("role") in ANNOTATE_ROLES]
+        if not mine:
+            self._note(session, "pm", "验证轮：没有需要复核的已修批注")
+            return 0, 0
+        by_role = {}
+        for item in mine:
+            by_role.setdefault(item.get("role"), []).append(item)
+
+        def ask(role, items):
+            lines = []
+            for item in items:
+                close = item.get("close") or {}
+                patch = close.get("patch") or {}
+                lines.append("[%s] 我提的问题：%s\n  我建议的改法：%s\n  被改的字段：%s\n"
+                             "  改动前：%s\n  改动后：%s\n  产品经理解释：%s" % (
+                                 item["id"], _s(item.get("defect"), 200),
+                                 _s(item.get("fix"), 160) or "（没给）",
+                                 patch.get("field") or "（未知）",
+                                 _s(close.get("before"), 300) or "（空）",
+                                 _s(close.get("after"), 300) or "（空）",
+                                 _s(close.get("resolved_how"), 200)))
+            user = ("【需求草案（当前版本，用于核对原文）】\n%s\n\n【我要核对的批注】\n%s"
+                    % (draft_brief(draft), "\n\n".join(lines)))
+            try:
+                raw = _chat_json(self.client, session, VERIFY_SYSTEM, user,
+                                 max_tokens=1200, temperature=0.0,
+                                 ai_id=_ai_of(session, role) or None, thinking=False)
+                return role, raw, ""
+            except Exception as exc:
+                return role, None, str(exc)
+
+        try:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=max(1, len(by_role))) as pool:
+                results = list(pool.map(lambda key: ask(key, by_role[key]), list(by_role)))
+        except Exception:
+            results = [ask(key, by_role[key]) for key in by_role]
+
+        confirmed = 0
+        reopened = 0
+        for role, raw, error in results:
+            role_label = ROLE_BY_KEY.get(role, {}).get("label") or role
+            if error:
+                self._note(session, role, "%s 的复核没跑起来（那几条按未验证处理）：%s"
+                           % (role_label, error[:140]))
+                continue
+            verdicts = (raw or {}).get("verdicts") if isinstance(raw, dict) else None
+            if not isinstance(verdicts, list):
+                self._note(session, role, "%s 的复核没给出 verdicts（那几条按未验证处理）"
+                           % role_label)
+                continue
+            by_id = {c["id"]: c for c in by_role[role]}
+            points = []
+            for verdict in verdicts:
+                if not isinstance(verdict, dict):
+                    continue
+                item = by_id.get(_s(verdict.get("id"), 20))
+                if not item:
+                    continue
+                close = item.get("close") or {}
+                patch = close.get("patch") or {}
+                quote = _s(verdict.get("quote"), 200)
+                text = _target_text(draft, patch.get("target") or item.get("target"))
+                ok = (verdict.get("resolved") is True and len(quote) >= 4
+                      and quote in text)
+                if ok:
+                    item["verified"] = role
+                    item["verified_quote"] = quote
+                    item["state"] = "closed"
+                    confirmed += 1
+                    points.append("· %s 已确认改到点上" % item["id"])
+                    continue
+                # 假修复：说改好了，但改动没落到这一处，或引不到现存原文
+                item["fake_fix"] = int(item.get("fake_fix") or 0) + 1
+                item["state"] = "open"
+                item["close"] = None
+                if item["fake_fix"] >= MAX_FAKE_FIX:
+                    item["stuck"] = True
+                reason = _s(verdict.get("why"), 160)
+                if not reason:
+                    reason = ("引用的原文在草案里找不到" if verdict.get("resolved") is True
+                              else "改动没落到我指的那一处")
+                item["defect"] = ("复核未通过：%s" % reason)[:300]
+                reopened += 1
+                points.append("· %s 未通过：%s" % (item["id"], reason[:80]))
+            self._note(session, role, "%s 复核：确认 %d 条 / 打回 %d 条"
+                       % (role_label, len(verdicts) - reopened, reopened), points=points)
+        return confirmed, reopened
+
+    def _close_round(self, session, draft, label="收口"):
+        """收口一轮：合规打回一次 + 单调性检查（未关闭数不降就停机）。"""
+        before = len(self._pending_blocking(session))
+        result = self._close(session, draft, label=label)
+        after = len(self._pending_blocking(session))
+        if before and after >= before:
+            with self.lock:
+                session["no_progress"] = int(session.get("no_progress") or 0) + 1
+                no_progress = session["no_progress"]
+                if no_progress > MAX_NO_PROGRESS:
+                    session["stop_reason"] = (
+                        "%s：处理了 %d 条动作，未关闭阻断从 %d 变成 %d（没有下降），"
+                        "判定这轮无效，不再重试，直接交给人工"
+                        % (label, result.get("actions", 0), before, after))
+                    session["stage"] = "收口无进展 · 转人工"
+            if session.get("stop_reason"):
+                self._note(session, "pm", session["stop_reason"])
+        return after
+
+    def _gate_repair(self, session, draft):
+        """门禁说「这条验收验不了」时，让 PM 针对这几条再补一次可执行的验证方式。
+
+        这是收口之后的最后一道自愈：否则文档永远差这一口气，人只能去手改。
+        最多两遍，两遍都不行就带着门禁结论交给人工。
+        """
+        for attempt in (1, 2):
+            if not self._alive(session):
+                return
+            gate = requirements_gate(draft, session.get("comments") or [])
+            bad = [b for b in gate.get("blockers") or [] if b.get("rule") == "measure"]
+            if not bad:
+                return
+            ids = [self._comment_id(session) for _ in bad]
+            with self.lock:
+                for cid, blocker in zip(ids, bad):
+                    session["comments"].append({
+                        "id": cid,
+                        "target": blocker.get("target"),
+                        "level": "BLOCKING",
+                        "role": "gate",
+                        "round": session.get("round") or 1,
+                        "defect": _s(blocker.get("detail"), 200),
+                        "evidence": "机器门禁试跑：这条验收没法直接判过不过",
+                        "missing": "能直接执行的验证方式",
+                        "fix": "把 measure 写成一条能跑的命令，或补一条 probe（退出码即判据）",
+                        "state": "open",
+                        "at": _now(),
+                    })
+            self._note(session, "pm", "门禁：%d 条验收没法直接跑，让产品经理补可执行的验证方式（第 %d 次）"
+                       % (len(bad), attempt),
+                       points=["· %s %s" % (b.get("target"), _s(b.get("detail"), 110))
+                               for b in bad[:5]])
+            with self.lock:
+                session["stage"] = "门禁修复 · 把验不了的验收改成能直接跑"
+            self._close_round(session, draft, "门禁修复" if attempt == 1 else "门禁修复（第二次）")
+            if session.get("stop_reason"):
+                return
+
     def _close(self, session, draft, label="收口"):
+        """让 PM 逐条处理未关闭批注；不合规的动作回灌一次，要求重做。"""
         with self.lock:
             pending = [c for c in session["comments"]
                        if c.get("state") in OPEN_STATES]
         if not pending:
             self._note(session, "pm", "%s：没有未关闭批注" % label)
-            return
+            return {"actions": 0, "errors": 0, "remaining": 0}
         user = ("【草案】\n%s\n\n【未关闭批注】\n%s\n%s\n\n请逐条给出处理动作。"
                 % (draft_brief(draft), comments_brief(pending),
                    human_notes_text(session)))
-        try:
-            raw = _chat_json(self.client, session, CLOSE_SYSTEM, user,
-                             max_tokens=1600, temperature=0.2,
-                             ai_id=_summary_ai(session), thinking=False)
-        except Exception as exc:
-            self._note(session, "pm", "%s 收口失败：%s" % (label, str(exc)[:160]))
-            return
-        actions = (raw or {}).get("actions") if isinstance(raw, dict) else None
-        log = apply_actions(draft, session["comments"], actions or [])
+        actions = []
+        errors = []
+        for attempt in range(2):
+            try:
+                raw = _chat_json(self.client, session, CLOSE_SYSTEM, user,
+                                 max_tokens=1800, temperature=0.2,
+                                 ai_id=_summary_ai(session), thinking=False)
+            except Exception as exc:
+                self._note(session, "pm", "%s 收口失败：%s" % (label, str(exc)[:160]))
+                return {"actions": 0, "errors": 0, "remaining": len(pending)}
+            actions = (raw or {}).get("actions") if isinstance(raw, dict) else None
+            errors = []
+            log = apply_actions(draft, session["comments"], actions or [], errors)
+            if not errors or attempt:
+                break
+            self._note(session, "pm", "%s：%d 个动作不合规，已打回重做一次"
+                       % (label, len(errors)), points=[e[:120] for e in errors[:5]])
+            user += ("\n\n【上一次这些动作不合规，必须重做（其余已经处理，不用重复）】\n"
+                     + "\n".join("· " + e for e in errors[:8]))
         with self.lock:
             remaining = len([c for c in session["comments"]
                              if c.get("state") in OPEN_STATES])
-        self._note(session, "pm", "%s：处理 %d 条，仍开 %d 条"
-                   % (label, len(actions or []), remaining),
-                   points=log[:6])
+        head = "%s：%d 个动作，剩余未关闭 %d 条" % (label, len(actions or []), remaining)
+        if errors:
+            head += "（%d 个动作不合规）" % len(errors)
+        self._note(session, "pm", head, points=log[:6])
+        return {"actions": len(actions or []), "errors": len(errors),
+                "remaining": remaining}
+
 
     def _cold_read(self, session, draft):
-        """两段式冷读：先只看文档判能不能实施，再核对「已改好」是否真在文档里。"""
+        """冷读 = 验收审计 + 改动核对。
+
+        审计只允许指「已有验收条款的 measure 照文档跑不通/与其它条款矛盾」，
+        不许提新需求、不许新开 target：冷读最坏也就打回一轮，不会拖住状态机。
+        拿到旧格式（verdict + comments）时仍兼容。
+        """
         try:
-            raw = _chat_json(self.client, session, COLD_READ_SYSTEM,
+            raw = _chat_json(self.client, session, COLD_AUDIT_SYSTEM,
                              "【需求草案】\n" + draft_brief(draft)
                              + human_notes_text(session),
-                             max_tokens=1500, temperature=0.1,
+                             max_tokens=1800, temperature=0.1,
                              ai_id=_summary_ai(session), thinking=False)
         except Exception as exc:
             self._note(session, "reviewer", "冷读没跑起来（不阻塞冻结）：%s"
                        % str(exc)[:160])
             raw = None
-        verdict = _s((raw or {}).get("verdict"), 12).upper() if isinstance(raw, dict) else ""
-        if verdict in ("OK", "PASS", "PASSED", "APPROVED", "LGTM", "YES"):
-            verdict = "APPROVE"
-        elif verdict in ("REJECT", "REJECTED", "FAIL", "FAILED", "BLOCKED", "NO"):
-            verdict = "BLOCK"
         added = 0
-        if verdict == "BLOCK":
+        audit = (raw or {}).get("audit") if isinstance(raw, dict) else None
+        if isinstance(audit, list):
             cleaned = []
-            for item in (raw.get("comments") or [])[:3]:
-                comment, _why = _clean_comment(item, draft, "cold_read", 0,
-                                               self._comment_id(session))
+            skipped = 0
+            for entry in audit[:3]:
+                if not isinstance(entry, dict) or entry.get("ok") is True:
+                    continue
+                ac_id = _s(entry.get("ac"), 40)
+                if _target_obj(draft, ac_id)[0] != "ac":
+                    skipped += 1
+                    continue
+                reason = _s(entry.get("reason"), 300)
+                comment, _why = _clean_comment(
+                    {"level": "BLOCKING", "target": ac_id, "evidence": reason,
+                     "defect": "冷读：%s" % (reason or "这条验收照文档做不出来"),
+                     "fix": _s(entry.get("fix"), 200)}, draft, "cold_read", 0,
+                    self._comment_id(session))
                 if comment:
-                    comment["defect"] = "冷读：%s" % comment["defect"]
                     cleaned.append(comment)
             if cleaned:
                 added = len(_add_comments(session, cleaned))
-                self._note(session, "reviewer", "冷读判 BLOCK：%d 条硬伤" % added,
-                           points=["[%s] %s" % (c["level"], c["defect"][:100])
+                self._note(session, "reviewer",
+                           "冷读审计：%d 条验收照文档做不出来 / 与其它条款矛盾" % added,
+                           points=["[%s] %s" % (c["target"], c["defect"][:100])
                                    for c in cleaned])
-        elif verdict == "APPROVE":
-            self._note(session, "reviewer", "冷读判 APPROVE：照这份文档可以直接实施")
+            else:
+                self._note(session, "reviewer",
+                           "冷读审计通过：每条验收都能被没参与讨论的人照着跑一遍")
+            if skipped:
+                self._note(session, "reviewer",
+                           "%d 条审计意见指向不存在的验收条款，已丢弃（冷读不许新开条目）"
+                           % skipped)
         else:
-            self._note(session, "reviewer",
-                       "冷读没给出明确结论（回复没能解析成 APPROVE/BLOCK，不阻塞冻结，"
-                       "但这次冷读等于没做）")
+            # 兼容旧格式：verdict + comments
+            verdict = _s((raw or {}).get("verdict"), 12).upper() if isinstance(raw, dict) else ""
+            if verdict in ("OK", "PASS", "PASSED", "APPROVED", "LGTM", "YES"):
+                verdict = "APPROVE"
+            elif verdict in ("REJECT", "REJECTED", "FAIL", "FAILED", "BLOCKED", "NO"):
+                verdict = "BLOCK"
+            if verdict == "BLOCK":
+                cleaned = []
+                for item in (raw.get("comments") or [])[:3]:
+                    comment, _why = _clean_comment(item, draft, "cold_read", 0,
+                                                   self._comment_id(session))
+                    if comment:
+                        comment["defect"] = "冷读：%s" % comment["defect"]
+                        cleaned.append(comment)
+                if cleaned:
+                    added = len(_add_comments(session, cleaned))
+                    self._note(session, "reviewer", "冷读判 BLOCK：%d 条硬伤" % added,
+                               points=["[%s] %s" % (c["level"], c["defect"][:100])
+                                       for c in cleaned])
+            elif verdict == "APPROVE":
+                self._note(session, "reviewer", "冷读判 APPROVE：照这份文档可以直接实施")
+            else:
+                self._note(session, "reviewer",
+                           "冷读没给出明确结论（回复没解析成 audit/APPROVE/BLOCK，"
+                           "不阻塞冻结，但这次冷读等于没做）")
 
         with self.lock:
             closed = [c for c in session["comments"]
@@ -1993,9 +2453,16 @@ class PlanManager:
 
     def _settle(self, session, gate):
         draft = session.get("draft") or {}
+        comments = session.get("comments") or []
+        invariants = converged(draft, comments)
+        hard = [p for p in invariants
+                if p["rule"] in ("open_blocking", "technical_without_default")]
         with self.lock:
             session["gate"] = gate
-        if gate.get("ok"):
+            session["convergence"] = {"violations": invariants[:12],
+                                      "count": len(invariants),
+                                      "hard": len(hard)}
+        if gate.get("ok") and not hard:
             version = int(session.get("requirements_version") or 1)
             document = render_requirements(draft, session.get("decisions") or [],
                                            gate, version)
@@ -2015,10 +2482,14 @@ class PlanManager:
                 session["trace"] = self._flow_trace(session, gate, frozen=True)
             self.emitter("plan.done", {"session": session["id"], "requirements": True})
             return
-        card = build_decision_card(draft, session.get("comments") or [], gate)
+        card = build_decision_card(draft, comments, gate)
         with self.lock:
             session["status"] = "needs_decision"
-            session["stage"] = "待人工决策 · %d 个阻塞项" % len(card["items"])
+            if session.get("stop_reason"):
+                session["stage"] = ("待人工决策 · 收口已停止（%s），剩 %d 个阻塞项"
+                                    % ("未关闭数没有下降", len(card["items"])))
+            else:
+                session["stage"] = "待人工决策 · %d 个阻塞项" % len(card["items"])
             session["decision_card"] = card
             session["trace"] = self._flow_trace(session, gate, frozen=False)
         self.emitter("plan.needs_decision", {"session": session["id"],
@@ -2044,6 +2515,21 @@ class PlanManager:
                 counts.get("acceptance_total", 0), counts.get("open_questions", 0))),
             "人工决策：%d 条" % len(session.get("decisions") or []),
         ]
+        verified = len([c for c in comments if c.get("verified")])
+        fake = len([c for c in comments if c.get("fake_fix")])
+        seen_again = len([c for c in comments if c.get("seen_again")])
+        if verified or fake or seen_again:
+            trace.append("复核：确认 %d 条 / 判为假修复 %d 条 / 复述旧问题不再新开 %d 条"
+                         % (verified, fake, seen_again))
+        conv = session.get("convergence") or {}
+        if conv:
+            trace.append("收口不变量：%s" % (
+                "全部满足（每条批注都已改好并带复查条件，或转人工且带默认值）"
+                if not conv.get("count") else
+                "违反 %d 项（%s）" % (conv.get("count"),
+                                     "、".join(sorted({p["rule"] for p in conv.get("violations") or []})))))
+        if session.get("stop_reason"):
+            trace.append("停机原因：%s" % session["stop_reason"])
         return trace
 
     def decide_answers(self, sid, answers, note=""):
