@@ -1144,6 +1144,56 @@ def _lines(value):
     return out
 
 
+REQ_STATUSES = ("draft", "frozen", "stale")
+
+
+def _req_int(value, default=0):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _norm_requirements_meta(raw):
+    """需求文档的冻结元数据（来自 AI 讨论）；只收白名单字段。"""
+    if not isinstance(raw, dict):
+        return None
+    status = str(raw.get("status") or "").strip().lower()
+    if status not in REQ_STATUSES:
+        return None
+    decisions = []
+    for item in (raw.get("decisions") or [])[:200]:
+        if not isinstance(item, dict):
+            continue
+        decisions.append({
+            "id": str(item.get("id") or "")[:20],
+            "question": str(item.get("question") or "")[:300],
+            "choice": str(item.get("choice") or "")[:300],
+            "by": str(item.get("by") or "")[:40],
+            "at": str(item.get("at") or "")[:40],
+            "note": str(item.get("note") or "")[:300],
+        })
+    meta = {
+        "status": status,
+        "version": max(1, _req_int(raw.get("version"), 1)),
+        "gate": str(raw.get("gate") or "")[:40],
+        "frozen_at": str(raw.get("frozen_at") or "")[:40],
+        "frozen_by": str(raw.get("frozen_by") or "")[:80],
+        "decisions": decisions,
+        "acceptance_total": _req_int(raw.get("acceptance_total")),
+        "gate_counts": (raw.get("gate_counts")
+                        if isinstance(raw.get("gate_counts"), dict) else {}),
+        "reopen_history": [str(x)[:300] for x in (raw.get("reopen_history") or [])[:20]
+                           if str(x).strip()],
+        "reopened_at": str(raw.get("reopened_at") or "")[:40],
+        "edited_at": str(raw.get("edited_at") or "")[:40],
+    }
+    draft = raw.get("draft")
+    if isinstance(draft, dict):
+        meta["draft"] = draft
+    return meta
+
+
 def normalize_spec(body, spec_id=None):
     """把前端提交的规格整理成规范结构；不合法时抛 SpecError。"""
     name = (body.get("name") or "").strip()
@@ -1207,6 +1257,8 @@ def normalize_spec(body, spec_id=None):
         "body": text,
         "modules": modules,
         "constraints": _lines(body.get("constraints"))[:20],
+        # 需求讨论冻结出来的文档带这份元数据；手写的规格没有
+        "requirements": _norm_requirements_meta(body.get("requirements")),
     }
 
 
@@ -1272,6 +1324,8 @@ class SpecStore:
                 "revision": s.get("revision", 1),
                 "content_hash": s.get("content_hash") or _spec_hash(s),
                 "updated_at": s.get("updated_at"),
+                "requirements_status": (s.get("requirements") or {}).get("status") or "",
+                "requirements_version": (s.get("requirements") or {}).get("version") or 0,
             } for s in items]
 
     def get(self, spec_id):
@@ -1303,11 +1357,59 @@ class SpecStore:
             old = self.specs.get(spec_id)
             if not old:
                 return None, "规格不存在"
+            old_meta = old.get("requirements") or {}
+            new_meta = spec.get("requirements")
+            new_hash = _spec_hash(spec)
+            if not new_meta:
+                # 前端表单保存不会带 requirements：继承旧元数据；
+                # 但内容真被改过的话，这份冻结版就不算冻结了，降级 stale。
+                new_meta = dict(old_meta) if old_meta else None
+                if (new_meta and new_meta.get("status") == "frozen"
+                        and (old.get("content_hash") or "") != new_hash):
+                    new_meta["status"] = "stale"
+                    new_meta["edited_at"] = _now_iso()
+                    new_meta["reopen_history"] = (new_meta.get("reopen_history") or []) + [
+                        "%s 冻结内容被人工修改（v%s 之后本次保存）"
+                        % (_now_iso(), _req_int(old_meta.get("version"), 1))]
+            elif old_meta:
+                # 带着元数据来 = 新一轮讨论的正式冻结，以它为准，版本号不许倒退。
+                new_meta["version"] = max(_req_int(new_meta.get("version"), 1),
+                                          _req_int(old_meta.get("version"), 1))
+            if new_meta:
+                spec["requirements"] = _norm_requirements_meta(new_meta)
             spec["created_at"] = old.get("created_at") or _now_iso()
             spec["updated_at"] = _now_iso()
             spec["revision"] = int(old.get("revision") or 1) + 1
-            spec["content_hash"] = _spec_hash(spec)
+            spec["content_hash"] = new_hash
             self.specs[spec_id] = spec
+            self._flush()
+            return _clone(spec), None
+
+    def reopen_requirements(self, spec_id, reason=""):
+        """人工重开：冻结版本降为 stale，重开原因记进 reopen_history。"""
+        with self.lock:
+            spec = self.specs.get(spec_id)
+            if not spec:
+                return None, "规格不存在"
+            meta = spec.get("requirements") or {}
+            if not meta:
+                return None, "这份规格不是从需求讨论冻结出来的，没有可重开的版本"
+            if meta.get("status") == "stale":
+                return None, "已经是待重开状态"
+            meta["status"] = "stale"
+            meta["reopened_at"] = _now_iso()
+            history = (meta.get("reopen_history") or []) + [
+                "%s %s" % (_now_iso(), (reason or "人工重开")[:200])]
+            meta["reopen_history"] = history
+            meta["decisions"] = (meta.get("decisions") or []) + [{
+                "id": "R%d" % len(history),
+                "question": "重开需求文档 v%s" % (meta.get("version") or 1),
+                "choice": (reason or "需要重新讨论")[:300],
+                "by": "人工", "at": _now_iso(), "note": ""}]
+            spec["requirements"] = meta
+            spec["updated_at"] = _now_iso()
+            spec["revision"] = int(spec.get("revision") or 1) + 1
+            spec["content_hash"] = _spec_hash(spec)
             self._flush()
             return _clone(spec), None
 
@@ -7779,6 +7881,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": False, "message": "规划会话不存在"}, 404)
         if session["status"] == "running":
             return self._json({"ok": False, "message": "讨论还没结束"}, 409)
+        if session.get("mode") == "requirements":
+            return self._apply_requirements(session)
         if session["status"] != "done" or not session["tasks"]:
             err = (session.get("error") or {}).get("message") or session.get("stage")
             return self._json({"ok": False,
@@ -7829,6 +7933,50 @@ class Handler(BaseHTTPRequestHandler):
                                           "usage": session.get("usage") or {}},
                            "spec_revision": definition.get("spec_revision"),
                            "spec_hash": definition.get("spec_hash")})
+
+    def _apply_requirements(self, session):
+        """把冻结的需求文档落成规格；同一会话再次采纳 = 升版本写回，不建重复条目。"""
+        doc = session.get("requirements") or {}
+        if session.get("status") != "done" or not doc:
+            err = (session.get("error") or {}).get("message") or session.get("stage")
+            return self._json({"ok": False,
+                               "message": "需求文档还没有冻结：%s"
+                                          % (err or "门禁未通过")}, 409)
+        meta = dict(doc.get("requirements") or {})
+        sid = session["id"]
+        spec_id = session.get("spec_id") or ""
+        old = SPECS.get(spec_id) if spec_id else None
+        try:
+            version = max(1, _req_int(meta.get("version"), 1))
+            if old:
+                version = max(version, _req_int(
+                    (old.get("requirements") or {}).get("version"), 0) + 1)
+        except (TypeError, ValueError):
+            version = 1
+        meta["status"] = "frozen"
+        meta["version"] = version
+        payload = {"name": doc.get("name") or "需求文档",
+                   "summary": doc.get("summary") or "",
+                   "body": doc.get("body") or "",
+                   "modules": doc.get("modules") or [],
+                   "constraints": doc.get("constraints") or [],
+                   "requirements": meta}
+        if old:
+            spec, err = SPECS.update(spec_id, payload)
+            if err:
+                return self._json({"ok": False, "message": err}, 404)
+            message = "已把需求文档 v%d 写回规格「%s」" % (version, spec.get("name"))
+        else:
+            spec = SPECS.create(payload)
+            with PLANNER.lock:
+                session["spec_id"] = spec.get("id")
+            message = "已冻结需求文档 v%d 为规格「%s」（%d 个模块）" % (
+                version, spec.get("name"), len(spec.get("modules") or []))
+        return self._json({"ok": True, "message": message, "spec": spec,
+                           "session_id": sid,
+                           "requirements": {"version": version,
+                                            "counts": meta.get("gate_counts") or {},
+                                            "decisions": len(meta.get("decisions") or [])}})
 
     def _preview_spec(self, spec_id, body):
         """只读预演：把规格编排成 DAG 交给前端画在画布上，不写仓库、不动草稿与版本。
@@ -8119,15 +8267,34 @@ class Handler(BaseHTTPRequestHandler):
         if (len(parts) == 4 and parts[0] == "api" and parts[1] == "specs"
                 and parts[3] == "discuss"):
             return self._plan_discuss(parts[2], body)
+        if (len(parts) == 4 and parts[0] == "api" and parts[1] == "specs"
+                and parts[3] == "reopen"):
+            res, err = SPECS.reopen_requirements(parts[2],
+                                                 body.get("reason") or "")
+            if err:
+                return self._json({"ok": False, "message": err}, 409)
+            return self._json({"ok": True, "spec": res})
         if (len(parts) == 4 and parts[0] == "api" and parts[1] == "plan"
                 and parts[3] == "say"):
             res = PLANNER.say(parts[2], body.get("text") or "", body.get("to") or "")
             return self._json(res, 200 if res.get("ok") else 404)
         if (len(parts) == 4 and parts[0] == "api" and parts[1] == "plan"
                 and parts[3] == "decide"):
+            if body.get("accept_defaults"):
+                res = PLANNER.accept_defaults(parts[2], body.get("note") or "")
+                return self._json(res, 200 if res.get("ok") else 409)
+            if body.get("accept_risk"):
+                res = PLANNER.accept_risk(parts[2], body.get("note") or "")
+                return self._json(res, 200 if res.get("ok") else 409)
+            answers = body.get("answers")
             res = PLANNER.decide(parts[2], body.get("action") or "accept",
-                                 body.get("note") or "")
-            return self._json(res, 200 if res.get("ok") else 400)
+                                 body.get("note") or "",
+                                 answers if isinstance(answers, list) else None)
+            return self._json(res, 200 if res.get("ok") else 409)
+        if (len(parts) == 4 and parts[0] == "api" and parts[1] == "plan"
+                and parts[3] == "patch"):
+            res = PLANNER.human_patch(parts[2], body.get("patch") or {})
+            return self._json(res, 200 if res.get("ok") else 409)
         if (len(parts) == 4 and parts[0] == "api" and parts[1] == "plan"
                 and parts[3] == "cancel"):
             ok = PLANNER.cancel(parts[2])

@@ -3565,6 +3565,42 @@ function syncSpecButtons() {
   }
 }
 
+/* 规格列表里的需求状态标记：frozen / stale / draft */
+function specReqTag(s) {
+  const st = s && s.requirements_status;
+  if (!st) return '';
+  const v = s.requirements_version || 1;
+  if (st === 'frozen') return '需求 v' + v;
+  if (st === 'stale') return '需求 v' + v + ' 待重开';
+  return '需求草稿 v' + v;
+}
+
+function specReqBadge(meta) {
+  if (!meta || !meta.status) return '';
+  const v = meta.version || 1;
+  if (meta.status === 'frozen') {
+    return `<span class="req-badge ok">需求 v${v} 已冻结</span>`
+      + (meta.frozen_at
+        ? `<span class="req-badge-at">${esc(meta.frozen_at.replace('T', ' '))}</span>` : '');
+  }
+  if (meta.status === 'stale') {
+    return `<span class="req-badge bad">需求 v${v} 待重开</span>`;
+  }
+  return `<span class="req-badge">需求草稿 v${v}</span>`;
+}
+
+async function reopenSpecRequirements() {
+  const id = app.specId;
+  if (!id) return;
+  const reason = window.prompt('为什么要重开这份需求？（写清哪条不对、要改成什么）', '');
+  if (!reason || !reason.trim()) return;
+  const r = await api('/api/specs/' + encodeURIComponent(id) + '/reopen',
+                       { reason: reason.trim() });
+  if (!r.ok) return;
+  toast('已降为待重开：去「AI 讨论」按这个原因重新收口');
+  await loadSpecs(id);
+}
+
 async function loadSpecs(selectId) {
   try {
     const r = await getJSON('/api/specs');
@@ -3574,8 +3610,10 @@ async function loadSpecs(selectId) {
     $('#specNote').textContent = '读取规格失败：' + (e && e.message ? e.message : e);
   }
   const sel = $('#specSel');
-  sel.innerHTML = app.specs.map(s =>
-    `<option value="${esc(s.id)}">${esc(s.name)} · ${s.module_count} 模块</option>`).join('');
+  sel.innerHTML = app.specs.map(s => {
+    const tag = specReqTag(s);
+    return `<option value="${esc(s.id)}">${esc(s.name)} · ${s.module_count} 模块${tag ? ' · ' + tag : ''}</option>`;
+  }).join('');
   // 批量面板开着时跟着刷新，避免删完还显示已经不存在的规格
   const batch = $('#specBatch');
   if (batch && !batch.hidden) {
@@ -3613,9 +3651,20 @@ function renderSpec(spec) {
     priority: m.priority || 'P1', acceptance: m.acceptance || []
   }));
   renderSpecModules();
-  $('#specMeta').textContent = spec.updated_at
-    ? `r${spec.revision || 1} · 更新于 ` + spec.updated_at.replace('T', ' ')
-    : '新规格（尚未保存）';
+  const reqBadge = specReqBadge(spec.requirements);
+  $('#specMeta').innerHTML = (spec.updated_at
+    ? `r${spec.revision || 1} · 更新于 ` + esc(spec.updated_at.replace('T', ' '))
+    : '新规格（尚未保存）') + (reqBadge ? ' · ' + reqBadge : '');
+  const reopenBtn = $('#btnSpecReopen');
+  if (reopenBtn) {
+    const meta = spec.requirements || null;
+    reopenBtn.hidden = !meta;
+    reopenBtn.disabled = !meta || meta.status === 'stale';
+    reopenBtn.title = !meta ? ''
+      : (meta.status === 'stale'
+        ? '已经是待重开状态：去讨论面板让它按新原因重新收口'
+        : `把 v${meta.version || 1} 降为待重开（写明要改什么）`);
+  }
   // 退出"新建"状态：收起取消按钮、去掉临时占位项
   const back = $('#btnSpecBack');
   if (back) back.hidden = true;
@@ -4480,14 +4529,25 @@ function syncDiscussUI() {
     if (busy && s) { badge.hidden = false; badge.textContent = s.stage || '进行中'; badge.className = 'discuss-badge on'; }
     else if (s && s.status === 'done') {
       badge.hidden = false;
-      badge.textContent = s.mode === 'requirements'
-        ? '需求文档已生成 · ' + ((s.requirements && s.requirements.modules) || []).length + ' 个模块'
-        : '已完成 · ' + (s.tasks || []).length + ' 条任务';
+      if (s.mode === 'requirements') {
+        const meta = ((s.requirements || {}).requirements) || s.requirements_meta || {};
+        badge.textContent = `需求文档 v${meta.version || 1} 过门禁 · `
+          + ((s.requirements && s.requirements.modules) || []).length + ' 个模块 · '
+          + (meta.acceptance_total || 0) + ' 条验收';
+      } else {
+        badge.textContent = '已完成 · ' + (s.tasks || []).length + ' 条任务';
+      }
       badge.className = 'discuss-badge ok';
     }
-    else if (s && (s.status === 'needs_decision' || s.status === 'rejected')) {
+    else if (s && s.status === 'needs_decision') {
       badge.hidden = false;
-      badge.textContent = s.status === 'rejected' ? '构想被拒绝 · 未出文档' : '待人工决策 · 未出文档';
+      const n = ((s.decision_card || {}).items || []).length;
+      badge.textContent = n ? `待人工决策 · ${n} 个问题` : '待人工决策';
+      badge.className = 'discuss-badge bad';
+    }
+    else if (s && s.status === 'rejected') {
+      badge.hidden = false;
+      badge.textContent = '构想被拒绝 · 未出文档';
       badge.className = 'discuss-badge bad';
     }
     else if (s && s.status === 'error') { badge.hidden = false; badge.textContent = '讨论失败'; badge.className = 'discuss-badge bad'; }
@@ -4503,11 +4563,16 @@ function syncRequirementsConversionButton() {
   const session = app.discuss && app.discuss.session;
   const hasDocument = !!(session && session.status === 'done'
     && session.mode === 'requirements' && session.requirements);
-  const blocked = !!(session && (session.consensus || {}).status === 'blocked'
-    && !session.human_decision);
-  btn.disabled = !hasDocument || blocked;
-  btn.title = !hasDocument ? '先完成 AI 需求讨论'
-    : (blocked ? '先继续讨论或接受当前需求草案' : '将需求文档填入设计规格表单供检查和保存');
+  btn.disabled = !hasDocument;
+  if (!hasDocument) {
+    btn.title = (session && session.status === 'needs_decision')
+      ? '还有未关闭的阻断批注或待确认问题：先答决策卡'
+      : '先让需求讨论收敛（三条门禁全绿才会出现可冻结文档）';
+  } else {
+    const meta = (session.requirements || {}).requirements || {};
+    const ver = meta.version || 1;
+    btn.title = `冻结为规格 v${ver}：写入规格库，带版本号、门禁计数与人工决策记录`;
+  }
 }
 
 function resetDiscussLog() {
@@ -4627,28 +4692,35 @@ function renderDiscuss(s) {
   } else if (s.status === 'cancelled') {
     box.innerHTML = '<div class="dis-hint">讨论已取消，没有生成需求文档。</div>';
   } else if (s.status === 'needs_decision' || s.status === 'rejected') {
-    const findings = s.findings || [];
-    box.innerHTML = `<div class="dis-err">
-        <b>${s.status === 'rejected' ? '构想被拒绝' : '待人工决策'}</b>：本轮没有生成需求文档。
-        <div class="dis-hint">${esc(s.stage || '')}</div>
-      </div>
-      ${findings.length ? `<ul class="dis-findings">${findings.map(f => `<li>[${esc(f.severity || '')}] ${esc(f.req || '')} ${esc(f.defect || '')}${f.fix ? '<br><span class="dis-hint">建议：' + esc(f.fix) + '</span>' : ''}</li>`).join('')}</ul>` : ''}
-      ${(s.trace || []).map(t => `<div class="trace-line">· ${esc(t)}</div>`).join('')}`;
+    if (s.mode === 'requirements' && s.decision_card) {
+      box.innerHTML = reqDecisionHTML(s);
+    } else {
+      const findings = s.findings || [];
+      box.innerHTML = `<div class="dis-err">
+          <b>${s.status === 'rejected' ? '构想被拒绝' : '待人工决策'}</b>：本轮没有生成需求文档。
+          <div class="dis-hint">${esc(s.stage || '')}</div>
+        </div>
+        ${findings.length ? `<ul class="dis-findings">${findings.map(f => `<li>[${esc(f.severity || '')}] ${esc(f.req || '')} ${esc(f.defect || '')}${f.fix ? '<br><span class="dis-hint">建议：' + esc(f.fix) + '</span>' : ''}</li>`).join('')}</ul>` : ''}
+        ${(s.trace || []).map(t => `<div class="trace-line">· ${esc(t)}</div>`).join('')}`;
+    }
   } else if (s.status === 'done') {
     if (s.mode === 'requirements') {
       const doc = s.requirements || {};
-      const blocked = (s.consensus || {}).status === 'blocked' && !s.human_decision;
-      box.innerHTML = `${consensusHTML(s)}<div class="dis-done">
-          <b>需求讨论完成</b>：${(s.minutes || []).length} 条发言 ·
-          ${(doc.modules || []).length} 个模块 ·
-          ${(doc.modules || []).reduce((n, m) => n + (m.acceptance || []).length, 0)} 条验收标准
+      const meta = doc.requirements || s.requirements_meta || {};
+      const ver = meta.version || 1;
+      const decisions = meta.decisions || [];
+      const acTotal = (doc.modules || []).reduce((n, m) => n + (m.acceptance || []).length, 0);
+      box.innerHTML = `<div class="dis-done">
+          <b>需求文档已冻结 v${ver}</b>：${(s.minutes || []).length} 条发言 ·
+          ${(doc.modules || []).length} 个模块 · ${acTotal} 条验收 ·
+          ${decisions.length} 条人工决策
           ${s.usage && s.usage.prompt_tokens ? `<span class="dis-usage">token ${s.usage.prompt_tokens}↑ ${s.usage.completion_tokens}↓</span>` : ''}
         </div>
+        <div class="trace-line">· 门禁：无未关闭阻断批注 / ${acTotal} 条验收都写明了怎么验证 / 无待确认问题</div>
         ${(s.trace || []).map(t => `<div class="trace-line">· ${esc(t)}</div>`).join('')}
         <div class="requirements-preview">
           <h3>${esc(doc.name || '需求文档')}</h3>
           <div class="panel-note">${esc(doc.summary || '')}</div>
-          <div class="requirements-body">${esc(doc.body || '').replace(/\n/g, '<br>')}</div>
           ${(doc.modules || []).map(m => `<section class="requirements-module">
             <b>${esc(m.name || '')} · ${esc(m.priority || 'P1')}</b>
             <p>${esc(m.goal || '')}</p>
@@ -4656,14 +4728,18 @@ function renderDiscuss(s) {
           </section>`).join('')}
           ${(doc.constraints || []).length ? `<b>全局约束</b><ul>
             ${doc.constraints.map(c => `<li>${esc(c)}</li>`).join('')}</ul>` : ''}
-          ${(doc.open_questions || []).length ? `<b>待确认问题</b><ul>
-            ${doc.open_questions.map(q => `<li>${esc(q)}</li>`).join('')}</ul>` : ''}
+          ${decisions.length ? `<b>已确定的决策（${decisions.length}）</b><ul class="req-decisions">
+            ${decisions.map(d => `<li><span class="req-choice">${esc(d.choice || '')}</span>
+              <span class="dis-at">← ${esc(d.question || '')}（${esc(d.by || '人工')} ${esc(d.at || '')}）</span></li>`).join('')}
+          </ul>` : ''}
+          <details class="req-body"><summary>完整正文（Markdown，冻结内容）</summary>
+            <div class="requirements-body">${esc(doc.body || '').replace(/\n/g, '<br>')}</div>
+          </details>
         </div>
-        ${blocked ? '<div class="dis-hint">角色仍有阻塞分歧。请继续讨论，或明确接受当前需求草案后再使用。</div>' : ''}
         <div class="dis-actions">
-          <span class="panel-note">请到下方点击「将需求文档转化为设计规格」</span>
-          ${blocked ? `<button class="btn warn" onclick="decideDiscussion('accept')">接受当前需求草案</button>
-                       <button class="btn ghost" onclick="decideDiscussion('resume')">继续讨论分歧</button>` : ''}
+          <button class="btn primary dis-freeze" onclick="freezeRequirements()">冻结为规格</button>
+          <button class="btn ghost" onclick="reopenRequirements()">重开再讨论</button>
+          <span class="panel-note">冻结写进规格库 v${ver}；重开要写原因，只重审涉及的那几处</span>
         </div>`;
       log.appendChild(box);
       log.scrollTop = log.scrollHeight;
@@ -4748,37 +4824,141 @@ function discussApplyButton() {
   return document.querySelector('.dis-apply');
 }
 
-function applyDiscussionRequirements() {
-  const session = app.discuss.session;
-  const doc = session && session.status === 'done'
-    && session.mode === 'requirements' && session.requirements;
-  if (!doc) { toast('当前讨论没有可用的需求文档', true); return; }
-  if ((session.consensus || {}).status === 'blocked' && !session.human_decision) {
-    toast('角色仍有阻塞分歧，请继续讨论或接受当前需求草案', true);
-    return;
+function reqDecisionHTML(s) {
+  const card = s.decision_card || {};
+  const items = card.items || [];
+  const counts = (s.gate || {}).counts || card.counts || {};
+  const blockers = card.blockers || [];
+  return `<div class="dis-err">
+      <b>待人工决策</b>：草案卡在 ${items.length} 个问题上，答完自动重跑门禁、够了就冻结。
+      <div class="dis-hint">${esc(s.stage || '')}</div>
+    </div>
+    <div class="trace-line">· 门禁计数：未关闭阻断 ${counts.open_blocking || 0} · 验收缺验证 ${counts.acceptance_bad || 0}/${counts.acceptance_total || 0} · 待确认问题 ${counts.open_questions || 0}</div>
+    ${blockers.length ? `<ul class="dis-findings">${blockers.slice(0, 12).map(b => `<li>${esc(b.detail || '')}</li>`).join('')}</ul>` : ''}
+    <div class="req-card">
+      ${items.map(it => `<div class="req-card-item" data-key="${esc(it.id)}">
+        <div class="req-q"><code>${esc(it.id)}</code> ${esc(it.question || '')}
+          ${it.level ? `<span class="req-level">${esc(it.level)}</span>` : ''}</div>
+        ${(it.options || []).length ? `<select class="req-opt">
+          <option value="">选择一种处理方式…</option>
+          ${it.options.map(o => `<option value="${esc(o.label || '')}">${esc(o.label || '')}${o.impact ? '（' + esc(o.impact) + '）' : ''}</option>`).join('')}
+        </select>` : ''}
+        <input class="req-free" type="text"
+               placeholder="${esc(it.default ? '默认：' + it.default : '写清你的决定，会写进需求文档的决策记录')}">
+      </div>`).join('')}
+    </div>
+    ${(card.overflow && card.overflow.comments) ? `<div class="dis-hint">卡片只列了前 ${items.length} 项，另外还有 ${card.overflow.comments} 条同类阻断没展开；可以逐条改，也可以直接接受剩余风险。</div>` : ''}
+    <div class="dis-actions">
+      <button class="btn primary" onclick="reqSubmitDecisions()">提交决策并重跑门禁</button>
+      ${items.some(it => it.default) ? `<button class="btn" onclick="reqAcceptDefaults()"
+        title="所有带建议默认值的问题都按默认值接受，只留下没有默认值的让你逐条定">按默认值接受可接受的</button>` : ''}
+      <button class="btn ghost" onclick="reqAcceptRisk()"
+        title="把还开着的阻断项一次接受为已知风险，写进决策记录后重跑门禁">接受剩余风险并继续</button>
+      <button class="btn ghost" onclick="reqNudgePM()">让产品经理再改一轮</button>
+      <span class="panel-note">阻断项只有两条路：改掉，或你拍板；没有第三种</span>
+    </div>`;
+}
+
+async function reqAcceptRisk() {
+  const sid = app.discuss.sid;
+  if (!sid) return;
+  const note = window.prompt('为什么可以接受这些风险？（会写进需求文档的决策记录）', '');
+  if (note === null) return;
+  const r = await api('/api/plan/' + encodeURIComponent(sid) + '/decide',
+                      { accept_risk: true, note: (note || '').trim() });
+  if (!r.ok) { toast(r.message || '接受风险失败', true); return; }
+  toast(r.message || '已接受剩余风险');
+  refreshDiscuss();
+}
+
+async function reqAcceptDefaults() {
+  const sid = app.discuss.sid;
+  if (!sid) return;
+  const r = await api('/api/plan/' + encodeURIComponent(sid) + '/decide',
+                      { accept_defaults: true });
+  if (!r.ok) { toast(r.message || '没有可接受的默认值', true); return; }
+  toast(r.message || '已按默认值接受');
+  refreshDiscuss();
+}
+
+async function reqSubmitDecisions() {
+  const sid = app.discuss.sid;
+  if (!sid) return;
+  const nodes = document.querySelectorAll('.req-card-item');
+  const answers = [];
+  let missing = 0;
+  nodes.forEach(node => {
+    const key = node.getAttribute('data-key') || '';
+    const sel = node.querySelector('.req-opt');
+    const free = node.querySelector('.req-free');
+    const picked = (sel && sel.value) || '';
+    const typed = (free && free.value.trim()) || '';
+    const choice = picked || typed;
+    if (!choice) { missing += 1; return; }
+    answers.push({ id: key, choice: choice, note: picked && typed ? typed : '' });
+  });
+  if (missing) { toast(`还有 ${missing} 个问题没回答`, true); return; }
+  const r = await api('/api/plan/' + encodeURIComponent(sid) + '/decide', { answers });
+  if (!r.ok) { toast(r.message || '提交失败', true); return; }
+  toast(r.message || '已提交决策');
+  refreshDiscuss();
+}
+
+async function reqNudgePM() {
+  const sid = app.discuss.sid;
+  if (!sid) return;
+  const text = window.prompt('要产品经理怎么改？（会作为最高优先级要求参与收口）', '');
+  if (!text || !text.trim()) return;
+  const r = await api('/api/plan/' + encodeURIComponent(sid) + '/say',
+                      { text: text.trim() });
+  if (!r.ok) { toast(r.message || '提交失败', true); return; }
+  toast('已交给产品经理重新收口');
+  refreshDiscuss();
+}
+
+async function freezeRequirements() {
+  const sid = app.discuss.sid;
+  if (!sid) return;
+  const btn = document.querySelector('.dis-freeze') || $('#btnRequirementsToSpec');
+  if (btn) { btn.disabled = true; btn.textContent = '写入中…'; }
+  try {
+    const r = await api('/api/plan/' + encodeURIComponent(sid), {});
+    if (!r.ok) { toast(r.message || '冻结失败', true); return; }
+    if (r.spec && r.spec.id) app.discuss.specId = r.spec.id;
+    toast(r.message || '已冻结为规格');
+    await loadSpecs(r.spec && r.spec.id);
+    closeSpec();
+    $('#importNote').textContent = r.message || '需求文档已冻结进规格库';
+  } catch (e) {
+    toast('冻结失败：' + (e && e.message ? e.message : e), true);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '冻结为规格'; }
   }
-  newSpec();
-  $('#specName').value = doc.name || '';
-  $('#specSummary').value = doc.summary || '';
-  $('#specBody').value = doc.body || '';
-  $('#specConstraints').value = (doc.constraints || []).join('\n');
-  app.specModules = (doc.modules || []).map(m => ({
-    id: m.id || '',
-    name: m.name || '',
-    goal: m.goal || '',
-    priority: m.priority || 'P1',
-    acceptance: m.acceptance || [],
-  }));
-  renderSpecModules();
-  syncConstraintCount();
-  syncSpecButtons();
-  $('#specMeta').textContent = 'AI 需求草案 · 尚未保存';
-  $('#specNote').textContent = '请检查需求范围、待确认项和验收标准，修改后点「保存规格」';
-  $('#importNote').textContent = '需求文档已转换；确认表单后保存设计规格';
-  setFoot('AI 已生成需求文档 · 审核并保存后可分解任务、编排工作流');
-  syncRequirementsConversionButton();
-  toast('需求文档已转化为设计规格，请检查并保存');
-  $('#specName').focus();
+}
+
+async function reopenRequirements() {
+  const sid = app.discuss.sid;
+  const session = app.discuss.session;
+  if (!sid || !session) return;
+  const reason = window.prompt('为什么要重开？（写清哪条不对、要改成什么）', '');
+  if (!reason || !reason.trim()) return;
+  const specId = app.discuss.specId || session.spec_id || '';
+  if (specId) {
+    try {
+      await api('/api/specs/' + encodeURIComponent(specId) + '/reopen',
+                { reason: reason.trim() });
+    } catch (e) { /* 规格库没写成功也继续重开讨论 */ }
+  }
+  const r = await api('/api/plan/' + encodeURIComponent(sid) + '/say',
+                      { text: reason.trim() });
+  if (!r.ok) { toast(r.message || '重开失败', true); return; }
+  toast('已重开：产品经理按你的原因重新收口，门禁重跑');
+  refreshDiscuss();
+}
+
+// 兼容老按钮的 onclick（index.html 里的「冻结为规格」）
+function applyDiscussionRequirements() {
+  freezeRequirements();
 }
 
 async function applyDiscussion() {

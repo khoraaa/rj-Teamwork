@@ -445,9 +445,13 @@ class LLMClient:
 
     # ---------------- 对外 ----------------
     def chat(self, messages, tools=None, force_json=False, timeout=None,
-             temperature=None, max_tokens=None, ai_id=None, tool_choice=None):
+             temperature=None, max_tokens=None, ai_id=None, tool_choice=None,
+             thinking=None):
         """返回 {content, tool_calls, usage, raw}。tool_calls 结构统一成
         [{'id','name','arguments'(dict)}]，两种协议对上层是同一套。
+
+        thinking=False 会让支持该开关的端点跳过思考（推理模型的思维链也算 completion
+        token，短 JSON 调用不关掉就会被思考吃光预算、正文为空）；传 None 表示不干预。
 
         消息用一套**协议无关**的格式描述，这里再翻译成各自线格式：
           {"role":"system"|"user"|"assistant","content":str}
@@ -508,8 +512,17 @@ class LLMClient:
             payload["tool_choice"] = tool_choice
         if force_json:
             payload["response_format"] = {"type": "json_object"}
-        data = self._post(base + "/chat/completions", payload, {
-            "Content-Type": "application/json", "Authorization": "Bearer " + key}, timeout)
+        if thinking is not None:
+            payload["enable_thinking"] = bool(thinking)
+        headers = {"Content-Type": "application/json", "Authorization": "Bearer " + key}
+        try:
+            data = self._post(base + "/chat/completions", payload, headers, timeout)
+        except LLMError:
+            if thinking is None:
+                raise
+            # 有些端点不认识这个字段：去掉后按原样再试一次
+            payload.pop("enable_thinking", None)
+            data = self._post(base + "/chat/completions", payload, headers, timeout)
         choice = (data.get("choices") or [{}])[0]
         msg = choice.get("message") or {}
         calls = []
