@@ -177,6 +177,19 @@ class Workspace:
                if not secret_re.search(k) and not k.upper().startswith("AUTFLOW_LLM")}
         env["PYTHONIOENCODING"] = "utf-8"
         env["PYTHONDONTWRITEBYTECODE"] = "1"
+        # 模型自己的 pip/pytest 也要落在工作区 .venv 里，和测试执行用同一个解释器。
+        if prog in ("pip", "pip3", "pytest"):
+            try:
+                import test_unit
+                test_unit.ensure_venv(self.root)
+            except Exception:
+                pass
+        venv_root = os.path.join(self.root, ".venv")
+        venv_bin = (os.path.join(venv_root, "Scripts") if os.name == "nt"
+                    else os.path.join(venv_root, "bin"))
+        if os.path.isdir(venv_bin):
+            env["VIRTUAL_ENV"] = venv_root
+            env["PATH"] = venv_bin + os.pathsep + env.get("PATH", "")
         started = time.time()
         popen_kw = {}
         if os.name == "nt":

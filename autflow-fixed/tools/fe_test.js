@@ -112,6 +112,13 @@ globalThis.document = {
   elementFromPoint: () => null
 };
 globalThis.window = { addEventListener: () => {}, innerWidth: 1280, innerHeight: 900 };
+globalThis.localStorage = {
+  _data: {},
+  getItem(k) { return Object.prototype.hasOwnProperty.call(this._data, k) ? this._data[k] : null; },
+  setItem(k, v) { this._data[k] = String(v); },
+  removeItem(k) { delete this._data[k]; }
+};
+globalThis.window.localStorage = globalThis.localStorage;
 globalThis.confirm = () => true;
 globalThis.EventSource = class {
   constructor(url) {

@@ -17,10 +17,12 @@ import concurrent.futures
 import hashlib
 import ast
 import difflib
+import io
 import json
 import os
 import queue
 import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -32,8 +34,9 @@ import traceback
 import urllib.error
 import urllib.request
 import uuid
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
@@ -2125,6 +2128,277 @@ def _workspace_path(ws_dir, rel):
     if target != root and not target.startswith(root + os.sep):
         return ""
     return target
+
+
+# ---------- 成果展示：交付物清单 / 在线预览 / 交付包 / 试运行 ----------
+DELIVERABLE_SKIP_DIRS = {
+    ".autflow", ".venv", ".git", "node_modules", "__pycache__",
+    ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox", ".cache",
+    ".idea", ".vscode", ".eggs",
+}
+DELIVERABLE_SKIP_FILES = {".DS_Store", "Thumbs.db"}
+DELIVERABLE_STATIC_EXTS = {
+    ".html", ".htm", ".js", ".mjs", ".css", ".json", ".svg", ".png", ".jpg",
+    ".jpeg", ".gif", ".webp", ".ico", ".woff", ".woff2", ".ttf", ".otf",
+    ".wasm", ".map", ".txt", ".xml", ".csv", ".md", ".mp3", ".mp4", ".webm",
+}
+_PREVIEW_MIME = {
+    ".html": "text/html; charset=utf-8", ".htm": "text/html; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8", ".json": "application/json; charset=utf-8",
+    ".map": "application/json; charset=utf-8", ".svg": "image/svg+xml",
+    ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+    ".gif": "image/gif", ".webp": "image/webp", ".ico": "image/x-icon",
+    ".woff": "font/woff", ".woff2": "font/woff2", ".ttf": "font/ttf",
+    ".otf": "font/otf", ".wasm": "application/wasm",
+    ".txt": "text/plain; charset=utf-8", ".xml": "application/xml; charset=utf-8",
+    ".csv": "text/csv; charset=utf-8", ".md": "text/markdown; charset=utf-8",
+    ".mp3": "audio/mpeg", ".mp4": "video/mp4", ".webm": "video/webm",
+}
+
+
+def _deliverable_rel_paths(ws_dir):
+    """列出运行工作区里的交付文件；排除运行内部目录、依赖与测试缓存。"""
+    if not os.path.isdir(ws_dir):
+        return []
+    out = []
+    for root, dirs, files in os.walk(ws_dir):
+        dirs[:] = sorted(
+            d for d in dirs
+            if d not in DELIVERABLE_SKIP_DIRS
+            and not d.startswith(".")
+            and not d.startswith("pytest-of-"))
+        for name in sorted(files):
+            if name in DELIVERABLE_SKIP_FILES or name.endswith((".pyc", ".pyo")):
+                continue
+            rel = os.path.relpath(os.path.join(root, name), ws_dir)
+            out.append(rel.replace(os.sep, "/"))
+    return out
+
+
+def _deliverable_layout(ws_dir, files):
+    """识别交付物形态（网页 / 命令行程序 / 库）并给出入口、启动命令与 README。"""
+    fset = set(files or [])
+
+    def pick(candidates):
+        for rel in candidates:
+            if rel in fset:
+                return rel
+        return ""
+
+    web_entry = pick(["index.html", "public/index.html", "web/index.html",
+                      "frontend/index.html", "dist/index.html", "index.htm"])
+
+    py_files = [f for f in files if "/" not in f and f.endswith(".py")
+                and not f.startswith(("test_", "conftest")) and f not in ("setup.py",)]
+    py_entry = ""
+    for pref in ("main.py", "app.py", "cli.py", "run.py", "server.py"):
+        if pref in py_files:
+            py_entry = pref
+            break
+    if not py_entry:
+        for rel in py_files:
+            try:
+                with open(os.path.join(ws_dir, rel), encoding="utf-8", errors="ignore") as fh:
+                    if "__main__" in fh.read():
+                        py_entry = rel
+                        break
+            except OSError:
+                continue
+    if not py_entry and py_files:
+        py_entry = py_files[0]
+
+    node_entry = ""
+    scripts = {}
+    pkg = {}
+    if "package.json" in fset:
+        try:
+            with open(os.path.join(ws_dir, "package.json"), encoding="utf-8") as fh:
+                pkg = json.load(fh)
+        except (OSError, ValueError):
+            pkg = {}
+        if isinstance(pkg, dict):
+            scripts = pkg.get("scripts") if isinstance(pkg.get("scripts"), dict) else {}
+            main = str(pkg.get("main") or "").replace("\\", "/").lstrip("./")
+            if main in fset and main.endswith((".js", ".mjs", ".cjs")):
+                node_entry = main
+    if not node_entry:
+        js_files = [f for f in files if "/" not in f and f.endswith((".js", ".mjs", ".cjs"))
+                    and not f.startswith("test") and ".test." not in f and ".spec." not in f]
+        for pref in ("index.js", "main.js", "cli.js", "server.js", "app.js", "index.mjs"):
+            if pref in js_files:
+                node_entry = pref
+                break
+        if not node_entry and js_files:
+            node_entry = js_files[0]
+
+    readme = pick(["README.md", "README.txt", "README", "readme.md"])
+    readme_text = ""
+    if readme:
+        try:
+            with open(os.path.join(ws_dir, readme), encoding="utf-8", errors="ignore") as fh:
+                readme_text = fh.read(12000)
+        except OSError:
+            readme_text = ""
+
+    commands = []
+    if web_entry:
+        commands.append("在浏览器中直接打开 %s（或使用下方「在线预览」）" % web_entry)
+    if py_entry:
+        commands.append("python %s" % py_entry)
+    if node_entry:
+        commands.append("node %s" % node_entry)
+    for name in ("start", "serve", "dev"):
+        if scripts.get(name):
+            commands.append("npm run %s" % name)
+    if scripts.get("test"):
+        commands.append("npm test")
+
+    if web_entry:
+        kind, entry = "web", web_entry
+    elif py_entry:
+        kind, entry = "python", py_entry
+    elif node_entry:
+        kind, entry = "node", node_entry
+    else:
+        kind, entry = "other", ""
+    return {
+        "kind": kind, "entry": entry, "web_entry": web_entry,
+        "python_entry": py_entry, "node_entry": node_entry,
+        "readme": readme, "readme_text": readme_text, "commands": commands,
+    }
+
+
+def _deliverable_tests(nodes):
+    """汇总测试节点、验收条款覆盖情况与总数，供成果展示页使用。"""
+    tests = []
+    acceptance = []
+    totals = {"passed": 0, "failed": 0, "skipped": 0, "collect_errors": 0, "nodes": 0}
+    for node in nodes or []:
+        if not isinstance(node, dict):
+            continue
+        report = node.get("test_report") if isinstance(node.get("test_report"), dict) else {}
+        is_test = node.get("kind") == "verification" or bool(report)
+        if not is_test:
+            continue
+        summary = report.get("summary") if isinstance(report.get("summary"), dict) else {}
+        cases = report.get("cases") if isinstance(report.get("cases"), list) else []
+        p = int(summary.get("passed") or 0)
+        f = int(summary.get("failed") or 0)
+        s = int(summary.get("skipped") or 0)
+        ce = int(summary.get("collect_errors") or 0)
+        if cases:
+            # 以用例明细为准：摘要里的 skipped 在某些 runner 下不含平台级 SKIP
+            p = sum(1 for c in cases if isinstance(c, dict)
+                    and str(c.get("status") or "").lower() == "passed")
+            s = sum(1 for c in cases if isinstance(c, dict)
+                    and str(c.get("status") or "").lower() == "skipped")
+            f = sum(1 for c in cases if isinstance(c, dict)
+                    and str(c.get("status") or "").lower() not in ("passed", "skipped"))
+        totals["passed"] += p
+        totals["failed"] += f
+        totals["skipped"] += s
+        totals["collect_errors"] += ce
+        totals["nodes"] += 1
+        tests.append({
+            "node_id": node.get("id"), "name": node.get("name") or node.get("id"),
+            "status": node.get("status") or "",
+            "passed": p, "failed": f, "skipped": s, "collect_errors": ce,
+            "command": report.get("command") or "",
+            "report_path": node.get("test_report_path") or "",
+            "uncovered": node.get("uncovered_acceptance") or [],
+            "cases": [
+                {"id": c.get("id") or c.get("case_id") or "",
+                 "acceptance_id": c.get("acceptance_id") or "",
+                 "status": c.get("status") or "",
+                 "detail": str(c.get("detail") or "")[:500]}
+                for c in cases if isinstance(c, dict)
+            ],
+        })
+        per = {}
+        for case in cases:
+            if not isinstance(case, dict):
+                continue
+            ac = str(case.get("acceptance_id") or "").strip()
+            if not ac:
+                continue
+            row = per.setdefault(ac, {"passed": 0, "failed": 0, "skipped": 0})
+            st = str(case.get("status") or "").lower()
+            if st == "passed":
+                row["passed"] += 1
+            elif st == "skipped":
+                row["skipped"] += 1
+            else:
+                row["failed"] += 1
+        criteria = node.get("acceptance") or []
+        for i, text in enumerate(criteria if isinstance(criteria, list) else []):
+            ac = "AC-%d" % (i + 1)
+            row = per.get(ac) or {"passed": 0, "failed": 0, "skipped": 0}
+            if row["failed"]:
+                state = "failed"
+            elif row["passed"]:
+                state = "passed"
+            elif row["skipped"]:
+                state = "skipped"
+            else:
+                state = "missing"
+            acceptance.append({
+                "node_id": node.get("id"), "node": node.get("name") or node.get("id"),
+                "id": ac, "text": str(text), "status": state,
+                "passed": row["passed"], "failed": row["failed"],
+                "skipped": row["skipped"],
+            })
+    return tests, acceptance, totals
+
+
+def _deliverable_manifest(run_id, ws_dir, run_obj, nodes):
+    """一次运行的可展示成果清单：文件、形态、入口、测试/验收摘要与可用性。"""
+    files = _deliverable_rel_paths(ws_dir)
+    layout = _deliverable_layout(ws_dir, files)
+    file_rows = []
+    for rel in files:
+        try:
+            size = os.path.getsize(os.path.join(ws_dir, *rel.split("/")))
+        except OSError:
+            continue
+        file_rows.append({"path": rel, "name": rel.rsplit("/", 1)[-1],
+                          "size": size, "ext": os.path.splitext(rel)[1].lower()})
+    tests, acceptance, totals = _deliverable_tests(nodes)
+    status = str((run_obj or {}).get("status") or "")
+    failed_tests = int(totals.get("failed") or 0) + int(totals.get("collect_errors") or 0)
+    # 成果可试用必须同时满足：运行成功结束，且测试没有失败/收集错误。
+    # 只按 run.status 判断会把“运行成功但测试仍失败”的项目当成可交付成果。
+    ready = status == "SUCCESS" and failed_tests == 0
+    not_ready_reason = ""
+    if status != "SUCCESS":
+        not_ready_reason = "运行尚未成功结束（当前状态：%s）。测试全部通过后即可在此试用完整成果。" % (status or "未知")
+    elif failed_tests:
+        not_ready_reason = "运行已结束，但仍有 %d 项测试未通过；修复并重新运行后即可在此试用完整成果。" % failed_tests
+    preview_url = ""
+    if layout["web_entry"]:
+        parent = os.path.dirname(layout["web_entry"])
+        preview_url = "/api/runs/%s/preview/%s" % (
+            run_id, (parent + "/") if parent else "")
+    requirement = str((run_obj or {}).get("requirement") or "")
+    if not requirement:
+        definition = (run_obj or {}).get("definition") or {}
+        requirement = str(definition.get("name") or "") if isinstance(definition, dict) else ""
+    return {
+        "ok": True, "run_id": run_id, "status": status, "ready": ready,
+        "not_ready_reason": not_ready_reason,
+        "requirement": requirement,
+        "kind": layout["kind"], "entry": layout["entry"],
+        "web_entry": layout["web_entry"], "python_entry": layout["python_entry"],
+        "node_entry": layout["node_entry"],
+        "node_available": bool(shutil.which("node")),
+        "preview_url": preview_url,
+        "download_url": "/api/runs/%s/download" % run_id,
+        "execute_url": "/api/runs/%s/execute" % run_id,
+        "files": file_rows, "file_count": len(file_rows),
+        "commands": layout["commands"], "readme": layout["readme"],
+        "readme_text": layout["readme_text"],
+        "tests": tests, "totals": totals, "acceptance": acceptance,
+    }
 
 
 def _preview_cache_file(run_id, task_id, step_index, target):
@@ -7532,6 +7806,200 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"error": str(exc)}, 400)
         return self._json({"ok": True, **data})
 
+    # ---------- 成果展示：清单 / 预览 / 下载 / 试运行 ----------
+    def _run_record(self, run_id):
+        """返回 (运行记录, 节点列表)，兼容实时运行与历史归档两种结构。"""
+        live = ENGINE.run if isinstance(ENGINE.run, dict) else {}
+        if live.get("run_id") == run_id:
+            nodes = live.get("nodes") or {}
+            return live, list(nodes.values()) if isinstance(nodes, dict) else list(nodes)
+        item = ARCHIVE.get(run_id) or {}
+        nodes = item.get("nodes") or {}
+        return item, list(nodes.values()) if isinstance(nodes, dict) else list(nodes)
+
+    def _run_deliverable(self, run_id):
+        if not _valid_run_id(run_id):
+            return self._json({"error": "运行编号无效"}, 404)
+        ws_dir = self._workspace_of(run_id)
+        run_obj, nodes = self._run_record(run_id)
+        if not run_obj and not os.path.isdir(ws_dir):
+            return self._json({"error": "run not found"}, 404)
+        return self._json(_deliverable_manifest(run_id, ws_dir, run_obj, nodes))
+
+    def _run_preview(self, run_id, rel_raw):
+        """在浏览器中直接访问运行工作区里的静态成果（网页项目在线预览）。"""
+        if not _valid_run_id(run_id):
+            return self._json({"error": "运行编号无效"}, 404)
+        ws_dir = self._workspace_of(run_id)
+        if not os.path.isdir(ws_dir):
+            return self._json({"error": "该运行没有工作区"}, 404)
+        rel = unquote(rel_raw or "").strip().replace("\\", "/").lstrip("/")
+        full = _workspace_path(ws_dir, rel) if rel else os.path.realpath(ws_dir)
+        if not full:
+            return self._json({"error": "非法路径"}, 400)
+        if os.path.isdir(full):
+            index = os.path.join(full, "index.html")
+            if not os.path.isfile(index):
+                return self._json({"error": "目录下没有 index.html"}, 404)
+            path_only = self.path.split("?", 1)[0]
+            if not path_only.endswith("/"):
+                # 目录入口补斜杠，保证页面里的相对资源路径正确解析
+                query = self.path.split("?", 1)[1] if "?" in self.path else ""
+                self.send_response(302)
+                self.send_header("Location", path_only + "/" + (("?" + query) if query else ""))
+                self.end_headers()
+                return
+            full = index
+        if not os.path.isfile(full):
+            # 单页应用回退：无扩展名的路由跳回入口页
+            if "." not in os.path.basename(rel or ""):
+                layout = _deliverable_layout(ws_dir, _deliverable_rel_paths(ws_dir))
+                if layout.get("web_entry"):
+                    parent = os.path.dirname(layout["web_entry"])
+                    target = "/api/runs/%s/preview/%s" % (
+                        run_id, (parent + "/") if parent else "")
+                    self.send_response(302)
+                    self.send_header("Location", target)
+                    self.end_headers()
+                    return
+            return self._json({"error": "文件不存在：" + (rel or "")}, 404)
+        ext = os.path.splitext(full)[1].lower()
+        if ext not in DELIVERABLE_STATIC_EXTS:
+            return self._json({"error": "该文件不是可在浏览器中预览的静态资源（可用「查看文件」阅读源码）"}, 404)
+        try:
+            with open(full, "rb") as fh:
+                data = fh.read()
+        except OSError as exc:
+            return self._json({"error": "读取失败：%s" % exc}, 404)
+        self.send_response(200)
+        self.send_header("Content-Type", _PREVIEW_MIME.get(ext, "application/octet-stream"))
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _run_download(self, run_id):
+        """把一次运行的交付物打成 zip 供下载。"""
+        if not _valid_run_id(run_id):
+            return self._json({"error": "运行编号无效"}, 404)
+        ws_dir = self._workspace_of(run_id)
+        if not os.path.isdir(ws_dir):
+            return self._json({"error": "该运行没有工作区"}, 404)
+        files = _deliverable_rel_paths(ws_dir)
+        if not files:
+            return self._json({"error": "该运行没有可下载的交付文件"}, 404)
+        buf = io.BytesIO()
+        try:
+            with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+                for rel in files:
+                    full = _workspace_path(ws_dir, rel)
+                    if full and os.path.isfile(full) and not os.path.islink(full):
+                        zf.write(full, arcname=rel)
+        except OSError as exc:
+            return self._json({"error": "打包失败：%s" % exc}, 500)
+        data = buf.getvalue()
+        filename = "autflow-%s.zip" % run_id
+        self.send_response(200)
+        self.send_header("Content-Type", "application/zip")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Content-Disposition", 'attachment; filename="%s"' % filename)
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _run_execute(self, run_id, body):
+        """试运行命令行成果：仅当运行已成功结束（测试通过）时开放。"""
+        if not _valid_run_id(run_id):
+            return self._json({"ok": False, "message": "运行编号无效"}, 404)
+        ws_dir = self._workspace_of(run_id)
+        if not os.path.isdir(ws_dir):
+            return self._json({"ok": False, "message": "该运行没有工作区"}, 404)
+        run_obj, _nodes = self._run_record(run_id)
+        status = str(run_obj.get("status") or "")
+        if status != "SUCCESS":
+            return self._json({
+                "ok": False,
+                "message": "运行尚未成功结束（当前状态：%s），成果试运行仅在测试全部通过后开放"
+                           % (status or "未知"),
+            }, 409)
+        body = body if isinstance(body, dict) else {}
+        layout = _deliverable_layout(ws_dir, _deliverable_rel_paths(ws_dir))
+        entry = str(body.get("entry") or "").strip().replace("\\", "/")
+        if not entry:
+            entry = layout.get("entry") or ""
+        if not entry:
+            return self._json({
+                "ok": False,
+                "message": "没有识别到可执行的程序入口（仅支持 Python / Node.js 命令行程序，网页成果请用在线预览）",
+            }, 400)
+        full = _workspace_path(ws_dir, entry)
+        if not full or not os.path.isfile(full):
+            return self._json({"ok": False, "message": "入口文件不存在：" + entry}, 400)
+        ext = os.path.splitext(full)[1].lower()
+        if ext == ".py":
+            cmd = [sys.executable, entry]
+        elif ext in (".js", ".mjs", ".cjs"):
+            node = shutil.which("node")
+            if not node:
+                return self._json({"ok": False, "message": "未找到 Node.js（node），无法试运行该程序"}, 400)
+            cmd = [node, entry]
+        else:
+            return self._json({
+                "ok": False,
+                "message": "不支持的试运行入口：%s（支持 .py / .js / .mjs / .cjs；网页成果请用在线预览）" % entry,
+            }, 400)
+        raw_args = body.get("args")
+        if isinstance(raw_args, str):
+            try:
+                args = shlex.split(raw_args)
+            except ValueError as exc:
+                return self._json({"ok": False, "message": "参数格式有误：%s" % exc}, 400)
+        elif isinstance(raw_args, list):
+            args = [str(a) for a in raw_args]
+        else:
+            args = []
+        cmd += args
+        try:
+            timeout = int(body.get("timeout") or 10)
+        except (TypeError, ValueError):
+            timeout = 10
+        timeout = max(1, min(timeout, 30))
+        stdin_text = body.get("stdin")
+        if not isinstance(stdin_text, str) or not stdin_text:
+            stdin_text = None
+        env = os.environ.copy()
+        env["PYTHONIOENCODING"] = "utf-8"
+        env["PYTHONUTF8"] = "1"
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        started = time.time()
+        try:
+            cp = subprocess.run(cmd, cwd=ws_dir, input=stdin_text, capture_output=True,
+                                text=True, encoding="utf-8", errors="replace",
+                                timeout=timeout, env=env)
+            return self._json({
+                "ok": True, "command": cmd, "entry": entry,
+                "exit_code": cp.returncode,
+                "stdout": (cp.stdout or "")[-20000:],
+                "stderr": (cp.stderr or "")[-20000:],
+                "duration_ms": int((time.time() - started) * 1000),
+                "timed_out": False,
+            })
+        except subprocess.TimeoutExpired as exc:
+            def _as_text(value):
+                if isinstance(value, bytes):
+                    return value.decode("utf-8", "replace")
+                return value or ""
+            return self._json({
+                "ok": True, "command": cmd, "entry": entry, "exit_code": None,
+                "stdout": _as_text(exc.stdout)[-20000:],
+                "stderr": _as_text(exc.stderr)[-20000:],
+                "duration_ms": int((time.time() - started) * 1000),
+                "timed_out": True,
+                "message": "运行超时（超过 %d 秒），已终止" % timeout,
+            })
+        except OSError as exc:
+            return self._json({"ok": False, "message": "无法启动程序：%s" % exc}, 500)
+
     def _test_review_payload(self, node_id):
         with ENGINE.lock:
             node = (ENGINE.run.get("nodes") or {}).get(node_id)
@@ -7585,6 +8053,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._run_files(parts[2])
         if len(parts) == 4 and parts[0] == "api" and parts[1] == "runs" and parts[3] == "file":
             return self._run_file(parts[2])
+        if len(parts) == 4 and parts[0] == "api" and parts[1] == "runs" and parts[3] == "deliverable":
+            return self._run_deliverable(parts[2])
+        if len(parts) == 4 and parts[0] == "api" and parts[1] == "runs" and parts[3] == "download":
+            return self._run_download(parts[2])
+        if len(parts) >= 4 and parts[0] == "api" and parts[1] == "runs" and parts[3] == "preview":
+            return self._run_preview(parts[2], "/".join(parts[4:]))
         if len(parts) == 4 and parts[0] == "api" and parts[1] == "nodes" and parts[3] == "test-review":
             return self._test_review_payload(parts[2])
         if len(parts) == 3 and parts[0] == "api" and parts[1] == "runs":
@@ -8055,6 +8529,10 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         body = self._body()
         parts = [p for p in path.split("/") if p]
+
+        if (len(parts) == 4 and parts[0] == "api" and parts[1] == "runs"
+                and parts[3] == "execute"):
+            return self._run_execute(parts[2], body)
 
         if path == "/api/specs":
             return self._create_spec(body)

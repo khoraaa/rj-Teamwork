@@ -27,6 +27,7 @@
 
   <div class="controls">
     <button class="btn primary" id="btnStart">启动运行</button>
+    <button class="btn deliver-btn" id="btnDeliver" disabled onclick="openDeliver()" title="查看并直接试用本次运行交付的完整项目成果">成果展示</button>
     <button class="btn" id="btnPause" disabled>暂停</button>
     <button class="btn warn" id="btnPending" hidden onclick="doBatchApprove()">待审 0</button>
     <button class="btn" id="btnReset" disabled>重置</button>
@@ -186,6 +187,7 @@
       <div class="files-head">
         <span class="panel-note" id="filesHint">真实模型写入的文件会出现在这里</span>
         <button class="btn sm ghost" id="btnFileReload" onclick="loadRunFiles()">刷新</button>
+        <button class="btn sm deliver-btn" onclick="openDeliver()" title="查看并试用交付成果">成果展示</button>
       </div>
       <div class="file-list" id="fileList"><div class="empty">还没有产物</div></div>
       <div class="file-view" id="fileView" hidden>
@@ -425,6 +427,50 @@
     <div class="hist-list" id="histList"><div class="empty" style="padding:14px">加载中…</div></div>
   </div>
 </aside>
+
+<!-- 成果展示：在线预览 / 试运行 / 测试与验收 / 交付文件 -->
+<dialog class="deliver-dialog" id="deliverDialog" aria-labelledby="deliverTitle">
+  <div class="deliver-head">
+    <div class="deliver-title-wrap">
+      <div class="deliver-title-line">
+        <b id="deliverTitle">成果展示</b>
+        <span class="deliver-status" id="deliverStatus" data-state="pending">未就绪</span>
+      </div>
+      <div class="deliver-sub" id="deliverSub">—</div>
+    </div>
+    <div class="deliver-head-actions">
+      <a class="btn sm ghost" id="deliverOpenTab" target="_blank" rel="noopener" hidden>新窗口打开</a>
+      <a class="btn sm ghost" id="deliverDownload">下载交付包</a>
+      <button class="btn sm ghost" id="deliverReload" type="button" onclick="openDeliver()">刷新</button>
+      <button class="panel-x" type="button" onclick="closeDeliver()" title="关闭" aria-label="关闭成果展示">×</button>
+    </div>
+  </div>
+  <div class="deliver-note" id="deliverNote" hidden></div>
+  <div class="deliver-body">
+    <section class="deliver-stage" id="deliverStage">
+      <div class="empty">加载中…</div>
+    </section>
+    <aside class="deliver-side">
+      <div class="deliver-tabs">
+        <button class="deliver-tab active" data-dtab="usage" type="button" onclick="showDeliverTab('usage')">使用说明</button>
+        <button class="deliver-tab" data-dtab="tests" type="button" onclick="showDeliverTab('tests')">测试与验收</button>
+        <button class="deliver-tab" data-dtab="files" type="button" onclick="showDeliverTab('files')">交付文件</button>
+      </div>
+      <div class="deliver-pane" id="deliverPaneUsage"></div>
+      <div class="deliver-pane" id="deliverPaneTests" hidden></div>
+      <div class="deliver-pane" id="deliverPaneFiles" hidden>
+        <div class="deliver-file-list" id="deliverFileList"></div>
+        <div class="deliver-file-view" id="deliverFileView" hidden>
+          <div class="deliver-file-head">
+            <b id="deliverFilePath">—</b>
+            <button class="panel-x" type="button" onclick="closeDeliverFile()" title="关闭">×</button>
+          </div>
+          <pre id="deliverFileBody"></pre>
+        </div>
+      </div>
+    </aside>
+  </div>
+</dialog>
 
 <script src="/static/app.js"></script>
 </body>

@@ -1,8 +1,8 @@
 {
   "wf_login_001": {
     "id": "wf_login_001",
-    "name": "hello.py 命令行问候工具需求规格 · 任务编排",
-    "requirement": "在项目根目录交付单文件 Python 3 脚本 hello.py，纯标准库、不联网、无第三方依赖；提供纯逻辑函数 greet(name)（None 或空字符串返回 \"Hello, World!\"，非空返回 \"Hello, <名字>!\"）与 CLI 入口 main()（解析 --name，缺省按空名处理，正常退出码 0），并将纯逻辑与 IO 分离以保证可导入测试。",
+    "name": "命令行单位换算与统计工具需求规格 · 任务编排",
+    "requirement": "面向单人单机终端的命令行小工具：提供 convert 单位换算（C/F、km/mile、kg/lb）与 stats 数字统计（均值、中位数、极差），基于 Python 3 标准库，核心逻辑为纯函数，错误中文提示并非零退出。",
     "versions": [
       {
         "version": "v1",
@@ -5656,98 +5656,71 @@
     "draft": {
       "definition": {
         "workflow_id": "wf_login_001",
-        "name": "hello.py 命令行问候工具需求规格 · 任务编排",
+        "name": "命令行单位换算与统计工具需求规格 · 任务编排",
         "version": "v4+草稿",
-        "description": "在项目根目录交付单文件 Python 3 脚本 hello.py，纯标准库、不联网、无第三方依赖；提供纯逻辑函数 greet(name)（None 或空字符串返回 \"Hello, World!\"，非空返回 \"Hello, <名字>!\"）与 CLI 入口 main()（解析 --name，缺省按空名处理，正常退出码 0），并将纯逻辑与 IO 分离以保证可导入测试。",
-        "requirement": "在项目根目录交付单文件 Python 3 脚本 hello.py，纯标准库、不联网、无第三方依赖；提供纯逻辑函数 greet(name)（None 或空字符串返回 \"Hello, World!\"，非空返回 \"Hello, <名字>!\"）与 CLI 入口 main()（解析 --name，缺省按空名处理，正常退出码 0），并将纯逻辑与 IO 分离以保证可导入测试。",
-        "spec_id": "SP12",
+        "description": "面向单人单机终端的命令行小工具：提供 convert 单位换算（C/F、km/mile、kg/lb）与 stats 数字统计（均值、中位数、极差），基于 Python 3 标准库，核心逻辑为纯函数，错误中文提示并非零退出。",
+        "requirement": "面向单人单机终端的命令行小工具：提供 convert 单位换算（C/F、km/mile、kg/lb）与 stats 数字统计（均值、中位数、极差），基于 Python 3 标准库，核心逻辑为纯函数，错误中文提示并非零退出。",
+        "spec_id": "SP14",
         "spec_revision": 1,
-        "spec_hash": "8ec5ded73122d03a5400ffe65e4bbb5d29408a07ca28c61039d67c61e538d41f",
+        "spec_hash": "aa6c69ac17acac67e5a0b82535e617e6ccfb7c9ece610d0416d0815392cb2a46",
         "spec_snapshot": {
-          "id": "SP12",
-          "name": "hello.py 命令行问候工具需求规格",
-          "summary": "在项目根目录交付单文件 Python 3 脚本 hello.py，纯标准库、不联网、无第三方依赖；提供纯逻辑函数 greet(name)（None 或空字符串返回 \"Hello, World!\"，非空返回 \"Hello, <名字>!\"）与 CLI 入口 main()（解析 --name，缺省按空名处理，正常退出码 0），并将纯逻辑与 IO 分离以保证可导入测试。",
-          "body": "# hello.py 命令行问候工具需求规格\n\n## 1. 背景与目标\n\n需要一个极简的 Python 3 命令行问候工具 hello.py，用于在终端快速生成标准问候语，同时其核心问候逻辑可被其他 Python 代码导入复用。\n\n目标：\n\n1. 提供纯逻辑函数 `greet(name)`，按既定语义返回问候字符串。\n2. 提供命令行入口 `main()`，解析 `--name` 参数并打印 `greet` 的结果。\n3. 交付物为位于项目根目录的单个脚本 `hello.py`，可被 `python hello.py --name 张三` 直接执行。\n4. 纯逻辑与 IO 分离，保证模块可被导入并被自动化测试直接调用。\n\n## 2. 用户与使用场景\n\n- **终端用户**：在项目根目录执行 `python hello.py --name 张三`，看到一行 `Hello, 张三!`；不传名字时执行 `python hello.py`，看到 `Hello, World!`。\n- **调用方代码**：在其它 Python 代码中 `import hello` 后调用 `hello.greet(name)` 获得问候字符串，不触发命令行行为、不产生额外输出。\n- **测试人员**：直接对 `greet` 做单元断言，并通过子进程方式对 CLI 的 stdout 与退出码做断言。\n\n## 3. 范围与不做事项\n\n**范围内**\n\n- 单文件 `hello.py`（项目根目录）。\n- `greet(name)` 纯函数与其边界语义（空 = `None` 或空字符串）。\n- `main()` 的 `--name` 参数解析、结果打印、正常退出码 0。\n- 纯逻辑与 IO 的切分（可导入、可测试）。\n- 覆盖既定用例矩阵的自动化测试。\n\n**不做事项**\n\n- 不做 GUI、Web 服务或任何网络请求（脚本运行不联网）。\n- 不引入任何第三方依赖，不修改运行环境。\n- 不做多语言/国际化、不做问候语模板配置化、不做配置文件读取。\n- 不做打包发布（不提供 setup.py / pyproject.toml / console_scripts 安装入口）。\n- 不做日志、持久化、统计等附加能力。\n- 不实现契约之外的兜底分支（架构结论：契约按最小语义定死，架构不留兜底分支）。\n\n## 4. 核心业务流程\n\n**CLI 流程**\n\n1. 用户执行 `python hello.py [--name <值>]`。\n2. `main()` 解析命令行参数，取出 `--name` 的值；未提供 `--name` 时按空名处理。\n3. `main()` 调用 `greet(name)` 得到问候字符串。\n4. 将结果打印到标准输出（一行）。\n5. 正常结束，退出码 0。\n\n**库调用流程**\n\n1. 调用方 `import hello`（不产生任何输出、不执行 CLI 逻辑）。\n2. 调用方调用 `hello.greet(name)`，直接获得返回值。\n\n## 5. 功能需求\n\n### FR-1 greet(name) 纯逻辑\n\n- 输入 `name` 为 `None` 时，返回 `\"Hello, World!\"`。\n- 输入 `name` 为空字符串 `\"\"` 时，返回 `\"Hello, World!\"`。\n- 输入 `name` 为非空字符串时，返回 `\"Hello, <名字>!\"`（名字原样插入，形如 `Hello, 张三!`）。\n- 返回值为 `str` 类型。\n- 函数内部不打印、不读写文件、不访问网络。\n\n### FR-2 main() 命令行入口\n\n- 解析 `--name` 参数，将其值传给 `greet` 并打印返回值。\n- 未传 `--name` 时按空名处理。\n- 正常执行结束退出码为 0。\n\n### FR-3 交付形态与运行方式\n\n- 脚本位于项目根目录，文件名为 `hello.py`。\n- 在项目根目录可直接执行 `python hello.py --name 张三`，无需安装步骤。\n- 仅使用 Python 3 标准库。\n\n### FR-4 可导入性\n\n- `import hello` 不触发命令行逻辑、不产生标准输出、不改变进程退出码。\n- 导入后 `hello.greet` 与 `hello.main` 均可访问。\n\n### FR-5 自动化测试\n\n- 提供覆盖既定用例矩阵的自动化测试，且可在无第三方依赖的环境中运行。\n\n## 6. 非功能要求\n\n- **运行环境**：Python 3。\n- **依赖**：零第三方依赖，只使用标准库。\n- **网络**：运行期不发起任何网络请求，断网环境下应能正常执行。\n- **可测试性**：纯逻辑可被直接函数调用断言；CLI 行为可通过子进程观察到 stdout 与退出码。\n- **可读性**：单文件、结构清晰，纯逻辑与 IO 边界明确。\n\n## 7. 依赖与风险\n\n- **依赖**：仅 Python 3 标准库（参数解析、标准输出）。无外部服务、无第三方包。\n- **风险**：边界语义若在实现阶段被扩大（例如把空白字符串也当空、对非字符串输入做兜底），会与「最小语义」契约冲突，导致验收口径不一致。\n- **风险**：若 `main()` 在模块导入时即执行，会破坏可导入性与测试；需保证导入不产生副作用。\n- **风险**：CLI 层若对 `--name` 值做额外处理（裁剪空格、类型转换），会与「值直接传递」的预期不符。\n\n## 8. 假设与待确认问题\n\n**假设**\n\n- 问候结果以一行文本输出到标准输出，末尾带换行（打印单个字符串的自然结果）。\n- `--name` 的取值直接作为 `greet` 的入参传递，CLI 层不改变其内容（是否裁剪空格见待确认问题）。\n- 「空」的判定范围为多角色讨论已确认的裁定：仅 `None` 与空字符串。\n\n**待确认问题**\n\n- 讨论纪要提到「其他边界情况按以下规则确定」，但纪要中未列出这些规则的具体内容。\n- 纯空白字符串（如 `\" \"`）是否视为空名，未明确。\n- 向 `greet` 传入非字符串类型（如数字、列表）时的行为（抛异常还是转字符串）未明确。\n- `--name` 被给出但缺少取值（如 `python hello.py --name`）时的行为与退出码未明确。\n- 出现未知参数或多余位置参数时的行为与退出码未明确。\n- 是否需要 `--help` 输出及其退出码约定，未明确。\n- 名字前后含空格或含非 ASCII 字符时是否原样输出、不做裁剪，未明确。\n- 自动化测试文件是否作为交付物一并提交、放在哪个目录，未明确。\n- 空字符串显式传入（如 `--name \"\"`）是否与不传 `--name` 完全等价，未明确。\n- 讨论纪要提到「其他边界情况按以下规则确定」，但纪要中未列出这些规则的具体内容，需补充确认。\n- 纯空白字符串（如 \" \"）是否视为空名，未明确。\n- 向 greet 传入非字符串类型（数字、列表等）时应抛异常还是转字符串，未明确。\n- `--name` 被给出但缺少取值（如 `python hello.py --name`）时的行为、输出与退出码未明确。\n- 是否需要提供 --help 输出及其退出码约定，未明确。\n- 自动化测试文件是否作为交付物提交、放置在哪个目录，未明确。\n- 显式传入空字符串（`--name \"\"`）与不传 `--name` 是否要求完全等价，未明确。",
+          "id": "SP14",
+          "name": "命令行单位换算与统计工具需求规格",
+          "summary": "面向单人单机终端的命令行小工具：提供 convert 单位换算（C/F、km/mile、kg/lb）与 stats 数字统计（均值、中位数、极差），基于 Python 3 标准库，核心逻辑为纯函数，错误中文提示并非零退出。",
+          "body": "# 命令行单位换算与统计工具需求规格\n\n## 1. 背景与目标\n日常在终端中做温度、长度、重量换算时需要查手机，效率低。本工具提供一个单人单机的命令行入口：`convert` 完成一次单位换算，`stats` 对一串数字计算均值、中位数、极差，`--help` 查看用法。目标是零外部依赖、零持久化、可单元测试、错误可观察。\n\n## 2. 用户与使用场景\n- 用户：单一用户，在自己的终端中使用，无多用户、权限、并发和共享需求。\n- 场景 A：输入 `convert 25 C F`，得到 25 摄氏度对应的华氏度，结果保留两位小数。\n- 场景 B：输入 `convert 10 km mile`，得到公里到英里的换算结果。\n- 场景 C：输入 `convert 5 kg lb`，得到千克到磅的换算结果。\n- 场景 D：输入 `stats 1 2 3 4`，得到均值、中位数、极差。\n- 场景 E：输入 `--help`，查看子命令与参数用法。\n- 场景 F：输入不支持的单位或非法数值，看到中文错误提示，进程以非 0 退出码结束。\n\n## 3. 范围与不做事项\n### 3.1 本期范围\n- 提供命令行入口与 `convert`、`stats`、`--help`。\n- 温度支持 C/F 互转；长度支持 km/mile；重量支持 kg/lb。\n- 换算结果保留两位小数。\n- 核心换算与统计实现为纯函数，使用 `unittest` 覆盖正常、边界（0、负数）、异常（非法单位）三类。\n- 非法单位或非法数值输出中文提示，退出码非 0。\n- `stats` 输入为空时报错。\n\n### 3.2 不做事项\n- 不做 GUI 或 Web。\n- 不做多语言。\n- 不做历史记录和收藏。\n- 不读配置文件。\n- 不接汇率等外部数据。\n- 不读写业务数据文件、不联网、不起服务。\n- 不实现用户系统、权限、并发控制、持久化存储。\n\n### 3.3 范围待确认\n- 是否支持一次批量换算多组输入尚未确认，不作为本期默认能力；见待确认问题。\n- 小数位数是否在所有输出中固定两位尚未完全确认；原始构想明确要求换算结果保留两位，统计结果格式待确认。\n\n## 4. 核心业务流程\n1. 用户执行命令。\n2. CLI 解析层识别子命令与参数。\n3. `convert`：校验数值与单位，调用换算纯函数，按两位小数输出结果。\n4. `stats`：校验数字列表非空，调用统计纯函数，输出均值、中位数、极差。\n5. `--help`：输出用法并正常退出。\n6. 任意非法输入：CLI 层转换为中文错误提示，以非 0 退出码结束，不进入纯函数计算。\n\n## 5. 功能需求\n### 5.1 分层与职责\n- 纯函数层：包含单位换算函数与统计函数。只接收参数并返回结果或抛出/返回错误；不打印、不读文件、不联网、不依赖全局状态。\n- CLI 解析层：使用 `argparse` 解析子命令和参数；负责把用户输入转成纯函数参数，把纯函数结果格式化输出，把错误转成中文提示和非 0 退出码。\n\n讨论已确认模块按两层切分，纯函数层优先实现，因为验收断言主要落在纯函数上。CLI 解析层不得绕过纯函数层直接实现换算或统计逻辑。\n\n### 5.2 convert 子命令\n- 默认输入形态（依据原始示例归纳，待确认）：`convert <数值> <源单位> <目标单位>`，例如 `convert 25 C F`。\n- 支持的单位对：\n  - 温度：C 与 F 互转。\n  - 长度：km 与 mile 互转。\n  - 重量：kg 与 lb 互转。\n- 输出：换算结果保留两位小数；stdout 至少包含该结果数值。\n- 非法数值、非法单位、跨维度单位对（如 C 与 kg）均按错误契约处理。\n\n### 5.3 stats 子命令\n- 默认输入形态（待确认）：`stats <数字> <数字> ...`，数字以空格分隔，例如 `stats 1 2 3 4`。\n- 计算并输出：均值、中位数、极差。\n- 空输入必须报错。\n- 数字解析失败必须报错。\n- 中位数、极差的定义见假设与待确认问题；本规格验收示例按常见定义编写。\n\n### 5.4 帮助\n- 提供 `--help`（以及 `argparse` 默认的 `-h`）查看用法。\n- 帮助输出应能看出存在 `convert` 与 `stats` 两个子命令。\n- 帮助命令正常退出，退出码为 0。\n\n### 5.5 错误契约（已确认部分）\n- 单位不支持或数值非法时，输出中文提示，退出码非 0。\n- `stats` 输入为空时输出中文提示，退出码非 0。\n- 错误提示的具体文案、输出到 stdout 还是 stderr、退出码具体取值尚未冻结，见待确认问题；验收只要求可观察的中文提示与非 0 退出码。\n- 不应以未捕获异常方式向用户暴露 Python traceback；该点作为默认质量要求，具体是否强制见待确认问题。\n\n### 5.6 纯函数契约（已确认部分）\n- 换算与统计核心逻辑必须写成纯函数，可被 `unittest` 直接调用。\n- 纯函数不得依赖命令行参数、环境变量、文件、网络或全局可变状态。\n- 纯函数对非法单位、空统计输入等异常情况的表达方式（抛出异常或返回错误对象）尚未冻结，见待确认问题。\n\n## 6. 非功能要求\n- 运行环境：Python 3；仅使用标准库，明确允许 `argparse`、`statistics`；不新增第三方依赖。\n- 数据与网络：不读写业务文件、不读配置文件、不联网、不起服务。\n- 使用形态：单人单机终端工具，无并发、无持久化、无用户管理要求。\n- 可测试性：核心换算与统计必须能通过 `unittest` 在不启动子进程的情况下直接测试；CLI 行为通过子进程或入口函数测试。\n- 可维护性：单位表、换算系数、错误文案应集中定义，避免散落在解析分支中；具体实现结构不作为需求约束。\n- 输出语言：错误提示使用中文；因不做多语言，帮助与正常输出语言待确认，默认按中文或中英混排可接受。\n\n## 7. 验收与测试\n- 单元测试使用标准库 `unittest`。\n- 纯函数测试至少覆盖：\n  - 正常换算：25 C 到 F、10 km 到 mile、5 kg 到 lb。\n  - 边界：0 值、负数温度、单元素统计、空统计输入。\n  - 异常：非法单位、跨维度单位对、非法数值、空 stats 输入。\n- CLI 测试至少覆盖：\n  - `--help` 正常退出并包含两个子命令。\n  - 三个正常换算命令的结果可观察。\n  - 正常 stats 命令的三个统计量可观察。\n  - 非法单位、非法数值、空 stats 输入均非 0 退出并含中文提示。\n- 具体断言见模块验收条款。\n\n## 8. 依赖与风险\n- 依赖 Python 3 标准库；最低 Python 3 小版本未确认。\n- 换算系数精度会影响两位小数结果；系数标准未冻结是主要风险。\n- 舍入方式未冻结；若使用 Python 内置 `round`，需确认是否符合预期。\n- CLI 输入形态未完全冻结；若最终采用选项式参数，现有验收命令需调整。\n- stats 输出格式未冻结；标签、顺序、小数位会影响 CLI 断言。\n- 批量换算需求未确认；若纳入范围，需要新增输入形态、输出格式和错误契约。\n- 错误输出流与退出码未冻结；测试只能先断言非 0 与中文提示。\n\n## 9. 假设与待确认问题\n### 9.1 本规格采用的默认假设\n- 默认命令形态依据原始示例：`convert 25 C F`、`stats 1 2 3 4`；若最终冻结不同形态，相关验收条款需同步修改。\n- 单位缩写按原始示例使用：C、F、km、mile、kg、lb；大小写和别名支持待确认。\n- 换算系数默认采用国际标准：1 mile = 1.609344 km，1 lb = 0.45359237 kg；最终以冻结值为准。\n- 统计中位数按常见定义：奇数个取中间值，偶数个取中间两数平均；极差为最大值减最小值。\n- 换算结果固定两位小数；统计结果是否固定两位待确认。\n- 错误提示为中文且退出码非 0；具体文案、输出流、退出码值待确认。\n- 本期默认一次 convert 只处理一组换算；批量换算待确认。\n\n### 9.2 待确认问题\n- 产品经理第 3 轮给出的三处默认值具体内容未记录，请补充并确认哪些已冻结。\n- 是否支持一次批量换算多组输入？若支持，命令形态、分隔符和输出格式是什么？\n- 小数位数是否固定两位？换算已要求两位；stats 的均值、中位数、极差是否也固定两位？采用四舍五入还是其他舍入方式？\n- convert 的参数形态是否确认为 `convert <数值> <源单位> <目标单位>`？是否支持 `to` 关键字、等号形式或选项式参数？\n- 单位是否大小写敏感？是否支持全称或别名，例如 celsius、miles、lbs？\n- 长度与重量换算系数是否确认采用 1 mile = 1.609344 km、1 lb = 0.45359237 kg？\n- 错误提示输出到 stdout 还是 stderr？退出码具体取 1 还是其他值？中文文案是否固定？\n- 纯函数返回 float、Decimal 还是格式化字符串？非法输入时抛出哪种异常或返回什么错误对象？\n- stats 的输出格式是什么？是否包含标签、固定顺序、固定两位小数？\n- stats 是否只接受整数？是否支持小数、负数、逗号分隔、科学计数法？\n- 中位数在偶数个输入时是否取中间两数平均？极差是否定义为最大值减最小值？\n- 长度和重量换算是否允许负数值？还是仅温度允许负数？\n- `--help` 是否只需顶层帮助，还是每个子命令也需要独立帮助？帮助文本使用中文还是英文？\n- Python 3 的最低小版本是多少？\n- 同维度相同单位换算（如 C 到 C、km 到 km）是正常返回还是报错？",
           "modules": [
             {
               "id": "M1",
-              "name": "greet 纯逻辑函数",
-              "goal": "按最小语义实现问候字符串生成，供库调用与 CLI 复用",
+              "name": "纯函数层（换算与统计）",
+              "goal": "提供无 I/O 的纯函数，完成 C/F、km/mile、kg/lb 换算和均值、中位数、极差统计，供 CLI 层调用和 unittest 直接断言。",
               "priority": "P0",
               "acceptance": [
-                "调用 greet(\"张三\") 返回字符串 \"Hello, 张三!\"",
-                "调用 greet(None) 返回 \"Hello, World!\"",
-                "调用 greet(\"\") 返回 \"Hello, World!\"",
-                "greet 的返回值通过 isinstance(result, str) 断言为字符串",
-                "调用 greet 时标准输出无任何内容（无 print 等 IO 副作用）"
+                "调用温度换算纯函数，输入 25、源单位 C、目标单位 F，返回数值经两位小数格式化后为 `77.00`。",
+                "调用温度换算纯函数，输入 -40、C、F，返回数值经两位小数格式化后为 `-40.00`；输入 0、C、F 时为 `32.00`。",
+                "调用长度换算纯函数，输入 10、km、mile，按 1 mile = 1.609344 km 计算，返回数值经两位小数格式化后为 `6.21`；输入 0 时为 `0.00`。",
+                "调用重量换算纯函数，输入 5、kg、lb，按 1 lb = 0.45359237 kg 计算，返回数值经两位小数格式化后为 `11.02`。",
+                "调用换算纯函数传入不支持的源单位或目标单位（如 X），抛出可被 CLI 层捕获的异常或返回错误结果（具体契约待冻结），不得静默返回 0 或原值。",
+                "调用统计纯函数，输入 [1,2,3,4]，均值等于 2.5、中位数等于 2.5、极差等于 3.0（允许浮点误差 1e-9）。",
+                "调用统计纯函数，输入 [-1,0,1]，均值等于 0.0、中位数等于 0.0、极差等于 2.0；输入 [5] 时均值等于中位数等于 5.0、极差等于 0.0。",
+                "调用统计纯函数，输入空列表时抛出异常或返回错误结果（具体契约待冻结），不得返回 0 或 NaN。",
+                "同一输入连续调用两次，结果一致；调用过程不产生 stdout/stderr 输出、不读写文件、不联网（通过 unittest.mock 或代码审查验证）。"
               ],
               "deps": []
             },
             {
               "id": "M2",
-              "name": "main CLI 入口与 --name 参数解析",
-              "goal": "解析 --name 参数并打印 greet 结果，未传时按空名处理，正常退出码 0",
+              "name": "CLI 解析层",
+              "goal": "用 argparse 提供 convert、stats、--help，完成参数校验、调用纯函数、格式化输出、中文错误提示与非 0 退出码。",
               "priority": "P0",
               "acceptance": [
-                "以子进程执行 `python hello.py --name 张三`，stdout 为一行 `Hello, 张三!`，退出码为 0",
-                "以子进程执行 `python hello.py`（不带 --name），stdout 为一行 `Hello, World!`，退出码为 0",
-                "以子进程执行 `python hello.py --name \"\"`，stdout 为一行 `Hello, World!`，退出码为 0",
-                "CLI 输出内容与同参数直接调用 greet 得到的返回值一致（逐字符比对）"
-              ],
-              "deps": []
-            },
-            {
-              "id": "M3",
-              "name": "单文件交付与运行约束",
-              "goal": "保证脚本位于项目根目录、零第三方依赖、无需安装即可直接执行",
-              "priority": "P0",
-              "acceptance": [
-                "项目根目录存在文件 hello.py",
-                "在项目根目录执行 `python hello.py --name 张三` 无需任何安装步骤即可成功运行",
-                "hello.py 中不存在任何第三方库的 import 语句（仅标准库）",
-                "在断网环境中执行 `python hello.py --name 张三` 仍输出 `Hello, 张三!` 且退出码为 0"
-              ],
-              "deps": []
-            },
-            {
-              "id": "M4",
-              "name": "可导入性与纯逻辑/IO 切分",
-              "goal": "保证模块可被测试代码与其它代码直接导入而不触发命令行行为",
-              "priority": "P1",
-              "acceptance": [
-                "执行 `python -c \"import hello\"` 的退出码为 0 且标准输出为空",
-                "执行 `python -c \"import hello; print(hello.greet('张三'))\"` 输出 `Hello, 张三!`",
-                "导入 hello 后，属性 greet 与 main 均可访问（AttributeError 不出现）"
-              ],
-              "deps": []
-            },
-            {
-              "id": "M5",
-              "name": "自动化测试用例集",
-              "goal": "把已确认的用例矩阵固化为可重复运行的自动化测试",
-              "priority": "P1",
-              "acceptance": [
-                "测试用例至少覆盖：greet(None)、greet(\"\")、greet(\"张三\")、CLI 无参数、CLI 带 --name 张三",
-                "测试用例对 CLI 同时断言 stdout 内容与退出码",
-                "在无第三方依赖的 Python 3 环境中用单条命令运行全部测试，结果全部通过",
-                "任一断言失败时，测试命令以非零退出码结束"
+                "执行 `--help`，退出码为 0，输出包含 `convert` 与 `stats` 的用法文本。",
+                "执行 `convert 25 C F`，退出码为 0，stdout 包含 `77.00`。",
+                "执行 `convert 10 km mile`，退出码为 0，stdout 包含 `6.21`；执行 `convert 5 kg lb`，退出码为 0，stdout 包含 `11.02`。",
+                "执行 `stats 1 2 3 4`，退出码为 0，输出中可观察到均值 2.5、中位数 2.5、极差 3.0 三个数值（允许两位小数展示，标签与顺序待冻结）。",
+                "执行 `stats`（无数字参数），退出码非 0，stdout 或 stderr 包含中文错误提示。",
+                "执行 `convert 1 X m`，退出码非 0，stdout 或 stderr 包含中文错误提示，且不出现未捕获异常的 Python traceback。",
+                "执行 `convert abc C F` 或 `convert 1 C kg`，退出码非 0，stdout 或 stderr 包含中文错误提示。",
+                "在空临时目录执行正常命令后，目录内不新增文件；命令不读取配置文件、不访问网络（文件行为可直接观察，网络行为通过代码审查或无网络依赖确认）。"
               ],
               "deps": []
             }
           ],
           "constraints": [
-            "交付物为项目根目录下的单文件 hello.py",
-            "运行环境为 Python 3",
-            "只使用 Python 3 标准库，不新增任何第三方依赖",
-            "运行期不联网",
-            "「空」仅指 None 与空字符串两种取值，不扩展到其它边界",
-            "契约按最小语义定死，实现不增加兜底分支",
-            "纯逻辑（greet）与 IO/CLI（main）必须分离，模块可导入且导入无副作用"
+            "Python 3，仅使用标准库（明确允许 argparse、statistics），不新增第三方依赖。",
+            "不读写业务文件、不读配置文件、不联网、不起服务。",
+            "单位范围：温度 C/F 互转；长度 km/mile 互转；重量 kg/lb 互转。",
+            "单位不支持或数值非法时输出中文提示，退出码非 0。",
+            "换算结果保留两位小数。",
+            "stats 输入为空时报错。",
+            "核心换算与统计写成纯函数。",
+            "单元测试使用 unittest，覆盖正常、边界（0、负数）、异常（非法单位）三类。",
+            "不做 GUI/Web、多语言、历史记录、收藏、配置文件、汇率等外部数据。",
+            "模块按 CLI 解析层与纯函数层两层切分，纯函数层优先实现。"
           ],
-          "created_at": "2026-12-14T15:54:56",
-          "updated_at": "2026-12-14T15:54:56",
+          "created_at": "2026-12-15T09:04:14",
+          "updated_at": "2026-12-15T09:04:14",
           "revision": 1,
-          "content_hash": "8ec5ded73122d03a5400ffe65e4bbb5d29408a07ca28c61039d67c61e538d41f"
+          "content_hash": "aa6c69ac17acac67e5a0b82535e617e6ccfb7c9ece610d0416d0815392cb2a46"
         },
         "tasks": [
           {
@@ -5784,12 +5757,12 @@
               "目录结构与模板、规格存放就位"
             ],
             "acceptance_sources": [
-              "SP12/derived/engineering-skeleton",
-              "SP12/derived/engineering-skeleton"
+              "SP14/derived/engineering-skeleton",
+              "SP14/derived/engineering-skeleton"
             ],
-            "spec_ref": "SP12",
+            "spec_ref": "SP14",
             "spec_revision": 1,
-            "spec_hash": "8ec5ded73122d03a5400ffe65e4bbb5d29408a07ca28c61039d67c61e538d41f",
+            "spec_hash": "aa6c69ac17acac67e5a0b82535e617e6ccfb7c9ece610d0416d0815392cb2a46",
             "kind": "foundation",
             "out_schema": "code-result-v1",
             "project_type": "python_service",
@@ -5797,7 +5770,7 @@
             "test_runner": "pytest",
             "part": "skeleton",
             "source": {
-              "spec_id": "SP12",
+              "spec_id": "SP14",
               "revision": 1,
               "module_id": "",
               "module_name": ""
@@ -5805,32 +5778,38 @@
           },
           {
             "id": "T2",
-            "title": "「greet 纯逻辑函数」方案与接口设计",
+            "title": "「纯函数层（换算与统计）」方案与接口设计",
             "phase": "设计",
             "phase_id": "P1",
             "level": 2,
-            "what": "给出「greet 纯逻辑函数」的接口、数据结构与错误码约定",
-            "how": "写 docs/design-greet.md：接口表、字段表、异常分支",
+            "what": "给出「纯函数层（换算与统计）」的接口、数据结构与错误码约定",
+            "how": "写 docs/design-m1.md：接口表、字段表、异常分支",
             "files": [
-              "docs/design-greet.md"
+              "docs/design-m1.md"
             ],
             "steps": [
               {
-                "title": "约定「按最小语义实现问候字符串生成」的接口与字段",
-                "how": "写 docs/design-greet.md：请求/响应字段、类型、必填项",
-                "file": "docs/design-greet.md",
+                "title": "约定「提供无 I/O 的纯函数」的接口与字段",
+                "how": "写 docs/design-m1.md：请求/响应字段、类型、必填项",
+                "file": "docs/design-m1.md",
                 "assertion": "字段与规格一致，无遗漏"
               },
               {
-                "title": "约定「供库调用与 CLI 复用」的接口与字段",
-                "how": "写 docs/design-greet.md：请求/响应字段、类型、必填项",
-                "file": "docs/design-greet.md",
+                "title": "约定「完成 C/F、km/mile、kg/lb 换算和均值、中位数、极差…」的接口与字段",
+                "how": "写 docs/design-m1.md：请求/响应字段、类型、必填项",
+                "file": "docs/design-m1.md",
+                "assertion": "字段与规格一致，无遗漏"
+              },
+              {
+                "title": "约定「供 CLI 层调用和 unittest 直接断言」的接口与字段",
+                "how": "写 docs/design-m1.md：请求/响应字段、类型、必填项",
+                "file": "docs/design-m1.md",
                 "assertion": "字段与规格一致，无遗漏"
               },
               {
                 "title": "定义错误处理与返回结构",
-                "how": "写 docs/design-greet.md：成功/参数错误/冲突/未授权各自的码与体",
-                "file": "docs/design-greet.md",
+                "how": "写 docs/design-m1.md：成功/参数错误/冲突/未授权各自的码与体",
+                "file": "docs/design-m1.md",
                 "assertion": "每个失败分支都有唯一错误码"
               },
               {
@@ -5838,7 +5817,7 @@
                 "how": "逐条标注由哪个接口或字段满足，缺口单列"
               }
             ],
-            "module": "greet 纯逻辑函数",
+            "module": "纯函数层（换算与统计）",
             "module_id": "M1",
             "role": "架构师",
             "priority": "P0",
@@ -5851,12 +5830,12 @@
               "与规格验收条款逐条对齐"
             ],
             "acceptance_sources": [
-              "SP12/M1/derived/design",
-              "SP12/M1/acceptance"
+              "SP14/M1/derived/design",
+              "SP14/M1/acceptance"
             ],
-            "spec_ref": "SP12/M1",
+            "spec_ref": "SP14/M1",
             "spec_revision": 1,
-            "spec_hash": "8ec5ded73122d03a5400ffe65e4bbb5d29408a07ca28c61039d67c61e538d41f",
+            "spec_hash": "aa6c69ac17acac67e5a0b82535e617e6ccfb7c9ece610d0416d0815392cb2a46",
             "kind": "design",
             "out_schema": "design-v1",
             "project_type": "python_service",
@@ -5864,65 +5843,84 @@
             "test_runner": "pytest",
             "part": "skeleton",
             "source": {
-              "spec_id": "SP12",
+              "spec_id": "SP14",
               "revision": 1,
               "module_id": "M1",
-              "module_name": "greet 纯逻辑函数"
+              "module_name": "纯函数层（换算与统计）"
             }
           },
           {
             "id": "T3",
-            "title": "「greet 纯逻辑函数」功能实现",
+            "title": "「纯函数层（换算与统计）」功能实现",
             "phase": "编码",
             "phase_id": "P2",
             "level": 2,
-            "what": "交付「greet 纯逻辑函数」的可运行实现：按最小语义实现问候字符串生成，供库调用与 CLI 复用；满足 5 条验收（调用 greet(\"张三\") 返回字符串 \"Hello, 张；调用 greet(None) 返回 \"Hello, Worl）",
+            "what": "交付「纯函数层（换算与统计）」的可运行实现：提供无 I/O 的纯函数，完成 C/F、km/mile、kg/lb 换算和均值、中位数、极差统计，供 CLI 层调用和 unittest 直接断言。；满足 9 条验收（调用温度换算纯函数，输入 25、源单位 C、目标单位 F，返；调用温度换算纯函数，输入 -40、C、F，返回数值经两位小数）",
             "how": "Python 标准库实现：models.py 放数据模型与校验，service.py 放业务逻辑与接口路由，不引第三方依赖；完成后按验收条款逐条自查，测试留给后面的测试节点",
             "files": [
-              "src/greet/models.py",
-              "src/greet/service.py",
-              "src/api/greet.py"
+              "src/m1/models.py",
+              "src/m1/service.py",
+              "src/api/m1.py",
+              "src/m1/storage.py"
             ],
             "steps": [
               {
-                "title": "定义greet 纯逻辑函数的数据结构",
-                "how": "写 src/greet/models.py：数据类 + 字段校验",
-                "file": "src/greet/models.py",
+                "title": "定义纯函数层（换算与统计）的数据结构",
+                "how": "写 src/m1/models.py：数据类 + 字段校验",
+                "file": "src/m1/models.py",
                 "symbols": [
-                  "class Greet",
-                  "validate_greet()"
+                  "class Item",
+                  "validate_item()"
                 ],
                 "assertion": "字段与规格一致，非法输入被拒",
                 "est_lines": 25
               },
               {
-                "title": "按最小语义实现问候字符串生成",
-                "how": "写 src/greet/service.py：把这条行为落成函数，入参、返回值、失败分支写清楚",
-                "file": "src/greet/service.py",
+                "title": "提供无 I/O 的纯函数",
+                "how": "写 src/m1/service.py：把这条行为落成函数，入参、返回值、失败分支写清楚",
+                "file": "src/m1/service.py",
                 "symbols": [],
-                "assertion": "按最小语义实现问候字符串生成",
+                "assertion": "提供无 I/O 的纯函数",
                 "est_lines": 25
               },
               {
-                "title": "供库调用与 CLI 复用",
-                "how": "写 src/greet/service.py：把这条行为落成函数，入参、返回值、失败分支写清楚",
-                "file": "src/greet/service.py",
+                "title": "完成 C/F、km/mile、kg/lb 换算和均值、中位数、极差统计",
+                "how": "写 src/m1/service.py：把这条行为落成函数，入参、返回值、失败分支写清楚",
+                "file": "src/m1/service.py",
                 "symbols": [],
-                "assertion": "供库调用与 CLI 复用",
+                "assertion": "完成 C/F、km/mile、kg/lb 换算和均值、中位数、极差统计",
                 "est_lines": 25
               },
               {
-                "title": "接通greet 纯逻辑函数的调用入口",
-                "how": "写 src/api/greet.py：入参校验 → 调服务 → 统一返回体",
-                "file": "src/api/greet.py",
+                "title": "供 CLI 层调用和 unittest 直接断言",
+                "how": "写 src/m1/service.py：把这条行为落成函数，入参、返回值、失败分支写清楚",
+                "file": "src/m1/service.py",
+                "symbols": [],
+                "assertion": "供 CLI 层调用和 unittest 直接断言",
+                "est_lines": 25
+              },
+              {
+                "title": "接通纯函数层（换算与统计）的调用入口",
+                "how": "写 src/api/m1.py：入参校验 → 调服务 → 统一返回体",
+                "file": "src/api/m1.py",
                 "symbols": [
-                  "POST /api/greets"
+                  "POST /api/items"
                 ],
                 "assertion": "成功与失败两类返回结构一致",
                 "est_lines": 30
+              },
+              {
+                "title": "实现 save_file()",
+                "how": "白名单 + 大小上限（同时满足约束：不读写业务文件、不读配置文件、不联网、不起服务。）",
+                "file": "src/m1/storage.py",
+                "symbols": [
+                  "save_file()"
+                ],
+                "assertion": "类型与大小被校验",
+                "est_lines": 15
               }
             ],
-            "module": "greet 纯逻辑函数",
+            "module": "纯函数层（换算与统计）",
             "module_id": "M1",
             "role": "后端",
             "priority": "P0",
@@ -5931,22 +5929,30 @@
               "T2"
             ],
             "acceptance": [
-              "调用 greet(\"张三\") 返回字符串 \"Hello, 张三!\"",
-              "调用 greet(None) 返回 \"Hello, World!\"",
-              "调用 greet(\"\") 返回 \"Hello, World!\"",
-              "greet 的返回值通过 isinstance(result, str) 断言为字符串",
-              "调用 greet 时标准输出无任何内容（无 print 等 IO 副作用）"
+              "调用温度换算纯函数，输入 25、源单位 C、目标单位 F，返回数值经两位小数格式化后为 `77.00`。",
+              "调用温度换算纯函数，输入 -40、C、F，返回数值经两位小数格式化后为 `-40.00`；输入 0、C、F 时为 `32.00`。",
+              "调用长度换算纯函数，输入 10、km、mile，按 1 mile = 1.609344 km 计算，返回数值经两位小数格式化后为 `6.21`；输入 0 时为 `0.00`。",
+              "调用重量换算纯函数，输入 5、kg、lb，按 1 lb = 0.45359237 kg 计算，返回数值经两位小数格式化后为 `11.02`。",
+              "调用换算纯函数传入不支持的源单位或目标单位（如 X），抛出可被 CLI 层捕获的异常或返回错误结果（具体契约待冻结），不得静默返回 0 或原值。",
+              "调用统计纯函数，输入 [1,2,3,4]，均值等于 2.5、中位数等于 2.5、极差等于 3.0（允许浮点误差 1e-9）。",
+              "调用统计纯函数，输入 [-1,0,1]，均值等于 0.0、中位数等于 0.0、极差等于 2.0；输入 [5] 时均值等于中位数等于 5.0、极差等于 0.0。",
+              "调用统计纯函数，输入空列表时抛出异常或返回错误结果（具体契约待冻结），不得返回 0 或 NaN。",
+              "同一输入连续调用两次，结果一致；调用过程不产生 stdout/stderr 输出、不读写文件、不联网（通过 unittest.mock 或代码审查验证）。"
             ],
             "acceptance_sources": [
-              "SP12/M1/acceptance/1",
-              "SP12/M1/acceptance/2",
-              "SP12/M1/acceptance/3",
-              "SP12/M1/acceptance/4",
-              "SP12/M1/acceptance/5"
+              "SP14/M1/acceptance/1",
+              "SP14/M1/acceptance/2",
+              "SP14/M1/acceptance/3",
+              "SP14/M1/acceptance/4",
+              "SP14/M1/acceptance/5",
+              "SP14/M1/acceptance/6",
+              "SP14/M1/acceptance/7",
+              "SP14/M1/acceptance/8",
+              "SP14/M1/acceptance/9"
             ],
-            "spec_ref": "SP12/M1",
+            "spec_ref": "SP14/M1",
             "spec_revision": 1,
-            "spec_hash": "8ec5ded73122d03a5400ffe65e4bbb5d29408a07ca28c61039d67c61e538d41f",
+            "spec_hash": "aa6c69ac17acac67e5a0b82535e617e6ccfb7c9ece610d0416d0815392cb2a46",
             "kind": "implementation",
             "out_schema": "code-result-v1",
             "project_type": "python_service",
@@ -5954,89 +5960,100 @@
             "test_runner": "pytest",
             "part": "feature",
             "source": {
-              "spec_id": "SP12",
+              "spec_id": "SP14",
               "revision": 1,
               "module_id": "M1",
-              "module_name": "greet 纯逻辑函数"
+              "module_name": "纯函数层（换算与统计）"
             }
           },
           {
             "id": "T4",
-            "title": "「greet 纯逻辑函数」单元测试与回归",
+            "title": "「纯函数层（换算与统计）」单元测试与回归",
             "phase": "测试",
             "phase_id": "P3",
             "level": 2,
-            "what": "为「greet 纯逻辑函数」补用例并跑通：正常 / 边界 / 异常",
-            "how": "pytest：tests/test_greet.py，命令 python -m pytest -q",
+            "what": "为「纯函数层（换算与统计）」补用例并跑通：正常 / 边界 / 异常",
+            "how": "pytest：tests/test_m1.py，命令 python -m pytest -q",
             "files": [
-              "tests/test_greet.py"
+              "tests/test_m1.py"
             ],
             "steps": [
               {
-                "title": "用例 AC-1：调用 greet(\"张三\") 返回字符串 \"Hello, 张三!\"",
-                "how": "写 tests/test_greet.py::test_ac1_case，上方标注 # acceptance: AC-1，只断言这一条",
-                "file": "tests/test_greet.py",
+                "title": "用例 AC-1：调用温度换算纯函数，输入 25、源单位 C、目标单位 F，返回数值经两位小数格…",
+                "how": "写 tests/test_m1.py::test_ac1_case，上方标注 # acceptance: AC-1，只断言这一条",
+                "file": "tests/test_m1.py",
                 "symbols": [
                   "test_ac1_case()"
                 ],
                 "acceptance_id": "AC-1",
-                "assertion": "调用 greet(\"张三\") 返回字符串 \"Hello, 张三!\"",
+                "assertion": "调用温度换算纯函数，输入 25、源单位 C、目标单位 F，返回数值经两位小数格式化后为 `77.00`。",
                 "est_lines": 12
               },
               {
-                "title": "用例 AC-2：调用 greet(None) 返回 \"Hello, World!\"",
-                "how": "写 tests/test_greet.py::test_ac2_case，上方标注 # acceptance: AC-2，只断言这一条",
-                "file": "tests/test_greet.py",
+                "title": "用例 AC-2：调用温度换算纯函数，输入 -40、C、F，返回数值经两位小数格式化后为 `-4…",
+                "how": "写 tests/test_m1.py::test_ac2_case，上方标注 # acceptance: AC-2，只断言这一条",
+                "file": "tests/test_m1.py",
                 "symbols": [
                   "test_ac2_case()"
                 ],
                 "acceptance_id": "AC-2",
-                "assertion": "调用 greet(None) 返回 \"Hello, World!\"",
+                "assertion": "调用温度换算纯函数，输入 -40、C、F，返回数值经两位小数格式化后为 `-40.00`；输入 0、C、F 时为 `32.00`。",
                 "est_lines": 12
               },
               {
-                "title": "用例 AC-3：调用 greet(\"\") 返回 \"Hello, World!\"",
-                "how": "写 tests/test_greet.py::test_ac3_case，上方标注 # acceptance: AC-3，只断言这一条",
-                "file": "tests/test_greet.py",
+                "title": "用例 AC-3：调用长度换算纯函数，输入 10、km、mile，按 1 mile = 1.60…",
+                "how": "写 tests/test_m1.py::test_ac3_case，上方标注 # acceptance: AC-3，只断言这一条",
+                "file": "tests/test_m1.py",
                 "symbols": [
                   "test_ac3_case()"
                 ],
                 "acceptance_id": "AC-3",
-                "assertion": "调用 greet(\"\") 返回 \"Hello, World!\"",
+                "assertion": "调用长度换算纯函数，输入 10、km、mile，按 1 mile = 1.609344 km 计算，返回数值经两位小数格式化后为 `6.21`；输入 0 时为 ",
                 "est_lines": 12
               },
               {
-                "title": "用例 AC-4：greet 的返回值通过 isinstance(result, str) 断言…",
-                "how": "写 tests/test_greet.py::test_ac4_case，上方标注 # acceptance: AC-4，只断言这一条",
-                "file": "tests/test_greet.py",
+                "title": "用例 AC-4：调用重量换算纯函数，输入 5、kg、lb，按 1 lb = 0.4535923…",
+                "how": "写 tests/test_m1.py::test_ac4_case，上方标注 # acceptance: AC-4，只断言这一条",
+                "file": "tests/test_m1.py",
                 "symbols": [
                   "test_ac4_case()"
                 ],
                 "acceptance_id": "AC-4",
-                "assertion": "greet 的返回值通过 isinstance(result, str) 断言为字符串",
+                "assertion": "调用重量换算纯函数，输入 5、kg、lb，按 1 lb = 0.45359237 kg 计算，返回数值经两位小数格式化后为 `11.02`。",
                 "est_lines": 12
               },
               {
-                "title": "用例 AC-5：调用 greet 时标准输出无任何内容（无 print 等 IO 副作用）",
-                "how": "写 tests/test_greet.py::test_ac5_case，上方标注 # acceptance: AC-5，只断言这一条",
-                "file": "tests/test_greet.py",
+                "title": "用例 AC-5：调用换算纯函数传入不支持的源单位或目标单位（如 X），抛出可被 CLI 层捕获…",
+                "how": "写 tests/test_m1.py::test_ac5_case，上方标注 # acceptance: AC-5，只断言这一条",
+                "file": "tests/test_m1.py",
                 "symbols": [
                   "test_ac5_case()"
                 ],
                 "acceptance_id": "AC-5",
-                "assertion": "调用 greet 时标准输出无任何内容（无 print 等 IO 副作用）",
+                "assertion": "调用换算纯函数传入不支持的源单位或目标单位（如 X），抛出可被 CLI 层捕获的异常或返回错误结果（具体契约待冻结），不得静默返回 0 或原值。",
+                "est_lines": 12
+              },
+              {
+                "title": "用例 AC-6：调用统计纯函数，输入 [1,2,3,4]，均值等于 2.5、中位数等于 2.5…",
+                "how": "写 tests/test_m1.py::test_ac6_case，上方标注 # acceptance: AC-6，只断言这一条",
+                "file": "tests/test_m1.py",
+                "symbols": [
+                  "test_ac6_case()"
+                ],
+                "acceptance_id": "AC-6",
+                "assertion": "调用统计纯函数，输入 [1,2,3,4]，均值等于 2.5、中位数等于 2.5、极差等于 3.0（允许浮点误差 1e-9）。",
                 "est_lines": 12
               },
               {
                 "title": "运行测试并记录证据",
                 "how": "python -m pytest -q，把通过/失败/跳过数写进产物",
-                "file": "tests/test_greet.py",
+                "file": "tests/test_m1.py",
                 "symbols": [],
                 "assertion": "退出码 0 且用例数大于 0",
                 "est_lines": 0
               }
             ],
-            "module": "greet 纯逻辑函数",
+            "module": "纯函数层（换算与统计）",
             "module_id": "M1",
             "role": "测试",
             "priority": "P0",
@@ -6045,22 +6062,30 @@
               "T3"
             ],
             "acceptance": [
-              "调用 greet(\"张三\") 返回字符串 \"Hello, 张三!\"",
-              "调用 greet(None) 返回 \"Hello, World!\"",
-              "调用 greet(\"\") 返回 \"Hello, World!\"",
-              "greet 的返回值通过 isinstance(result, str) 断言为字符串",
-              "调用 greet 时标准输出无任何内容（无 print 等 IO 副作用）"
+              "调用温度换算纯函数，输入 25、源单位 C、目标单位 F，返回数值经两位小数格式化后为 `77.00`。",
+              "调用温度换算纯函数，输入 -40、C、F，返回数值经两位小数格式化后为 `-40.00`；输入 0、C、F 时为 `32.00`。",
+              "调用长度换算纯函数，输入 10、km、mile，按 1 mile = 1.609344 km 计算，返回数值经两位小数格式化后为 `6.21`；输入 0 时为 `0.00`。",
+              "调用重量换算纯函数，输入 5、kg、lb，按 1 lb = 0.45359237 kg 计算，返回数值经两位小数格式化后为 `11.02`。",
+              "调用换算纯函数传入不支持的源单位或目标单位（如 X），抛出可被 CLI 层捕获的异常或返回错误结果（具体契约待冻结），不得静默返回 0 或原值。",
+              "调用统计纯函数，输入 [1,2,3,4]，均值等于 2.5、中位数等于 2.5、极差等于 3.0（允许浮点误差 1e-9）。",
+              "调用统计纯函数，输入 [-1,0,1]，均值等于 0.0、中位数等于 0.0、极差等于 2.0；输入 [5] 时均值等于中位数等于 5.0、极差等于 0.0。",
+              "调用统计纯函数，输入空列表时抛出异常或返回错误结果（具体契约待冻结），不得返回 0 或 NaN。",
+              "同一输入连续调用两次，结果一致；调用过程不产生 stdout/stderr 输出、不读写文件、不联网（通过 unittest.mock 或代码审查验证）。"
             ],
             "acceptance_sources": [
-              "SP12/M1/acceptance/1",
-              "SP12/M1/acceptance/2",
-              "SP12/M1/acceptance/3",
-              "SP12/M1/acceptance/4",
-              "SP12/M1/acceptance/5"
+              "SP14/M1/acceptance/1",
+              "SP14/M1/acceptance/2",
+              "SP14/M1/acceptance/3",
+              "SP14/M1/acceptance/4",
+              "SP14/M1/acceptance/5",
+              "SP14/M1/acceptance/6",
+              "SP14/M1/acceptance/7",
+              "SP14/M1/acceptance/8",
+              "SP14/M1/acceptance/9"
             ],
-            "spec_ref": "SP12/M1",
+            "spec_ref": "SP14/M1",
             "spec_revision": 1,
-            "spec_hash": "8ec5ded73122d03a5400ffe65e4bbb5d29408a07ca28c61039d67c61e538d41f",
+            "spec_hash": "aa6c69ac17acac67e5a0b82535e617e6ccfb7c9ece610d0416d0815392cb2a46",
             "kind": "verification",
             "out_schema": "test-v1",
             "project_type": "python_service",
@@ -6071,23 +6096,23 @@
             "max_rollbacks": 3,
             "part": "test",
             "source": {
-              "spec_id": "SP12",
+              "spec_id": "SP14",
               "revision": 1,
               "module_id": "M1",
-              "module_name": "greet 纯逻辑函数"
+              "module_name": "纯函数层（换算与统计）"
             }
           },
           {
             "id": "T5",
-            "title": "「greet 纯逻辑函数」代码评审",
+            "title": "「纯函数层（换算与统计）」代码评审",
             "phase": "评审",
             "phase_id": "P4",
             "level": 2,
-            "what": "对照验收条款评审「greet 纯逻辑函数」的实现，给出问题清单与结论",
+            "what": "对照验收条款评审「纯函数层（换算与统计）」的实现，给出问题清单与结论",
             "how": "读实现与测试，检查重复逻辑/异常处理/硬编码/越界；阻塞问题必须列出",
             "files": [],
             "steps": [],
-            "module": "greet 纯逻辑函数",
+            "module": "纯函数层（换算与统计）",
             "module_id": "M1",
             "role": "评审",
             "priority": "P0",
@@ -6096,22 +6121,30 @@
               "T4"
             ],
             "acceptance": [
-              "调用 greet(\"张三\") 返回字符串 \"Hello, 张三!\"",
-              "调用 greet(None) 返回 \"Hello, World!\"",
-              "调用 greet(\"\") 返回 \"Hello, World!\"",
-              "greet 的返回值通过 isinstance(result, str) 断言为字符串",
-              "调用 greet 时标准输出无任何内容（无 print 等 IO 副作用）"
+              "调用温度换算纯函数，输入 25、源单位 C、目标单位 F，返回数值经两位小数格式化后为 `77.00`。",
+              "调用温度换算纯函数，输入 -40、C、F，返回数值经两位小数格式化后为 `-40.00`；输入 0、C、F 时为 `32.00`。",
+              "调用长度换算纯函数，输入 10、km、mile，按 1 mile = 1.609344 km 计算，返回数值经两位小数格式化后为 `6.21`；输入 0 时为 `0.00`。",
+              "调用重量换算纯函数，输入 5、kg、lb，按 1 lb = 0.45359237 kg 计算，返回数值经两位小数格式化后为 `11.02`。",
+              "调用换算纯函数传入不支持的源单位或目标单位（如 X），抛出可被 CLI 层捕获的异常或返回错误结果（具体契约待冻结），不得静默返回 0 或原值。",
+              "调用统计纯函数，输入 [1,2,3,4]，均值等于 2.5、中位数等于 2.5、极差等于 3.0（允许浮点误差 1e-9）。",
+              "调用统计纯函数，输入 [-1,0,1]，均值等于 0.0、中位数等于 0.0、极差等于 2.0；输入 [5] 时均值等于中位数等于 5.0、极差等于 0.0。",
+              "调用统计纯函数，输入空列表时抛出异常或返回错误结果（具体契约待冻结），不得返回 0 或 NaN。",
+              "同一输入连续调用两次，结果一致；调用过程不产生 stdout/stderr 输出、不读写文件、不联网（通过 unittest.mock 或代码审查验证）。"
             ],
             "acceptance_sources": [
-              "SP12/M1/acceptance/1",
-              "SP12/M1/acceptance/2",
-              "SP12/M1/acceptance/3",
-              "SP12/M1/acceptance/4",
-              "SP12/M1/acceptance/5"
+              "SP14/M1/acceptance/1",
+              "SP14/M1/acceptance/2",
+              "SP14/M1/acceptance/3",
+              "SP14/M1/acceptance/4",
+              "SP14/M1/acceptance/5",
+              "SP14/M1/acceptance/6",
+              "SP14/M1/acceptance/7",
+              "SP14/M1/acceptance/8",
+              "SP14/M1/acceptance/9"
             ],
-            "spec_ref": "SP12/M1",
+            "spec_ref": "SP14/M1",
             "spec_revision": 1,
-            "spec_hash": "8ec5ded73122d03a5400ffe65e4bbb5d29408a07ca28c61039d67c61e538d41f",
+            "spec_hash": "aa6c69ac17acac67e5a0b82535e617e6ccfb7c9ece610d0416d0815392cb2a46",
             "kind": "review",
             "out_schema": "review-v1",
             "project_type": "python_service",
@@ -6119,40 +6152,40 @@
             "test_runner": "pytest",
             "part": "review",
             "source": {
-              "spec_id": "SP12",
+              "spec_id": "SP14",
               "revision": 1,
               "module_id": "M1",
-              "module_name": "greet 纯逻辑函数"
+              "module_name": "纯函数层（换算与统计）"
             }
           },
           {
             "id": "T6",
-            "title": "「main CLI 入口与 --name 参数解析」方案与接口设计",
+            "title": "「CLI 解析层」方案与接口设计",
             "phase": "设计",
             "phase_id": "P1",
             "level": 2,
-            "what": "给出「main CLI 入口与 --name 参数解析」的接口、数据结构与错误码约定",
-            "how": "写 docs/design-main-cli-name.md：接口表、字段表、异常分支",
+            "what": "给出「CLI 解析层」的接口、数据结构与错误码约定",
+            "how": "写 docs/design-cli.md：接口表、字段表、异常分支",
             "files": [
-              "docs/design-main-cli-name.md"
+              "docs/design-cli.md"
             ],
             "steps": [
               {
-                "title": "约定「解析 --name 参数并打印 greet 结果」的接口与字段",
-                "how": "写 docs/design-main-cli-name.md：请求/响应字段、类型、必填项",
-                "file": "docs/design-main-cli-name.md",
+                "title": "约定「用 argparse 提供 convert、stats、--help」的接口与字段",
+                "how": "写 docs/design-cli.md：请求/响应字段、类型、必填项",
+                "file": "docs/design-cli.md",
                 "assertion": "字段与规格一致，无遗漏"
               },
               {
-                "title": "约定「未传时按空名处理，正常退出码」的接口与字段",
-                "how": "写 docs/design-main-cli-name.md：请求/响应字段、类型、必填项",
-                "file": "docs/design-main-cli-name.md",
+                "title": "约定「完成参数校验、调用纯函数、格式化输出、中文错误提示与非 0 退出码」的接口与字段",
+                "how": "写 docs/design-cli.md：请求/响应字段、类型、必填项",
+                "file": "docs/design-cli.md",
                 "assertion": "字段与规格一致，无遗漏"
               },
               {
                 "title": "定义错误处理与返回结构",
-                "how": "写 docs/design-main-cli-name.md：成功/参数错误/冲突/未授权各自的码与体",
-                "file": "docs/design-main-cli-name.md",
+                "how": "写 docs/design-cli.md：成功/参数错误/冲突/未授权各自的码与体",
+                "file": "docs/design-cli.md",
                 "assertion": "每个失败分支都有唯一错误码"
               },
               {
@@ -6160,7 +6193,7 @@
                 "how": "逐条标注由哪个接口或字段满足，缺口单列"
               }
             ],
-            "module": "main CLI 入口与 --name 参数解析",
+            "module": "CLI 解析层",
             "module_id": "M2",
             "role": "架构师",
             "priority": "P0",
@@ -6173,12 +6206,12 @@
               "与规格验收条款逐条对齐"
             ],
             "acceptance_sources": [
-              "SP12/M2/derived/design",
-              "SP12/M2/acceptance"
+              "SP14/M2/derived/design",
+              "SP14/M2/acceptance"
             ],
-            "spec_ref": "SP12/M2",
+            "spec_ref": "SP14/M2",
             "spec_revision": 1,
-            "spec_hash": "8ec5ded73122d03a5400ffe65e4bbb5d29408a07ca28c61039d67c61e538d41f",
+            "spec_hash": "aa6c69ac17acac67e5a0b82535e617e6ccfb7c9ece610d0416d0815392cb2a46",
             "kind": "design",
             "out_schema": "design-v1",
             "project_type": "python_service",
@@ -6186,65 +6219,76 @@
             "test_runner": "pytest",
             "part": "skeleton",
             "source": {
-              "spec_id": "SP12",
+              "spec_id": "SP14",
               "revision": 1,
               "module_id": "M2",
-              "module_name": "main CLI 入口与 --name 参数解析"
+              "module_name": "CLI 解析层"
             }
           },
           {
             "id": "T7",
-            "title": "「main CLI 入口与 --name 参数解析」功能实现",
+            "title": "「CLI 解析层」功能实现",
             "phase": "编码",
             "phase_id": "P2",
             "level": 2,
-            "what": "交付「main CLI 入口与 --name 参数解析」的可运行实现：解析 --name 参数并打印 greet 结果，未传时按空名处理，正常退出码 0；满足 4 条验收（以子进程执行 `python hello.py --name；以子进程执行 `python hello.py`（不带 --）",
+            "what": "交付「CLI 解析层」的可运行实现：用 argparse 提供 convert、stats、--help，完成参数校验、调用纯函数、格式化输出、中文错误提示与非 0 退出码。；满足 8 条验收（执行 `--help`，退出码为 0，输出包含 `conve；执行 `convert 25 C F`，退出码为 0，std）",
             "how": "Python 标准库实现：models.py 放数据模型与校验，service.py 放业务逻辑与接口路由，不引第三方依赖；完成后按验收条款逐条自查，测试留给后面的测试节点",
             "files": [
-              "src/main-cli-name/models.py",
-              "src/main-cli-name/service.py",
-              "src/api/main-cli-name.py"
+              "src/cli/models.py",
+              "src/cli/service.py",
+              "src/api/cli.py",
+              "src/cli/storage.py"
             ],
             "steps": [
               {
-                "title": "定义main CLI 入口与 --name 参数解析的数据结构",
-                "how": "写 src/main-cli-name/models.py：数据类 + 字段校验",
-                "file": "src/main-cli-name/models.py",
+                "title": "定义CLI 解析层的数据结构",
+                "how": "写 src/cli/models.py：数据类 + 字段校验",
+                "file": "src/cli/models.py",
                 "symbols": [
-                  "class MainCliName",
-                  "validate_main_cli_name()"
+                  "class Cli",
+                  "validate_cli()"
                 ],
                 "assertion": "字段与规格一致，非法输入被拒",
                 "est_lines": 25
               },
               {
-                "title": "解析 --name 参数并打印 greet 结果",
-                "how": "写 src/main-cli-name/service.py：把这条行为落成函数，入参、返回值、失败分支写清楚",
-                "file": "src/main-cli-name/service.py",
+                "title": "用 argparse 提供 convert、stats、--help",
+                "how": "写 src/cli/service.py：把这条行为落成函数，入参、返回值、失败分支写清楚",
+                "file": "src/cli/service.py",
                 "symbols": [],
-                "assertion": "解析 --name 参数并打印 greet 结果",
+                "assertion": "用 argparse 提供 convert、stats、--help",
                 "est_lines": 25
               },
               {
-                "title": "未传时按空名处理，正常退出码",
-                "how": "写 src/main-cli-name/service.py：把这条行为落成函数，入参、返回值、失败分支写清楚",
-                "file": "src/main-cli-name/service.py",
+                "title": "完成参数校验、调用纯函数、格式化输出、中文错误提示与非 0 退出码",
+                "how": "写 src/cli/service.py：把这条行为落成函数，入参、返回值、失败分支写清楚",
+                "file": "src/cli/service.py",
                 "symbols": [],
-                "assertion": "未传时按空名处理，正常退出码",
+                "assertion": "完成参数校验、调用纯函数、格式化输出、中文错误提示与非 0 退出码",
                 "est_lines": 25
               },
               {
-                "title": "接通main CLI 入口与 --name 参数解析的调用入口",
-                "how": "写 src/api/main-cli-name.py：入参校验 → 调服务 → 统一返回体",
-                "file": "src/api/main-cli-name.py",
+                "title": "接通CLI 解析层的调用入口",
+                "how": "写 src/api/cli.py：入参校验 → 调服务 → 统一返回体",
+                "file": "src/api/cli.py",
                 "symbols": [
-                  "POST /api/main_cli_names"
+                  "POST /api/clis"
                 ],
                 "assertion": "成功与失败两类返回结构一致",
                 "est_lines": 30
+              },
+              {
+                "title": "实现 save_file()",
+                "how": "白名单 + 大小上限（同时满足约束：不读写业务文件、不读配置文件、不联网、不起服务。）",
+                "file": "src/cli/storage.py",
+                "symbols": [
+                  "save_file()"
+                ],
+                "assertion": "类型与大小被校验",
+                "est_lines": 15
               }
             ],
-            "module": "main CLI 入口与 --name 参数解析",
+            "module": "CLI 解析层",
             "module_id": "M2",
             "role": "后端",
             "priority": "P0",
@@ -6253,20 +6297,28 @@
               "T6"
             ],
             "acceptance": [
-              "以子进程执行 `python hello.py --name 张三`，stdout 为一行 `Hello, 张三!`，退出码为 0",
-              "以子进程执行 `python hello.py`（不带 --name），stdout 为一行 `Hello, World!`，退出码为 0",
-              "以子进程执行 `python hello.py --name \"\"`，stdout 为一行 `Hello, World!`，退出码为 0",
-              "CLI 输出内容与同参数直接调用 greet 得到的返回值一致（逐字符比对）"
+              "执行 `--help`，退出码为 0，输出包含 `convert` 与 `stats` 的用法文本。",
+              "执行 `convert 25 C F`，退出码为 0，stdout 包含 `77.00`。",
+              "执行 `convert 10 km mile`，退出码为 0，stdout 包含 `6.21`；执行 `convert 5 kg lb`，退出码为 0，stdout 包含 `11.02`。",
+              "执行 `stats 1 2 3 4`，退出码为 0，输出中可观察到均值 2.5、中位数 2.5、极差 3.0 三个数值（允许两位小数展示，标签与顺序待冻结）。",
+              "执行 `stats`（无数字参数），退出码非 0，stdout 或 stderr 包含中文错误提示。",
+              "执行 `convert 1 X m`，退出码非 0，stdout 或 stderr 包含中文错误提示，且不出现未捕获异常的 Python traceback。",
+              "执行 `convert abc C F` 或 `convert 1 C kg`，退出码非 0，stdout 或 stderr 包含中文错误提示。",
+              "在空临时目录执行正常命令后，目录内不新增文件；命令不读取配置文件、不访问网络（文件行为可直接观察，网络行为通过代码审查或无网络依赖确认）。"
             ],
             "acceptance_sources": [
-              "SP12/M2/acceptance/1",
-              "SP12/M2/acceptance/2",
-              "SP12/M2/acceptance/3",
-              "SP12/M2/acceptance/4"
+              "SP14/M2/acceptance/1",
+              "SP14/M2/acceptance/2",
+              "SP14/M2/acceptance/3",
+              "SP14/M2/acceptance/4",
+              "SP14/M2/acceptance/5",
+              "SP14/M2/acceptance/6",
+              "SP14/M2/acceptance/7",
+              "SP14/M2/acceptance/8"
             ],
-            "spec_ref": "SP12/M2",
+            "spec_ref": "SP14/M2",
             "spec_revision": 1,
-            "spec_hash": "8ec5ded73122d03a5400ffe65e4bbb5d29408a07ca28c61039d67c61e538d41f",
+            "spec_hash": "aa6c69ac17acac67e5a0b82535e617e6ccfb7c9ece610d0416d0815392cb2a46",
             "kind": "implementation",
             "out_schema": "code-result-v1",
             "project_type": "python_service",
@@ -6274,78 +6326,100 @@
             "test_runner": "pytest",
             "part": "feature",
             "source": {
-              "spec_id": "SP12",
+              "spec_id": "SP14",
               "revision": 1,
               "module_id": "M2",
-              "module_name": "main CLI 入口与 --name 参数解析"
+              "module_name": "CLI 解析层"
             }
           },
           {
             "id": "T8",
-            "title": "「main CLI 入口与 --name 参数解析」单元测试与回归",
+            "title": "「CLI 解析层」单元测试与回归",
             "phase": "测试",
             "phase_id": "P3",
             "level": 2,
-            "what": "为「main CLI 入口与 --name 参数解析」补用例并跑通：正常 / 边界 / 异常",
-            "how": "pytest：tests/test_main-cli-name.py，命令 python -m pytest -q",
+            "what": "为「CLI 解析层」补用例并跑通：正常 / 边界 / 异常",
+            "how": "pytest：tests/test_cli.py，命令 python -m pytest -q",
             "files": [
-              "tests/test_main-cli-name.py"
+              "tests/test_cli.py"
             ],
             "steps": [
               {
-                "title": "用例 AC-1：以子进程执行 `python hello.py --name 张三`，stdo…",
-                "how": "写 tests/test_main-cli-name.py::test_ac1_case，上方标注 # acceptance: AC-1，只断言这一条",
-                "file": "tests/test_main-cli-name.py",
+                "title": "用例 AC-1：执行 `--help`，退出码为 0，输出包含 `convert` 与 `st…",
+                "how": "写 tests/test_cli.py::test_ac1_case，上方标注 # acceptance: AC-1，只断言这一条",
+                "file": "tests/test_cli.py",
                 "symbols": [
                   "test_ac1_case()"
                 ],
                 "acceptance_id": "AC-1",
-                "assertion": "以子进程执行 `python hello.py --name 张三`，stdout 为一行 `Hello, 张三!`，退出码为 0",
+                "assertion": "执行 `--help`，退出码为 0，输出包含 `convert` 与 `stats` 的用法文本。",
                 "est_lines": 12
               },
               {
-                "title": "用例 AC-2：以子进程执行 `python hello.py`（不带 --name），std…",
-                "how": "写 tests/test_main-cli-name.py::test_ac2_case，上方标注 # acceptance: AC-2，只断言这一条",
-                "file": "tests/test_main-cli-name.py",
+                "title": "用例 AC-2：执行 `convert 25 C F`，退出码为 0，stdout 包含 `7…",
+                "how": "写 tests/test_cli.py::test_ac2_case，上方标注 # acceptance: AC-2，只断言这一条",
+                "file": "tests/test_cli.py",
                 "symbols": [
                   "test_ac2_case()"
                 ],
                 "acceptance_id": "AC-2",
-                "assertion": "以子进程执行 `python hello.py`（不带 --name），stdout 为一行 `Hello, World!`，退出码为 0",
+                "assertion": "执行 `convert 25 C F`，退出码为 0，stdout 包含 `77.00`。",
                 "est_lines": 12
               },
               {
-                "title": "用例 AC-3：以子进程执行 `python hello.py --name \"\"`，stdo…",
-                "how": "写 tests/test_main-cli-name.py::test_ac3_case，上方标注 # acceptance: AC-3，只断言这一条",
-                "file": "tests/test_main-cli-name.py",
+                "title": "用例 AC-3：执行 `convert 10 km mile`，退出码为 0，stdout 包…",
+                "how": "写 tests/test_cli.py::test_ac3_case，上方标注 # acceptance: AC-3，只断言这一条",
+                "file": "tests/test_cli.py",
                 "symbols": [
                   "test_ac3_case()"
                 ],
                 "acceptance_id": "AC-3",
-                "assertion": "以子进程执行 `python hello.py --name \"\"`，stdout 为一行 `Hello, World!`，退出码为 0",
+                "assertion": "执行 `convert 10 km mile`，退出码为 0，stdout 包含 `6.21`；执行 `convert 5 kg lb`，退出码为 0，stdo",
                 "est_lines": 12
               },
               {
-                "title": "用例 AC-4：CLI 输出内容与同参数直接调用 greet 得到的返回值一致（逐字符比对）",
-                "how": "写 tests/test_main-cli-name.py::test_ac4_case，上方标注 # acceptance: AC-4，只断言这一条",
-                "file": "tests/test_main-cli-name.py",
+                "title": "用例 AC-4：执行 `stats 1 2 3 4`，退出码为 0，输出中可观察到均值 2.5…",
+                "how": "写 tests/test_cli.py::test_ac4_case，上方标注 # acceptance: AC-4，只断言这一条",
+                "file": "tests/test_cli.py",
                 "symbols": [
                   "test_ac4_case()"
                 ],
                 "acceptance_id": "AC-4",
-                "assertion": "CLI 输出内容与同参数直接调用 greet 得到的返回值一致（逐字符比对）",
+                "assertion": "执行 `stats 1 2 3 4`，退出码为 0，输出中可观察到均值 2.5、中位数 2.5、极差 3.0 三个数值（允许两位小数展示，标签与顺序待冻结）。",
+                "est_lines": 12
+              },
+              {
+                "title": "用例 AC-5：执行 `stats`（无数字参数），退出码非 0，stdout 或 stder…",
+                "how": "写 tests/test_cli.py::test_ac5_case，上方标注 # acceptance: AC-5，只断言这一条",
+                "file": "tests/test_cli.py",
+                "symbols": [
+                  "test_ac5_case()"
+                ],
+                "acceptance_id": "AC-5",
+                "assertion": "执行 `stats`（无数字参数），退出码非 0，stdout 或 stderr 包含中文错误提示。",
+                "est_lines": 12
+              },
+              {
+                "title": "用例 AC-6：执行 `convert 1 X m`，退出码非 0，stdout 或 stde…",
+                "how": "写 tests/test_cli.py::test_ac6_case，上方标注 # acceptance: AC-6，只断言这一条",
+                "file": "tests/test_cli.py",
+                "symbols": [
+                  "test_ac6_case()"
+                ],
+                "acceptance_id": "AC-6",
+                "assertion": "执行 `convert 1 X m`，退出码非 0，stdout 或 stderr 包含中文错误提示，且不出现未捕获异常的 Python traceback。",
                 "est_lines": 12
               },
               {
                 "title": "运行测试并记录证据",
                 "how": "python -m pytest -q，把通过/失败/跳过数写进产物",
-                "file": "tests/test_main-cli-name.py",
+                "file": "tests/test_cli.py",
                 "symbols": [],
                 "assertion": "退出码 0 且用例数大于 0",
                 "est_lines": 0
               }
             ],
-            "module": "main CLI 入口与 --name 参数解析",
+            "module": "CLI 解析层",
             "module_id": "M2",
             "role": "测试",
             "priority": "P0",
@@ -6354,20 +6428,28 @@
               "T7"
             ],
             "acceptance": [
-              "以子进程执行 `python hello.py --name 张三`，stdout 为一行 `Hello, 张三!`，退出码为 0",
-              "以子进程执行 `python hello.py`（不带 --name），stdout 为一行 `Hello, World!`，退出码为 0",
-              "以子进程执行 `python hello.py --name \"\"`，stdout 为一行 `Hello, World!`，退出码为 0",
-              "CLI 输出内容与同参数直接调用 greet 得到的返回值一致（逐字符比对）"
+              "执行 `--help`，退出码为 0，输出包含 `convert` 与 `stats` 的用法文本。",
+              "执行 `convert 25 C F`，退出码为 0，stdout 包含 `77.00`。",
+              "执行 `convert 10 km mile`，退出码为 0，stdout 包含 `6.21`；执行 `convert 5 kg lb`，退出码为 0，stdout 包含 `11.02`。",
+              "执行 `stats 1 2 3 4`，退出码为 0，输出中可观察到均值 2.5、中位数 2.5、极差 3.0 三个数值（允许两位小数展示，标签与顺序待冻结）。",
+              "执行 `stats`（无数字参数），退出码非 0，stdout 或 stderr 包含中文错误提示。",
+              "执行 `convert 1 X m`，退出码非 0，stdout 或 stderr 包含中文错误提示，且不出现未捕获异常的 Python traceback。",
+              "执行 `convert abc C F` 或 `convert 1 C kg`，退出码非 0，stdout 或 stderr 包含中文错误提示。",
+              "在空临时目录执行正常命令后，目录内不新增文件；命令不读取配置文件、不访问网络（文件行为可直接观察，网络行为通过代码审查或无网络依赖确认）。"
             ],
             "acceptance_sources": [
-              "SP12/M2/acceptance/1",
-              "SP12/M2/acceptance/2",
-              "SP12/M2/acceptance/3",
-              "SP12/M2/acceptance/4"
+              "SP14/M2/acceptance/1",
+              "SP14/M2/acceptance/2",
+              "SP14/M2/acceptance/3",
+              "SP14/M2/acceptance/4",
+              "SP14/M2/acceptance/5",
+              "SP14/M2/acceptance/6",
+              "SP14/M2/acceptance/7",
+              "SP14/M2/acceptance/8"
             ],
-            "spec_ref": "SP12/M2",
+            "spec_ref": "SP14/M2",
             "spec_revision": 1,
-            "spec_hash": "8ec5ded73122d03a5400ffe65e4bbb5d29408a07ca28c61039d67c61e538d41f",
+            "spec_hash": "aa6c69ac17acac67e5a0b82535e617e6ccfb7c9ece610d0416d0815392cb2a46",
             "kind": "verification",
             "out_schema": "test-v1",
             "project_type": "python_service",
@@ -6378,23 +6460,23 @@
             "max_rollbacks": 3,
             "part": "test",
             "source": {
-              "spec_id": "SP12",
+              "spec_id": "SP14",
               "revision": 1,
               "module_id": "M2",
-              "module_name": "main CLI 入口与 --name 参数解析"
+              "module_name": "CLI 解析层"
             }
           },
           {
             "id": "T9",
-            "title": "「main CLI 入口与 --name 参数解析」代码评审",
+            "title": "「CLI 解析层」代码评审",
             "phase": "评审",
             "phase_id": "P4",
             "level": 2,
-            "what": "对照验收条款评审「main CLI 入口与 --name 参数解析」的实现，给出问题清单与结论",
+            "what": "对照验收条款评审「CLI 解析层」的实现，给出问题清单与结论",
             "how": "读实现与测试，检查重复逻辑/异常处理/硬编码/越界；阻塞问题必须列出",
             "files": [],
             "steps": [],
-            "module": "main CLI 入口与 --name 参数解析",
+            "module": "CLI 解析层",
             "module_id": "M2",
             "role": "评审",
             "priority": "P0",
@@ -6403,20 +6485,28 @@
               "T8"
             ],
             "acceptance": [
-              "以子进程执行 `python hello.py --name 张三`，stdout 为一行 `Hello, 张三!`，退出码为 0",
-              "以子进程执行 `python hello.py`（不带 --name），stdout 为一行 `Hello, World!`，退出码为 0",
-              "以子进程执行 `python hello.py --name \"\"`，stdout 为一行 `Hello, World!`，退出码为 0",
-              "CLI 输出内容与同参数直接调用 greet 得到的返回值一致（逐字符比对）"
+              "执行 `--help`，退出码为 0，输出包含 `convert` 与 `stats` 的用法文本。",
+              "执行 `convert 25 C F`，退出码为 0，stdout 包含 `77.00`。",
+              "执行 `convert 10 km mile`，退出码为 0，stdout 包含 `6.21`；执行 `convert 5 kg lb`，退出码为 0，stdout 包含 `11.02`。",
+              "执行 `stats 1 2 3 4`，退出码为 0，输出中可观察到均值 2.5、中位数 2.5、极差 3.0 三个数值（允许两位小数展示，标签与顺序待冻结）。",
+              "执行 `stats`（无数字参数），退出码非 0，stdout 或 stderr 包含中文错误提示。",
+              "执行 `convert 1 X m`，退出码非 0，stdout 或 stderr 包含中文错误提示，且不出现未捕获异常的 Python traceback。",
+              "执行 `convert abc C F` 或 `convert 1 C kg`，退出码非 0，stdout 或 stderr 包含中文错误提示。",
+              "在空临时目录执行正常命令后，目录内不新增文件；命令不读取配置文件、不访问网络（文件行为可直接观察，网络行为通过代码审查或无网络依赖确认）。"
             ],
             "acceptance_sources": [
-              "SP12/M2/acceptance/1",
-              "SP12/M2/acceptance/2",
-              "SP12/M2/acceptance/3",
-              "SP12/M2/acceptance/4"
+              "SP14/M2/acceptance/1",
+              "SP14/M2/acceptance/2",
+              "SP14/M2/acceptance/3",
+              "SP14/M2/acceptance/4",
+              "SP14/M2/acceptance/5",
+              "SP14/M2/acceptance/6",
+              "SP14/M2/acceptance/7",
+              "SP14/M2/acceptance/8"
             ],
-            "spec_ref": "SP12/M2",
+            "spec_ref": "SP14/M2",
             "spec_revision": 1,
-            "spec_hash": "8ec5ded73122d03a5400ffe65e4bbb5d29408a07ca28c61039d67c61e538d41f",
+            "spec_hash": "aa6c69ac17acac67e5a0b82535e617e6ccfb7c9ece610d0416d0815392cb2a46",
             "kind": "review",
             "out_schema": "review-v1",
             "project_type": "python_service",
@@ -6424,742 +6514,14 @@
             "test_runner": "pytest",
             "part": "review",
             "source": {
-              "spec_id": "SP12",
+              "spec_id": "SP14",
               "revision": 1,
               "module_id": "M2",
-              "module_name": "main CLI 入口与 --name 参数解析"
+              "module_name": "CLI 解析层"
             }
           },
           {
             "id": "T10",
-            "title": "「单文件交付与运行约束」方案与接口设计",
-            "phase": "设计",
-            "phase_id": "P1",
-            "level": 2,
-            "what": "给出「单文件交付与运行约束」的接口、数据结构与错误码约定",
-            "how": "写 docs/design-m3.md：接口表、字段表、异常分支",
-            "files": [
-              "docs/design-m3.md"
-            ],
-            "steps": [
-              {
-                "title": "约定「保证脚本位于项目根目录、零第三方依赖、无需安装即可直接执行」的接口与字段",
-                "how": "写 docs/design-m3.md：请求/响应字段、类型、必填项",
-                "file": "docs/design-m3.md",
-                "assertion": "字段与规格一致，无遗漏"
-              },
-              {
-                "title": "定义错误处理与返回结构",
-                "how": "写 docs/design-m3.md：成功/参数错误/冲突/未授权各自的码与体",
-                "file": "docs/design-m3.md",
-                "assertion": "每个失败分支都有唯一错误码"
-              },
-              {
-                "title": "对齐 2 条验收条款",
-                "how": "逐条标注由哪个接口或字段满足，缺口单列"
-              }
-            ],
-            "module": "单文件交付与运行约束",
-            "module_id": "M3",
-            "role": "架构师",
-            "priority": "P0",
-            "estimate": 2,
-            "depends_on": [
-              "T1"
-            ],
-            "acceptance": [
-              "输出接口与数据结构说明",
-              "与规格验收条款逐条对齐"
-            ],
-            "acceptance_sources": [
-              "SP12/M3/derived/design",
-              "SP12/M3/acceptance"
-            ],
-            "spec_ref": "SP12/M3",
-            "spec_revision": 1,
-            "spec_hash": "8ec5ded73122d03a5400ffe65e4bbb5d29408a07ca28c61039d67c61e538d41f",
-            "kind": "design",
-            "out_schema": "design-v1",
-            "project_type": "python_service",
-            "language": "python",
-            "test_runner": "pytest",
-            "part": "skeleton",
-            "source": {
-              "spec_id": "SP12",
-              "revision": 1,
-              "module_id": "M3",
-              "module_name": "单文件交付与运行约束"
-            }
-          },
-          {
-            "id": "T11",
-            "title": "「单文件交付与运行约束」功能实现",
-            "phase": "编码",
-            "phase_id": "P2",
-            "level": 2,
-            "what": "交付「单文件交付与运行约束」的可运行实现：保证脚本位于项目根目录、零第三方依赖、无需安装即可直接执行；满足 4 条验收（项目根目录存在文件 hello.py；在项目根目录执行 `python hello.py --na）",
-            "how": "Python 标准库实现：models.py 放数据模型与校验，service.py 放业务逻辑与接口路由，不引第三方依赖；完成后按验收条款逐条自查，测试留给后面的测试节点",
-            "files": [
-              "src/m3/models.py",
-              "src/m3/service.py",
-              "src/api/m3.py",
-              "src/m3/storage.py"
-            ],
-            "steps": [
-              {
-                "title": "定义文件的数据结构",
-                "how": "写 src/m3/models.py：数据类 + 字段校验",
-                "file": "src/m3/models.py",
-                "symbols": [
-                  "class File",
-                  "validate_file()"
-                ],
-                "assertion": "字段与规格一致，非法输入被拒",
-                "est_lines": 25
-              },
-              {
-                "title": "保证脚本位于项目根目录、零第三方依赖、无需安装即可直接执行",
-                "how": "写 src/m3/service.py：把这条行为落成函数，入参、返回值、失败分支写清楚",
-                "file": "src/m3/service.py",
-                "symbols": [],
-                "assertion": "保证脚本位于项目根目录、零第三方依赖、无需安装即可直接执行",
-                "est_lines": 25
-              },
-              {
-                "title": "接通文件的调用入口",
-                "how": "写 src/api/m3.py：入参校验 → 调服务 → 统一返回体",
-                "file": "src/api/m3.py",
-                "symbols": [
-                  "POST /api/files"
-                ],
-                "assertion": "成功与失败两类返回结构一致",
-                "est_lines": 30
-              },
-              {
-                "title": "实现 save_file()",
-                "how": "白名单 + 大小上限（同时满足约束：交付物为项目根目录下的单文件 hello.py）",
-                "file": "src/m3/storage.py",
-                "symbols": [
-                  "save_file()"
-                ],
-                "assertion": "类型与大小被校验",
-                "est_lines": 15
-              }
-            ],
-            "module": "单文件交付与运行约束",
-            "module_id": "M3",
-            "role": "后端",
-            "priority": "P0",
-            "estimate": 6,
-            "depends_on": [
-              "T10"
-            ],
-            "acceptance": [
-              "项目根目录存在文件 hello.py",
-              "在项目根目录执行 `python hello.py --name 张三` 无需任何安装步骤即可成功运行",
-              "hello.py 中不存在任何第三方库的 import 语句（仅标准库）",
-              "在断网环境中执行 `python hello.py --name 张三` 仍输出 `Hello, 张三!` 且退出码为 0"
-            ],
-            "acceptance_sources": [
-              "SP12/M3/acceptance/1",
-              "SP12/M3/acceptance/2",
-              "SP12/M3/acceptance/3",
-              "SP12/M3/acceptance/4"
-            ],
-            "spec_ref": "SP12/M3",
-            "spec_revision": 1,
-            "spec_hash": "8ec5ded73122d03a5400ffe65e4bbb5d29408a07ca28c61039d67c61e538d41f",
-            "kind": "implementation",
-            "out_schema": "code-result-v1",
-            "project_type": "python_service",
-            "language": "python",
-            "test_runner": "pytest",
-            "part": "feature",
-            "source": {
-              "spec_id": "SP12",
-              "revision": 1,
-              "module_id": "M3",
-              "module_name": "单文件交付与运行约束"
-            }
-          },
-          {
-            "id": "T12",
-            "title": "「单文件交付与运行约束」单元测试与回归",
-            "phase": "测试",
-            "phase_id": "P3",
-            "level": 2,
-            "what": "为「单文件交付与运行约束」补用例并跑通：正常 / 边界 / 异常",
-            "how": "pytest：tests/test_m3.py，命令 python -m pytest -q",
-            "files": [
-              "tests/test_m3.py"
-            ],
-            "steps": [
-              {
-                "title": "用例 AC-1：项目根目录存在文件 hello.py",
-                "how": "写 tests/test_m3.py::test_ac1_case，上方标注 # acceptance: AC-1，只断言这一条",
-                "file": "tests/test_m3.py",
-                "symbols": [
-                  "test_ac1_case()"
-                ],
-                "acceptance_id": "AC-1",
-                "assertion": "项目根目录存在文件 hello.py",
-                "est_lines": 12
-              },
-              {
-                "title": "用例 AC-2：在项目根目录执行 `python hello.py --name 张三` 无需…",
-                "how": "写 tests/test_m3.py::test_ac2_case，上方标注 # acceptance: AC-2，只断言这一条",
-                "file": "tests/test_m3.py",
-                "symbols": [
-                  "test_ac2_case()"
-                ],
-                "acceptance_id": "AC-2",
-                "assertion": "在项目根目录执行 `python hello.py --name 张三` 无需任何安装步骤即可成功运行",
-                "est_lines": 12
-              },
-              {
-                "title": "用例 AC-3：hello.py 中不存在任何第三方库的 import 语句（仅标准库）",
-                "how": "写 tests/test_m3.py::test_ac3_case，上方标注 # acceptance: AC-3，只断言这一条",
-                "file": "tests/test_m3.py",
-                "symbols": [
-                  "test_ac3_case()"
-                ],
-                "acceptance_id": "AC-3",
-                "assertion": "hello.py 中不存在任何第三方库的 import 语句（仅标准库）",
-                "est_lines": 12
-              },
-              {
-                "title": "用例 AC-4：在断网环境中执行 `python hello.py --name 张三` 仍输…",
-                "how": "写 tests/test_m3.py::test_ac4_case，上方标注 # acceptance: AC-4，只断言这一条",
-                "file": "tests/test_m3.py",
-                "symbols": [
-                  "test_ac4_case()"
-                ],
-                "acceptance_id": "AC-4",
-                "assertion": "在断网环境中执行 `python hello.py --name 张三` 仍输出 `Hello, 张三!` 且退出码为 0",
-                "est_lines": 12
-              },
-              {
-                "title": "运行测试并记录证据",
-                "how": "python -m pytest -q，把通过/失败/跳过数写进产物",
-                "file": "tests/test_m3.py",
-                "symbols": [],
-                "assertion": "退出码 0 且用例数大于 0",
-                "est_lines": 0
-              }
-            ],
-            "module": "单文件交付与运行约束",
-            "module_id": "M3",
-            "role": "测试",
-            "priority": "P0",
-            "estimate": 2,
-            "depends_on": [
-              "T11"
-            ],
-            "acceptance": [
-              "项目根目录存在文件 hello.py",
-              "在项目根目录执行 `python hello.py --name 张三` 无需任何安装步骤即可成功运行",
-              "hello.py 中不存在任何第三方库的 import 语句（仅标准库）",
-              "在断网环境中执行 `python hello.py --name 张三` 仍输出 `Hello, 张三!` 且退出码为 0"
-            ],
-            "acceptance_sources": [
-              "SP12/M3/acceptance/1",
-              "SP12/M3/acceptance/2",
-              "SP12/M3/acceptance/3",
-              "SP12/M3/acceptance/4"
-            ],
-            "spec_ref": "SP12/M3",
-            "spec_revision": 1,
-            "spec_hash": "8ec5ded73122d03a5400ffe65e4bbb5d29408a07ca28c61039d67c61e538d41f",
-            "kind": "verification",
-            "out_schema": "test-v1",
-            "project_type": "python_service",
-            "language": "python",
-            "test_runner": "pytest",
-            "test_review_required": true,
-            "test_timeout": 60,
-            "max_rollbacks": 3,
-            "part": "test",
-            "source": {
-              "spec_id": "SP12",
-              "revision": 1,
-              "module_id": "M3",
-              "module_name": "单文件交付与运行约束"
-            }
-          },
-          {
-            "id": "T13",
-            "title": "「单文件交付与运行约束」代码评审",
-            "phase": "评审",
-            "phase_id": "P4",
-            "level": 2,
-            "what": "对照验收条款评审「单文件交付与运行约束」的实现，给出问题清单与结论",
-            "how": "读实现与测试，检查重复逻辑/异常处理/硬编码/越界；阻塞问题必须列出",
-            "files": [],
-            "steps": [],
-            "module": "单文件交付与运行约束",
-            "module_id": "M3",
-            "role": "评审",
-            "priority": "P0",
-            "estimate": 1,
-            "depends_on": [
-              "T12"
-            ],
-            "acceptance": [
-              "项目根目录存在文件 hello.py",
-              "在项目根目录执行 `python hello.py --name 张三` 无需任何安装步骤即可成功运行",
-              "hello.py 中不存在任何第三方库的 import 语句（仅标准库）",
-              "在断网环境中执行 `python hello.py --name 张三` 仍输出 `Hello, 张三!` 且退出码为 0"
-            ],
-            "acceptance_sources": [
-              "SP12/M3/acceptance/1",
-              "SP12/M3/acceptance/2",
-              "SP12/M3/acceptance/3",
-              "SP12/M3/acceptance/4"
-            ],
-            "spec_ref": "SP12/M3",
-            "spec_revision": 1,
-            "spec_hash": "8ec5ded73122d03a5400ffe65e4bbb5d29408a07ca28c61039d67c61e538d41f",
-            "kind": "review",
-            "out_schema": "review-v1",
-            "project_type": "python_service",
-            "language": "python",
-            "test_runner": "pytest",
-            "part": "review",
-            "source": {
-              "spec_id": "SP12",
-              "revision": 1,
-              "module_id": "M3",
-              "module_name": "单文件交付与运行约束"
-            }
-          },
-          {
-            "id": "T14",
-            "title": "「可导入性与纯逻辑/IO 切分」功能实现",
-            "phase": "编码",
-            "phase_id": "P2",
-            "level": 2,
-            "what": "交付「可导入性与纯逻辑/IO 切分」的可运行实现：保证模块可被测试代码与其它代码直接导入而不触发命令行行为；满足 3 条验收（执行 `python -c \"import hello\"` ；执行 `python -c \"import hello; p）",
-            "how": "Python 标准库实现：models.py 放数据模型与校验，service.py 放业务逻辑与接口路由，不引第三方依赖；完成后按验收条款逐条自查，测试留给后面的测试节点",
-            "files": [
-              "src/m4/models.py",
-              "src/m4/service.py"
-            ],
-            "steps": [
-              {
-                "title": "搭可导入性与纯逻辑/IO 切分的页面结构",
-                "how": "写 src/m4/models.py：骨架、空态、加载态",
-                "file": "src/m4/models.py",
-                "symbols": [],
-                "assertion": "页面能打开且结构完整",
-                "est_lines": 40
-              },
-              {
-                "title": "接可导入性与纯逻辑/IO 切分的数据与交互",
-                "how": "写 src/m4/service.py：渲染、事件、异常提示",
-                "file": "src/m4/service.py",
-                "symbols": [],
-                "assertion": "交互有反馈，异常态可见",
-                "est_lines": 40
-              },
-              {
-                "title": "实现 import_rows()",
-                "how": "逐行校验后入库（同时满足约束：纯逻辑（greet）与 IO/CLI（main）必须分离，…）",
-                "file": "src/m4/service.py",
-                "symbols": [
-                  "import_rows()",
-                  "export_rows()"
-                ],
-                "assertion": "格式错误有明确提示",
-                "est_lines": 15
-              }
-            ],
-            "module": "可导入性与纯逻辑/IO 切分",
-            "module_id": "M4",
-            "role": "测试",
-            "priority": "P1",
-            "estimate": 4,
-            "depends_on": [
-              "T1"
-            ],
-            "acceptance": [
-              "执行 `python -c \"import hello\"` 的退出码为 0 且标准输出为空",
-              "执行 `python -c \"import hello; print(hello.greet('张三'))\"` 输出 `Hello, 张三!`",
-              "导入 hello 后，属性 greet 与 main 均可访问（AttributeError 不出现）"
-            ],
-            "acceptance_sources": [
-              "SP12/M4/acceptance/1",
-              "SP12/M4/acceptance/2",
-              "SP12/M4/acceptance/3"
-            ],
-            "spec_ref": "SP12/M4",
-            "spec_revision": 1,
-            "spec_hash": "8ec5ded73122d03a5400ffe65e4bbb5d29408a07ca28c61039d67c61e538d41f",
-            "kind": "implementation",
-            "out_schema": "code-result-v1",
-            "project_type": "python_service",
-            "language": "python",
-            "test_runner": "pytest",
-            "part": "feature",
-            "source": {
-              "spec_id": "SP12",
-              "revision": 1,
-              "module_id": "M4",
-              "module_name": "可导入性与纯逻辑/IO 切分"
-            }
-          },
-          {
-            "id": "T15",
-            "title": "「可导入性与纯逻辑/IO 切分」单元测试与回归",
-            "phase": "测试",
-            "phase_id": "P3",
-            "level": 2,
-            "what": "为「可导入性与纯逻辑/IO 切分」补用例并跑通：正常 / 边界 / 异常",
-            "how": "pytest：tests/test_m4.py，命令 python -m pytest -q",
-            "files": [
-              "tests/test_m4.py"
-            ],
-            "steps": [
-              {
-                "title": "用例 AC-1：执行 `python -c \"import hello\"` 的退出码为 0 且…",
-                "how": "写 tests/test_m4.py::test_ac1_case，上方标注 # acceptance: AC-1，只断言这一条",
-                "file": "tests/test_m4.py",
-                "symbols": [
-                  "test_ac1_case()"
-                ],
-                "acceptance_id": "AC-1",
-                "assertion": "执行 `python -c \"import hello\"` 的退出码为 0 且标准输出为空",
-                "est_lines": 12
-              },
-              {
-                "title": "用例 AC-2：执行 `python -c \"import hello; print(hell…",
-                "how": "写 tests/test_m4.py::test_ac2_case，上方标注 # acceptance: AC-2，只断言这一条",
-                "file": "tests/test_m4.py",
-                "symbols": [
-                  "test_ac2_case()"
-                ],
-                "acceptance_id": "AC-2",
-                "assertion": "执行 `python -c \"import hello; print(hello.greet('张三'))\"` 输出 `Hello, 张三!`",
-                "est_lines": 12
-              },
-              {
-                "title": "用例 AC-3：导入 hello 后，属性 greet 与 main 均可访问（Attribu…",
-                "how": "写 tests/test_m4.py::test_ac3_case，上方标注 # acceptance: AC-3，只断言这一条",
-                "file": "tests/test_m4.py",
-                "symbols": [
-                  "test_ac3_case()"
-                ],
-                "acceptance_id": "AC-3",
-                "assertion": "导入 hello 后，属性 greet 与 main 均可访问（AttributeError 不出现）",
-                "est_lines": 12
-              },
-              {
-                "title": "运行测试并记录证据",
-                "how": "python -m pytest -q，把通过/失败/跳过数写进产物",
-                "file": "tests/test_m4.py",
-                "symbols": [],
-                "assertion": "退出码 0 且用例数大于 0",
-                "est_lines": 0
-              }
-            ],
-            "module": "可导入性与纯逻辑/IO 切分",
-            "module_id": "M4",
-            "role": "测试",
-            "priority": "P1",
-            "estimate": 2,
-            "depends_on": [
-              "T14"
-            ],
-            "acceptance": [
-              "执行 `python -c \"import hello\"` 的退出码为 0 且标准输出为空",
-              "执行 `python -c \"import hello; print(hello.greet('张三'))\"` 输出 `Hello, 张三!`",
-              "导入 hello 后，属性 greet 与 main 均可访问（AttributeError 不出现）"
-            ],
-            "acceptance_sources": [
-              "SP12/M4/acceptance/1",
-              "SP12/M4/acceptance/2",
-              "SP12/M4/acceptance/3"
-            ],
-            "spec_ref": "SP12/M4",
-            "spec_revision": 1,
-            "spec_hash": "8ec5ded73122d03a5400ffe65e4bbb5d29408a07ca28c61039d67c61e538d41f",
-            "kind": "verification",
-            "out_schema": "test-v1",
-            "project_type": "python_service",
-            "language": "python",
-            "test_runner": "pytest",
-            "test_review_required": true,
-            "test_timeout": 60,
-            "max_rollbacks": 3,
-            "part": "test",
-            "source": {
-              "spec_id": "SP12",
-              "revision": 1,
-              "module_id": "M4",
-              "module_name": "可导入性与纯逻辑/IO 切分"
-            }
-          },
-          {
-            "id": "T16",
-            "title": "「可导入性与纯逻辑/IO 切分」代码评审",
-            "phase": "评审",
-            "phase_id": "P4",
-            "level": 2,
-            "what": "对照验收条款评审「可导入性与纯逻辑/IO 切分」的实现，给出问题清单与结论",
-            "how": "读实现与测试，检查重复逻辑/异常处理/硬编码/越界；阻塞问题必须列出",
-            "files": [],
-            "steps": [],
-            "module": "可导入性与纯逻辑/IO 切分",
-            "module_id": "M4",
-            "role": "评审",
-            "priority": "P1",
-            "estimate": 1,
-            "depends_on": [
-              "T15"
-            ],
-            "acceptance": [
-              "执行 `python -c \"import hello\"` 的退出码为 0 且标准输出为空",
-              "执行 `python -c \"import hello; print(hello.greet('张三'))\"` 输出 `Hello, 张三!`",
-              "导入 hello 后，属性 greet 与 main 均可访问（AttributeError 不出现）"
-            ],
-            "acceptance_sources": [
-              "SP12/M4/acceptance/1",
-              "SP12/M4/acceptance/2",
-              "SP12/M4/acceptance/3"
-            ],
-            "spec_ref": "SP12/M4",
-            "spec_revision": 1,
-            "spec_hash": "8ec5ded73122d03a5400ffe65e4bbb5d29408a07ca28c61039d67c61e538d41f",
-            "kind": "review",
-            "out_schema": "review-v1",
-            "project_type": "python_service",
-            "language": "python",
-            "test_runner": "pytest",
-            "part": "review",
-            "source": {
-              "spec_id": "SP12",
-              "revision": 1,
-              "module_id": "M4",
-              "module_name": "可导入性与纯逻辑/IO 切分"
-            }
-          },
-          {
-            "id": "T17",
-            "title": "「自动化测试用例集」功能实现",
-            "phase": "编码",
-            "phase_id": "P2",
-            "level": 2,
-            "what": "交付「自动化测试用例集」的可运行实现：把已确认的用例矩阵固化为可重复运行的自动化测试；满足 4 条验收（测试用例至少覆盖：greet(None)、greet(\"\")；测试用例对 CLI 同时断言 stdout 内容与退出码）",
-            "how": "Python 标准库实现：models.py 放数据模型与校验，service.py 放业务逻辑与接口路由，不引第三方依赖；完成后按验收条款逐条自查，测试留给后面的测试节点",
-            "files": [
-              "src/m5/models.py",
-              "src/m5/service.py"
-            ],
-            "steps": [
-              {
-                "title": "搭自动化测试用例集的页面结构",
-                "how": "写 src/m5/models.py：骨架、空态、加载态",
-                "file": "src/m5/models.py",
-                "symbols": [],
-                "assertion": "页面能打开且结构完整",
-                "est_lines": 40
-              },
-              {
-                "title": "接自动化测试用例集的数据与交互",
-                "how": "写 src/m5/service.py：渲染、事件、异常提示",
-                "file": "src/m5/service.py",
-                "symbols": [],
-                "assertion": "交互有反馈，异常态可见",
-                "est_lines": 40
-              }
-            ],
-            "module": "自动化测试用例集",
-            "module_id": "M5",
-            "role": "测试",
-            "priority": "P1",
-            "estimate": 4,
-            "depends_on": [
-              "T1"
-            ],
-            "acceptance": [
-              "测试用例至少覆盖：greet(None)、greet(\"\")、greet(\"张三\")、CLI 无参数、CLI 带 --name 张三",
-              "测试用例对 CLI 同时断言 stdout 内容与退出码",
-              "在无第三方依赖的 Python 3 环境中用单条命令运行全部测试，结果全部通过",
-              "任一断言失败时，测试命令以非零退出码结束"
-            ],
-            "acceptance_sources": [
-              "SP12/M5/acceptance/1",
-              "SP12/M5/acceptance/2",
-              "SP12/M5/acceptance/3",
-              "SP12/M5/acceptance/4"
-            ],
-            "spec_ref": "SP12/M5",
-            "spec_revision": 1,
-            "spec_hash": "8ec5ded73122d03a5400ffe65e4bbb5d29408a07ca28c61039d67c61e538d41f",
-            "kind": "implementation",
-            "out_schema": "code-result-v1",
-            "project_type": "python_service",
-            "language": "python",
-            "test_runner": "pytest",
-            "part": "feature",
-            "source": {
-              "spec_id": "SP12",
-              "revision": 1,
-              "module_id": "M5",
-              "module_name": "自动化测试用例集"
-            }
-          },
-          {
-            "id": "T18",
-            "title": "「自动化测试用例集」单元测试与回归",
-            "phase": "测试",
-            "phase_id": "P3",
-            "level": 2,
-            "what": "为「自动化测试用例集」补用例并跑通：正常 / 边界 / 异常",
-            "how": "pytest：tests/test_m5.py，命令 python -m pytest -q",
-            "files": [
-              "tests/test_m5.py"
-            ],
-            "steps": [
-              {
-                "title": "用例 AC-1：测试用例至少覆盖：greet(None)、greet(\"\")、greet(\"张…",
-                "how": "写 tests/test_m5.py::test_ac1_case，上方标注 # acceptance: AC-1，只断言这一条",
-                "file": "tests/test_m5.py",
-                "symbols": [
-                  "test_ac1_case()"
-                ],
-                "acceptance_id": "AC-1",
-                "assertion": "测试用例至少覆盖：greet(None)、greet(\"\")、greet(\"张三\")、CLI 无参数、CLI 带 --name 张三",
-                "est_lines": 12
-              },
-              {
-                "title": "用例 AC-2：测试用例对 CLI 同时断言 stdout 内容与退出码",
-                "how": "写 tests/test_m5.py::test_ac2_case，上方标注 # acceptance: AC-2，只断言这一条",
-                "file": "tests/test_m5.py",
-                "symbols": [
-                  "test_ac2_case()"
-                ],
-                "acceptance_id": "AC-2",
-                "assertion": "测试用例对 CLI 同时断言 stdout 内容与退出码",
-                "est_lines": 12
-              },
-              {
-                "title": "用例 AC-3：在无第三方依赖的 Python 3 环境中用单条命令运行全部测试，结果全部通过",
-                "how": "写 tests/test_m5.py::test_ac3_case，上方标注 # acceptance: AC-3，只断言这一条",
-                "file": "tests/test_m5.py",
-                "symbols": [
-                  "test_ac3_case()"
-                ],
-                "acceptance_id": "AC-3",
-                "assertion": "在无第三方依赖的 Python 3 环境中用单条命令运行全部测试，结果全部通过",
-                "est_lines": 12
-              },
-              {
-                "title": "用例 AC-4：任一断言失败时，测试命令以非零退出码结束",
-                "how": "写 tests/test_m5.py::test_ac4_case，上方标注 # acceptance: AC-4，只断言这一条",
-                "file": "tests/test_m5.py",
-                "symbols": [
-                  "test_ac4_case()"
-                ],
-                "acceptance_id": "AC-4",
-                "assertion": "任一断言失败时，测试命令以非零退出码结束",
-                "est_lines": 12
-              },
-              {
-                "title": "运行测试并记录证据",
-                "how": "python -m pytest -q，把通过/失败/跳过数写进产物",
-                "file": "tests/test_m5.py",
-                "symbols": [],
-                "assertion": "退出码 0 且用例数大于 0",
-                "est_lines": 0
-              }
-            ],
-            "module": "自动化测试用例集",
-            "module_id": "M5",
-            "role": "测试",
-            "priority": "P1",
-            "estimate": 2,
-            "depends_on": [
-              "T17"
-            ],
-            "acceptance": [
-              "测试用例至少覆盖：greet(None)、greet(\"\")、greet(\"张三\")、CLI 无参数、CLI 带 --name 张三",
-              "测试用例对 CLI 同时断言 stdout 内容与退出码",
-              "在无第三方依赖的 Python 3 环境中用单条命令运行全部测试，结果全部通过",
-              "任一断言失败时，测试命令以非零退出码结束"
-            ],
-            "acceptance_sources": [
-              "SP12/M5/acceptance/1",
-              "SP12/M5/acceptance/2",
-              "SP12/M5/acceptance/3",
-              "SP12/M5/acceptance/4"
-            ],
-            "spec_ref": "SP12/M5",
-            "spec_revision": 1,
-            "spec_hash": "8ec5ded73122d03a5400ffe65e4bbb5d29408a07ca28c61039d67c61e538d41f",
-            "kind": "verification",
-            "out_schema": "test-v1",
-            "project_type": "python_service",
-            "language": "python",
-            "test_runner": "pytest",
-            "test_review_required": true,
-            "test_timeout": 60,
-            "max_rollbacks": 3,
-            "part": "test",
-            "source": {
-              "spec_id": "SP12",
-              "revision": 1,
-              "module_id": "M5",
-              "module_name": "自动化测试用例集"
-            }
-          },
-          {
-            "id": "T19",
-            "title": "「自动化测试用例集」代码评审",
-            "phase": "评审",
-            "phase_id": "P4",
-            "level": 2,
-            "what": "对照验收条款评审「自动化测试用例集」的实现，给出问题清单与结论",
-            "how": "读实现与测试，检查重复逻辑/异常处理/硬编码/越界；阻塞问题必须列出",
-            "files": [],
-            "steps": [],
-            "module": "自动化测试用例集",
-            "module_id": "M5",
-            "role": "评审",
-            "priority": "P1",
-            "estimate": 1,
-            "depends_on": [
-              "T18"
-            ],
-            "acceptance": [
-              "测试用例至少覆盖：greet(None)、greet(\"\")、greet(\"张三\")、CLI 无参数、CLI 带 --name 张三",
-              "测试用例对 CLI 同时断言 stdout 内容与退出码",
-              "在无第三方依赖的 Python 3 环境中用单条命令运行全部测试，结果全部通过",
-              "任一断言失败时，测试命令以非零退出码结束"
-            ],
-            "acceptance_sources": [
-              "SP12/M5/acceptance/1",
-              "SP12/M5/acceptance/2",
-              "SP12/M5/acceptance/3",
-              "SP12/M5/acceptance/4"
-            ],
-            "spec_ref": "SP12/M5",
-            "spec_revision": 1,
-            "spec_hash": "8ec5ded73122d03a5400ffe65e4bbb5d29408a07ca28c61039d67c61e538d41f",
-            "kind": "review",
-            "out_schema": "review-v1",
-            "project_type": "python_service",
-            "language": "python",
-            "test_runner": "pytest",
-            "part": "review",
-            "source": {
-              "spec_id": "SP12",
-              "revision": 1,
-              "module_id": "M5",
-              "module_name": "自动化测试用例集"
-            }
-          },
-          {
-            "id": "T20",
             "title": "集成联调与整体验收",
             "phase": "测试",
             "phase_id": "P3",
@@ -7190,36 +6552,39 @@
             "estimate": 2,
             "depends_on": [
               "T5",
-              "T9",
-              "T13",
-              "T16",
-              "T19"
+              "T9"
             ],
             "acceptance": [
               "端到端跑通主流程",
               "回归既有功能无退化",
-              "交付物为项目根目录下的单文件 hello.py",
-              "运行环境为 Python 3",
-              "只使用 Python 3 标准库，不新增任何第三方依赖",
-              "运行期不联网",
-              "「空」仅指 None 与空字符串两种取值，不扩展到其它边界",
-              "契约按最小语义定死，实现不增加兜底分支",
-              "纯逻辑（greet）与 IO/CLI（main）必须分离，模块可导入且导入无副作用"
+              "Python 3，仅使用标准库（明确允许 argparse、statistics），不新增第三方依赖。",
+              "不读写业务文件、不读配置文件、不联网、不起服务。",
+              "单位范围：温度 C/F 互转；长度 km/mile 互转；重量 kg/lb 互转。",
+              "单位不支持或数值非法时输出中文提示，退出码非 0。",
+              "换算结果保留两位小数。",
+              "stats 输入为空时报错。",
+              "核心换算与统计写成纯函数。",
+              "单元测试使用 unittest，覆盖正常、边界（0、负数）、异常（非法单位）三类。",
+              "不做 GUI/Web、多语言、历史记录、收藏、配置文件、汇率等外部数据。",
+              "模块按 CLI 解析层与纯函数层两层切分，纯函数层优先实现。"
             ],
             "acceptance_sources": [
-              "SP12/derived/integration-e2e",
-              "SP12/derived/integration-regression",
-              "SP12/constraints/1",
-              "SP12/constraints/2",
-              "SP12/constraints/3",
-              "SP12/constraints/4",
-              "SP12/constraints/5",
-              "SP12/constraints/6",
-              "SP12/constraints/7"
+              "SP14/derived/integration-e2e",
+              "SP14/derived/integration-regression",
+              "SP14/constraints/1",
+              "SP14/constraints/2",
+              "SP14/constraints/3",
+              "SP14/constraints/4",
+              "SP14/constraints/5",
+              "SP14/constraints/6",
+              "SP14/constraints/7",
+              "SP14/constraints/8",
+              "SP14/constraints/9",
+              "SP14/constraints/10"
             ],
-            "spec_ref": "SP12",
+            "spec_ref": "SP14",
             "spec_revision": 1,
-            "spec_hash": "8ec5ded73122d03a5400ffe65e4bbb5d29408a07ca28c61039d67c61e538d41f",
+            "spec_hash": "aa6c69ac17acac67e5a0b82535e617e6ccfb7c9ece610d0416d0815392cb2a46",
             "kind": "integration",
             "out_schema": "test-v1",
             "project_type": "python_service",
@@ -7227,14 +6592,14 @@
             "test_runner": "pytest",
             "part": "integrate",
             "source": {
-              "spec_id": "SP12",
+              "spec_id": "SP14",
               "revision": 1,
               "module_id": "",
               "module_name": ""
             }
           },
           {
-            "id": "T21",
+            "id": "T11",
             "title": "交付清单与上线说明",
             "phase": "交付",
             "phase_id": "P5",
@@ -7264,17 +6629,17 @@
             "priority": "P1",
             "estimate": 1,
             "depends_on": [
-              "T20"
+              "T10"
             ],
             "acceptance": [
               "启动方式、配置文件、遗留风险写清楚"
             ],
             "acceptance_sources": [
-              "SP12/derived/delivery"
+              "SP14/derived/delivery"
             ],
-            "spec_ref": "SP12",
+            "spec_ref": "SP14",
             "spec_revision": 1,
-            "spec_hash": "8ec5ded73122d03a5400ffe65e4bbb5d29408a07ca28c61039d67c61e538d41f",
+            "spec_hash": "aa6c69ac17acac67e5a0b82535e617e6ccfb7c9ece610d0416d0815392cb2a46",
             "kind": "delivery",
             "out_schema": "verify-v1",
             "project_type": "python_service",
@@ -7282,7 +6647,7 @@
             "test_runner": "pytest",
             "part": "delivery",
             "source": {
-              "spec_id": "SP12",
+              "spec_id": "SP14",
               "revision": 1,
               "module_id": "",
               "module_name": ""
@@ -7299,7 +6664,7 @@
             "name": "需求输入",
             "deps": [],
             "max_retries": 0,
-            "description": "在项目根目录交付单文件 Python 3 脚本 hello.py，纯标准库、不联网、无第三方依赖；提供纯逻辑函数 greet(name)（None 或空字符串返回 \"Hello, World!\"，非空返回 \"Hello, <名字>!\"）与 CLI 入口 main()（解析 --name，缺省按空名处理，正常退出码 0），并将纯逻辑与 IO 分离以保证可导入测试。",
+            "description": "面向单人单机终端的命令行小工具：提供 convert 单位换算（C/F、km/mile、kg/lb）与 stats 数字统计（均值、中位数、极差），基于 Python 3 标准库，核心逻辑为纯函数，错误中文提示并非零退出。",
             "part": "skeleton",
             "part_label": "工程骨架"
           },
@@ -7360,7 +6725,7 @@
             "out_schema": "code-result-v1",
             "task_id": "T1",
             "module": "",
-            "spec_ref": "SP12",
+            "spec_ref": "SP14",
             "priority": "P0",
             "estimate": 1,
             "acceptance": [
@@ -7368,29 +6733,29 @@
               "目录结构与模板、规格存放就位"
             ],
             "acceptance_sources": [
-              "SP12/derived/engineering-skeleton",
-              "SP12/derived/engineering-skeleton"
+              "SP14/derived/engineering-skeleton",
+              "SP14/derived/engineering-skeleton"
             ],
             "kind": "foundation",
             "part": "skeleton",
             "part_label": "工程骨架",
             "ai": "",
             "spec_revision": 1,
-            "spec_hash": "8ec5ded73122d03a5400ffe65e4bbb5d29408a07ca28c61039d67c61e538d41f"
+            "spec_hash": "aa6c69ac17acac67e5a0b82535e617e6ccfb7c9ece610d0416d0815392cb2a46"
           },
           {
             "id": "N6",
             "type": "agent",
             "role": "architect",
-            "name": "T2 「greet 纯逻辑函数」方案与接口设计",
+            "name": "T2 「纯函数层（换算与统计）」方案与接口设计",
             "deps": [
               "N5"
             ],
             "max_retries": 2,
             "out_schema": "design-v1",
             "task_id": "T2",
-            "module": "greet 纯逻辑函数",
-            "spec_ref": "SP12/M1",
+            "module": "纯函数层（换算与统计）",
+            "spec_ref": "SP14/M1",
             "priority": "P0",
             "estimate": 2,
             "acceptance": [
@@ -7398,88 +6763,104 @@
               "与规格验收条款逐条对齐"
             ],
             "acceptance_sources": [
-              "SP12/M1/derived/design",
-              "SP12/M1/acceptance"
+              "SP14/M1/derived/design",
+              "SP14/M1/acceptance"
             ],
             "kind": "design",
             "part": "skeleton",
             "part_label": "工程骨架",
             "ai": "",
             "spec_revision": 1,
-            "spec_hash": "8ec5ded73122d03a5400ffe65e4bbb5d29408a07ca28c61039d67c61e538d41f"
+            "spec_hash": "aa6c69ac17acac67e5a0b82535e617e6ccfb7c9ece610d0416d0815392cb2a46"
           },
           {
             "id": "N7",
             "type": "agent",
             "role": "coder",
-            "name": "T3 「greet 纯逻辑函数」功能实现",
+            "name": "T3 「纯函数层（换算与统计）」功能实现",
             "deps": [
               "N6",
-              "N26"
+              "N16"
             ],
             "max_retries": 2,
             "out_schema": "code-result-v1",
             "task_id": "T3",
-            "module": "greet 纯逻辑函数",
-            "spec_ref": "SP12/M1",
+            "module": "纯函数层（换算与统计）",
+            "spec_ref": "SP14/M1",
             "priority": "P0",
             "estimate": 6,
             "acceptance": [
-              "调用 greet(\"张三\") 返回字符串 \"Hello, 张三!\"",
-              "调用 greet(None) 返回 \"Hello, World!\"",
-              "调用 greet(\"\") 返回 \"Hello, World!\"",
-              "greet 的返回值通过 isinstance(result, str) 断言为字符串",
-              "调用 greet 时标准输出无任何内容（无 print 等 IO 副作用）"
+              "调用温度换算纯函数，输入 25、源单位 C、目标单位 F，返回数值经两位小数格式化后为 `77.00`。",
+              "调用温度换算纯函数，输入 -40、C、F，返回数值经两位小数格式化后为 `-40.00`；输入 0、C、F 时为 `32.00`。",
+              "调用长度换算纯函数，输入 10、km、mile，按 1 mile = 1.609344 km 计算，返回数值经两位小数格式化后为 `6.21`；输入 0 时为 `0.00`。",
+              "调用重量换算纯函数，输入 5、kg、lb，按 1 lb = 0.45359237 kg 计算，返回数值经两位小数格式化后为 `11.02`。",
+              "调用换算纯函数传入不支持的源单位或目标单位（如 X），抛出可被 CLI 层捕获的异常或返回错误结果（具体契约待冻结），不得静默返回 0 或原值。",
+              "调用统计纯函数，输入 [1,2,3,4]，均值等于 2.5、中位数等于 2.5、极差等于 3.0（允许浮点误差 1e-9）。",
+              "调用统计纯函数，输入 [-1,0,1]，均值等于 0.0、中位数等于 0.0、极差等于 2.0；输入 [5] 时均值等于中位数等于 5.0、极差等于 0.0。",
+              "调用统计纯函数，输入空列表时抛出异常或返回错误结果（具体契约待冻结），不得返回 0 或 NaN。",
+              "同一输入连续调用两次，结果一致；调用过程不产生 stdout/stderr 输出、不读写文件、不联网（通过 unittest.mock 或代码审查验证）。"
             ],
             "acceptance_sources": [
-              "SP12/M1/acceptance/1",
-              "SP12/M1/acceptance/2",
-              "SP12/M1/acceptance/3",
-              "SP12/M1/acceptance/4",
-              "SP12/M1/acceptance/5"
+              "SP14/M1/acceptance/1",
+              "SP14/M1/acceptance/2",
+              "SP14/M1/acceptance/3",
+              "SP14/M1/acceptance/4",
+              "SP14/M1/acceptance/5",
+              "SP14/M1/acceptance/6",
+              "SP14/M1/acceptance/7",
+              "SP14/M1/acceptance/8",
+              "SP14/M1/acceptance/9"
             ],
             "kind": "implementation",
             "part": "feature",
             "part_label": "功能实现",
             "ai": "",
             "spec_revision": 1,
-            "spec_hash": "8ec5ded73122d03a5400ffe65e4bbb5d29408a07ca28c61039d67c61e538d41f"
+            "spec_hash": "aa6c69ac17acac67e5a0b82535e617e6ccfb7c9ece610d0416d0815392cb2a46"
           },
           {
             "id": "N8",
             "type": "agent",
             "role": "tester",
-            "name": "T4 「greet 纯逻辑函数」单元测试与回归",
+            "name": "T4 「纯函数层（换算与统计）」单元测试与回归",
             "deps": [
               "N7"
             ],
             "max_retries": 2,
             "out_schema": "test-v1",
             "task_id": "T4",
-            "module": "greet 纯逻辑函数",
-            "spec_ref": "SP12/M1",
+            "module": "纯函数层（换算与统计）",
+            "spec_ref": "SP14/M1",
             "priority": "P0",
             "estimate": 2,
             "acceptance": [
-              "调用 greet(\"张三\") 返回字符串 \"Hello, 张三!\"",
-              "调用 greet(None) 返回 \"Hello, World!\"",
-              "调用 greet(\"\") 返回 \"Hello, World!\"",
-              "greet 的返回值通过 isinstance(result, str) 断言为字符串",
-              "调用 greet 时标准输出无任何内容（无 print 等 IO 副作用）"
+              "调用温度换算纯函数，输入 25、源单位 C、目标单位 F，返回数值经两位小数格式化后为 `77.00`。",
+              "调用温度换算纯函数，输入 -40、C、F，返回数值经两位小数格式化后为 `-40.00`；输入 0、C、F 时为 `32.00`。",
+              "调用长度换算纯函数，输入 10、km、mile，按 1 mile = 1.609344 km 计算，返回数值经两位小数格式化后为 `6.21`；输入 0 时为 `0.00`。",
+              "调用重量换算纯函数，输入 5、kg、lb，按 1 lb = 0.45359237 kg 计算，返回数值经两位小数格式化后为 `11.02`。",
+              "调用换算纯函数传入不支持的源单位或目标单位（如 X），抛出可被 CLI 层捕获的异常或返回错误结果（具体契约待冻结），不得静默返回 0 或原值。",
+              "调用统计纯函数，输入 [1,2,3,4]，均值等于 2.5、中位数等于 2.5、极差等于 3.0（允许浮点误差 1e-9）。",
+              "调用统计纯函数，输入 [-1,0,1]，均值等于 0.0、中位数等于 0.0、极差等于 2.0；输入 [5] 时均值等于中位数等于 5.0、极差等于 0.0。",
+              "调用统计纯函数，输入空列表时抛出异常或返回错误结果（具体契约待冻结），不得返回 0 或 NaN。",
+              "同一输入连续调用两次，结果一致；调用过程不产生 stdout/stderr 输出、不读写文件、不联网（通过 unittest.mock 或代码审查验证）。"
             ],
             "acceptance_sources": [
-              "SP12/M1/acceptance/1",
-              "SP12/M1/acceptance/2",
-              "SP12/M1/acceptance/3",
-              "SP12/M1/acceptance/4",
-              "SP12/M1/acceptance/5"
+              "SP14/M1/acceptance/1",
+              "SP14/M1/acceptance/2",
+              "SP14/M1/acceptance/3",
+              "SP14/M1/acceptance/4",
+              "SP14/M1/acceptance/5",
+              "SP14/M1/acceptance/6",
+              "SP14/M1/acceptance/7",
+              "SP14/M1/acceptance/8",
+              "SP14/M1/acceptance/9"
             ],
             "kind": "verification",
             "part": "test",
             "part_label": "测试验证",
             "ai": "",
             "spec_revision": 1,
-            "spec_hash": "8ec5ded73122d03a5400ffe65e4bbb5d29408a07ca28c61039d67c61e538d41f",
+            "spec_hash": "aa6c69ac17acac67e5a0b82535e617e6ccfb7c9ece610d0416d0815392cb2a46",
             "test_review_required": true,
             "test_timeout": 60,
             "max_rollbacks": 3,
@@ -7489,51 +6870,59 @@
             "id": "N9",
             "type": "agent",
             "role": "reviewer",
-            "name": "T5 「greet 纯逻辑函数」代码评审",
+            "name": "T5 「纯函数层（换算与统计）」代码评审",
             "deps": [
               "N8"
             ],
             "max_retries": 2,
             "out_schema": "review-v1",
             "task_id": "T5",
-            "module": "greet 纯逻辑函数",
-            "spec_ref": "SP12/M1",
+            "module": "纯函数层（换算与统计）",
+            "spec_ref": "SP14/M1",
             "priority": "P0",
             "estimate": 1,
             "acceptance": [
-              "调用 greet(\"张三\") 返回字符串 \"Hello, 张三!\"",
-              "调用 greet(None) 返回 \"Hello, World!\"",
-              "调用 greet(\"\") 返回 \"Hello, World!\"",
-              "greet 的返回值通过 isinstance(result, str) 断言为字符串",
-              "调用 greet 时标准输出无任何内容（无 print 等 IO 副作用）"
+              "调用温度换算纯函数，输入 25、源单位 C、目标单位 F，返回数值经两位小数格式化后为 `77.00`。",
+              "调用温度换算纯函数，输入 -40、C、F，返回数值经两位小数格式化后为 `-40.00`；输入 0、C、F 时为 `32.00`。",
+              "调用长度换算纯函数，输入 10、km、mile，按 1 mile = 1.609344 km 计算，返回数值经两位小数格式化后为 `6.21`；输入 0 时为 `0.00`。",
+              "调用重量换算纯函数，输入 5、kg、lb，按 1 lb = 0.45359237 kg 计算，返回数值经两位小数格式化后为 `11.02`。",
+              "调用换算纯函数传入不支持的源单位或目标单位（如 X），抛出可被 CLI 层捕获的异常或返回错误结果（具体契约待冻结），不得静默返回 0 或原值。",
+              "调用统计纯函数，输入 [1,2,3,4]，均值等于 2.5、中位数等于 2.5、极差等于 3.0（允许浮点误差 1e-9）。",
+              "调用统计纯函数，输入 [-1,0,1]，均值等于 0.0、中位数等于 0.0、极差等于 2.0；输入 [5] 时均值等于中位数等于 5.0、极差等于 0.0。",
+              "调用统计纯函数，输入空列表时抛出异常或返回错误结果（具体契约待冻结），不得返回 0 或 NaN。",
+              "同一输入连续调用两次，结果一致；调用过程不产生 stdout/stderr 输出、不读写文件、不联网（通过 unittest.mock 或代码审查验证）。"
             ],
             "acceptance_sources": [
-              "SP12/M1/acceptance/1",
-              "SP12/M1/acceptance/2",
-              "SP12/M1/acceptance/3",
-              "SP12/M1/acceptance/4",
-              "SP12/M1/acceptance/5"
+              "SP14/M1/acceptance/1",
+              "SP14/M1/acceptance/2",
+              "SP14/M1/acceptance/3",
+              "SP14/M1/acceptance/4",
+              "SP14/M1/acceptance/5",
+              "SP14/M1/acceptance/6",
+              "SP14/M1/acceptance/7",
+              "SP14/M1/acceptance/8",
+              "SP14/M1/acceptance/9"
             ],
             "kind": "review",
             "part": "review",
             "part_label": "代码评审",
             "ai": "",
             "spec_revision": 1,
-            "spec_hash": "8ec5ded73122d03a5400ffe65e4bbb5d29408a07ca28c61039d67c61e538d41f"
+            "spec_hash": "aa6c69ac17acac67e5a0b82535e617e6ccfb7c9ece610d0416d0815392cb2a46"
           },
           {
             "id": "N10",
             "type": "agent",
             "role": "architect",
-            "name": "T6 「main CLI 入口与 --name 参数解析」方案与接口设计",
+            "name": "T6 「CLI 解析层」方案与接口设计",
             "deps": [
               "N5"
             ],
             "max_retries": 2,
             "out_schema": "design-v1",
             "task_id": "T6",
-            "module": "main CLI 入口与 --name 参数解析",
-            "spec_ref": "SP12/M2",
+            "module": "CLI 解析层",
+            "spec_ref": "SP14/M2",
             "priority": "P0",
             "estimate": 2,
             "acceptance": [
@@ -7541,84 +6930,100 @@
               "与规格验收条款逐条对齐"
             ],
             "acceptance_sources": [
-              "SP12/M2/derived/design",
-              "SP12/M2/acceptance"
+              "SP14/M2/derived/design",
+              "SP14/M2/acceptance"
             ],
             "kind": "design",
             "part": "skeleton",
             "part_label": "工程骨架",
             "ai": "",
             "spec_revision": 1,
-            "spec_hash": "8ec5ded73122d03a5400ffe65e4bbb5d29408a07ca28c61039d67c61e538d41f"
+            "spec_hash": "aa6c69ac17acac67e5a0b82535e617e6ccfb7c9ece610d0416d0815392cb2a46"
           },
           {
             "id": "N11",
             "type": "agent",
             "role": "coder",
-            "name": "T7 「main CLI 入口与 --name 参数解析」功能实现",
+            "name": "T7 「CLI 解析层」功能实现",
             "deps": [
               "N10",
-              "N26"
+              "N16"
             ],
             "max_retries": 2,
             "out_schema": "code-result-v1",
             "task_id": "T7",
-            "module": "main CLI 入口与 --name 参数解析",
-            "spec_ref": "SP12/M2",
+            "module": "CLI 解析层",
+            "spec_ref": "SP14/M2",
             "priority": "P0",
             "estimate": 6,
             "acceptance": [
-              "以子进程执行 `python hello.py --name 张三`，stdout 为一行 `Hello, 张三!`，退出码为 0",
-              "以子进程执行 `python hello.py`（不带 --name），stdout 为一行 `Hello, World!`，退出码为 0",
-              "以子进程执行 `python hello.py --name \"\"`，stdout 为一行 `Hello, World!`，退出码为 0",
-              "CLI 输出内容与同参数直接调用 greet 得到的返回值一致（逐字符比对）"
+              "执行 `--help`，退出码为 0，输出包含 `convert` 与 `stats` 的用法文本。",
+              "执行 `convert 25 C F`，退出码为 0，stdout 包含 `77.00`。",
+              "执行 `convert 10 km mile`，退出码为 0，stdout 包含 `6.21`；执行 `convert 5 kg lb`，退出码为 0，stdout 包含 `11.02`。",
+              "执行 `stats 1 2 3 4`，退出码为 0，输出中可观察到均值 2.5、中位数 2.5、极差 3.0 三个数值（允许两位小数展示，标签与顺序待冻结）。",
+              "执行 `stats`（无数字参数），退出码非 0，stdout 或 stderr 包含中文错误提示。",
+              "执行 `convert 1 X m`，退出码非 0，stdout 或 stderr 包含中文错误提示，且不出现未捕获异常的 Python traceback。",
+              "执行 `convert abc C F` 或 `convert 1 C kg`，退出码非 0，stdout 或 stderr 包含中文错误提示。",
+              "在空临时目录执行正常命令后，目录内不新增文件；命令不读取配置文件、不访问网络（文件行为可直接观察，网络行为通过代码审查或无网络依赖确认）。"
             ],
             "acceptance_sources": [
-              "SP12/M2/acceptance/1",
-              "SP12/M2/acceptance/2",
-              "SP12/M2/acceptance/3",
-              "SP12/M2/acceptance/4"
+              "SP14/M2/acceptance/1",
+              "SP14/M2/acceptance/2",
+              "SP14/M2/acceptance/3",
+              "SP14/M2/acceptance/4",
+              "SP14/M2/acceptance/5",
+              "SP14/M2/acceptance/6",
+              "SP14/M2/acceptance/7",
+              "SP14/M2/acceptance/8"
             ],
             "kind": "implementation",
             "part": "feature",
             "part_label": "功能实现",
             "ai": "",
             "spec_revision": 1,
-            "spec_hash": "8ec5ded73122d03a5400ffe65e4bbb5d29408a07ca28c61039d67c61e538d41f"
+            "spec_hash": "aa6c69ac17acac67e5a0b82535e617e6ccfb7c9ece610d0416d0815392cb2a46"
           },
           {
             "id": "N12",
             "type": "agent",
             "role": "tester",
-            "name": "T8 「main CLI 入口与 --name 参数解析」单元测试与回归",
+            "name": "T8 「CLI 解析层」单元测试与回归",
             "deps": [
               "N11"
             ],
             "max_retries": 2,
             "out_schema": "test-v1",
             "task_id": "T8",
-            "module": "main CLI 入口与 --name 参数解析",
-            "spec_ref": "SP12/M2",
+            "module": "CLI 解析层",
+            "spec_ref": "SP14/M2",
             "priority": "P0",
             "estimate": 2,
             "acceptance": [
-              "以子进程执行 `python hello.py --name 张三`，stdout 为一行 `Hello, 张三!`，退出码为 0",
-              "以子进程执行 `python hello.py`（不带 --name），stdout 为一行 `Hello, World!`，退出码为 0",
-              "以子进程执行 `python hello.py --name \"\"`，stdout 为一行 `Hello, World!`，退出码为 0",
-              "CLI 输出内容与同参数直接调用 greet 得到的返回值一致（逐字符比对）"
+              "执行 `--help`，退出码为 0，输出包含 `convert` 与 `stats` 的用法文本。",
+              "执行 `convert 25 C F`，退出码为 0，stdout 包含 `77.00`。",
+              "执行 `convert 10 km mile`，退出码为 0，stdout 包含 `6.21`；执行 `convert 5 kg lb`，退出码为 0，stdout 包含 `11.02`。",
+              "执行 `stats 1 2 3 4`，退出码为 0，输出中可观察到均值 2.5、中位数 2.5、极差 3.0 三个数值（允许两位小数展示，标签与顺序待冻结）。",
+              "执行 `stats`（无数字参数），退出码非 0，stdout 或 stderr 包含中文错误提示。",
+              "执行 `convert 1 X m`，退出码非 0，stdout 或 stderr 包含中文错误提示，且不出现未捕获异常的 Python traceback。",
+              "执行 `convert abc C F` 或 `convert 1 C kg`，退出码非 0，stdout 或 stderr 包含中文错误提示。",
+              "在空临时目录执行正常命令后，目录内不新增文件；命令不读取配置文件、不访问网络（文件行为可直接观察，网络行为通过代码审查或无网络依赖确认）。"
             ],
             "acceptance_sources": [
-              "SP12/M2/acceptance/1",
-              "SP12/M2/acceptance/2",
-              "SP12/M2/acceptance/3",
-              "SP12/M2/acceptance/4"
+              "SP14/M2/acceptance/1",
+              "SP14/M2/acceptance/2",
+              "SP14/M2/acceptance/3",
+              "SP14/M2/acceptance/4",
+              "SP14/M2/acceptance/5",
+              "SP14/M2/acceptance/6",
+              "SP14/M2/acceptance/7",
+              "SP14/M2/acceptance/8"
             ],
             "kind": "verification",
             "part": "test",
             "part_label": "测试验证",
             "ai": "",
             "spec_revision": 1,
-            "spec_hash": "8ec5ded73122d03a5400ffe65e4bbb5d29408a07ca28c61039d67c61e538d41f",
+            "spec_hash": "aa6c69ac17acac67e5a0b82535e617e6ccfb7c9ece610d0416d0815392cb2a46",
             "test_review_required": true,
             "test_timeout": 60,
             "max_rollbacks": 3,
@@ -7628,466 +7033,133 @@
             "id": "N13",
             "type": "agent",
             "role": "reviewer",
-            "name": "T9 「main CLI 入口与 --name 参数解析」代码评审",
+            "name": "T9 「CLI 解析层」代码评审",
             "deps": [
               "N12"
             ],
             "max_retries": 2,
             "out_schema": "review-v1",
             "task_id": "T9",
-            "module": "main CLI 入口与 --name 参数解析",
-            "spec_ref": "SP12/M2",
+            "module": "CLI 解析层",
+            "spec_ref": "SP14/M2",
             "priority": "P0",
             "estimate": 1,
             "acceptance": [
-              "以子进程执行 `python hello.py --name 张三`，stdout 为一行 `Hello, 张三!`，退出码为 0",
-              "以子进程执行 `python hello.py`（不带 --name），stdout 为一行 `Hello, World!`，退出码为 0",
-              "以子进程执行 `python hello.py --name \"\"`，stdout 为一行 `Hello, World!`，退出码为 0",
-              "CLI 输出内容与同参数直接调用 greet 得到的返回值一致（逐字符比对）"
+              "执行 `--help`，退出码为 0，输出包含 `convert` 与 `stats` 的用法文本。",
+              "执行 `convert 25 C F`，退出码为 0，stdout 包含 `77.00`。",
+              "执行 `convert 10 km mile`，退出码为 0，stdout 包含 `6.21`；执行 `convert 5 kg lb`，退出码为 0，stdout 包含 `11.02`。",
+              "执行 `stats 1 2 3 4`，退出码为 0，输出中可观察到均值 2.5、中位数 2.5、极差 3.0 三个数值（允许两位小数展示，标签与顺序待冻结）。",
+              "执行 `stats`（无数字参数），退出码非 0，stdout 或 stderr 包含中文错误提示。",
+              "执行 `convert 1 X m`，退出码非 0，stdout 或 stderr 包含中文错误提示，且不出现未捕获异常的 Python traceback。",
+              "执行 `convert abc C F` 或 `convert 1 C kg`，退出码非 0，stdout 或 stderr 包含中文错误提示。",
+              "在空临时目录执行正常命令后，目录内不新增文件；命令不读取配置文件、不访问网络（文件行为可直接观察，网络行为通过代码审查或无网络依赖确认）。"
             ],
             "acceptance_sources": [
-              "SP12/M2/acceptance/1",
-              "SP12/M2/acceptance/2",
-              "SP12/M2/acceptance/3",
-              "SP12/M2/acceptance/4"
+              "SP14/M2/acceptance/1",
+              "SP14/M2/acceptance/2",
+              "SP14/M2/acceptance/3",
+              "SP14/M2/acceptance/4",
+              "SP14/M2/acceptance/5",
+              "SP14/M2/acceptance/6",
+              "SP14/M2/acceptance/7",
+              "SP14/M2/acceptance/8"
             ],
             "kind": "review",
             "part": "review",
             "part_label": "代码评审",
             "ai": "",
             "spec_revision": 1,
-            "spec_hash": "8ec5ded73122d03a5400ffe65e4bbb5d29408a07ca28c61039d67c61e538d41f"
+            "spec_hash": "aa6c69ac17acac67e5a0b82535e617e6ccfb7c9ece610d0416d0815392cb2a46"
           },
           {
             "id": "N14",
             "type": "agent",
-            "role": "architect",
-            "name": "T10 「单文件交付与运行约束」方案与接口设计",
-            "deps": [
-              "N5"
-            ],
-            "max_retries": 2,
-            "out_schema": "design-v1",
-            "task_id": "T10",
-            "module": "单文件交付与运行约束",
-            "spec_ref": "SP12/M3",
-            "priority": "P0",
-            "estimate": 2,
-            "acceptance": [
-              "输出接口与数据结构说明",
-              "与规格验收条款逐条对齐"
-            ],
-            "acceptance_sources": [
-              "SP12/M3/derived/design",
-              "SP12/M3/acceptance"
-            ],
-            "kind": "design",
-            "part": "skeleton",
-            "part_label": "工程骨架",
-            "ai": "",
-            "spec_revision": 1,
-            "spec_hash": "8ec5ded73122d03a5400ffe65e4bbb5d29408a07ca28c61039d67c61e538d41f"
-          },
-          {
-            "id": "N15",
-            "type": "agent",
-            "role": "coder",
-            "name": "T11 「单文件交付与运行约束」功能实现",
-            "deps": [
-              "N14",
-              "N26"
-            ],
-            "max_retries": 2,
-            "out_schema": "code-result-v1",
-            "task_id": "T11",
-            "module": "单文件交付与运行约束",
-            "spec_ref": "SP12/M3",
-            "priority": "P0",
-            "estimate": 6,
-            "acceptance": [
-              "项目根目录存在文件 hello.py",
-              "在项目根目录执行 `python hello.py --name 张三` 无需任何安装步骤即可成功运行",
-              "hello.py 中不存在任何第三方库的 import 语句（仅标准库）",
-              "在断网环境中执行 `python hello.py --name 张三` 仍输出 `Hello, 张三!` 且退出码为 0"
-            ],
-            "acceptance_sources": [
-              "SP12/M3/acceptance/1",
-              "SP12/M3/acceptance/2",
-              "SP12/M3/acceptance/3",
-              "SP12/M3/acceptance/4"
-            ],
-            "kind": "implementation",
-            "part": "feature",
-            "part_label": "功能实现",
-            "ai": "",
-            "spec_revision": 1,
-            "spec_hash": "8ec5ded73122d03a5400ffe65e4bbb5d29408a07ca28c61039d67c61e538d41f"
-          },
-          {
-            "id": "N16",
-            "type": "agent",
             "role": "tester",
-            "name": "T12 「单文件交付与运行约束」单元测试与回归",
-            "deps": [
-              "N15"
-            ],
-            "max_retries": 2,
-            "out_schema": "test-v1",
-            "task_id": "T12",
-            "module": "单文件交付与运行约束",
-            "spec_ref": "SP12/M3",
-            "priority": "P0",
-            "estimate": 2,
-            "acceptance": [
-              "项目根目录存在文件 hello.py",
-              "在项目根目录执行 `python hello.py --name 张三` 无需任何安装步骤即可成功运行",
-              "hello.py 中不存在任何第三方库的 import 语句（仅标准库）",
-              "在断网环境中执行 `python hello.py --name 张三` 仍输出 `Hello, 张三!` 且退出码为 0"
-            ],
-            "acceptance_sources": [
-              "SP12/M3/acceptance/1",
-              "SP12/M3/acceptance/2",
-              "SP12/M3/acceptance/3",
-              "SP12/M3/acceptance/4"
-            ],
-            "kind": "verification",
-            "part": "test",
-            "part_label": "测试验证",
-            "ai": "",
-            "spec_revision": 1,
-            "spec_hash": "8ec5ded73122d03a5400ffe65e4bbb5d29408a07ca28c61039d67c61e538d41f",
-            "test_review_required": true,
-            "test_timeout": 60,
-            "max_rollbacks": 3,
-            "rollback_to": "N15"
-          },
-          {
-            "id": "N17",
-            "type": "agent",
-            "role": "reviewer",
-            "name": "T13 「单文件交付与运行约束」代码评审",
-            "deps": [
-              "N16"
-            ],
-            "max_retries": 2,
-            "out_schema": "review-v1",
-            "task_id": "T13",
-            "module": "单文件交付与运行约束",
-            "spec_ref": "SP12/M3",
-            "priority": "P0",
-            "estimate": 1,
-            "acceptance": [
-              "项目根目录存在文件 hello.py",
-              "在项目根目录执行 `python hello.py --name 张三` 无需任何安装步骤即可成功运行",
-              "hello.py 中不存在任何第三方库的 import 语句（仅标准库）",
-              "在断网环境中执行 `python hello.py --name 张三` 仍输出 `Hello, 张三!` 且退出码为 0"
-            ],
-            "acceptance_sources": [
-              "SP12/M3/acceptance/1",
-              "SP12/M3/acceptance/2",
-              "SP12/M3/acceptance/3",
-              "SP12/M3/acceptance/4"
-            ],
-            "kind": "review",
-            "part": "review",
-            "part_label": "代码评审",
-            "ai": "",
-            "spec_revision": 1,
-            "spec_hash": "8ec5ded73122d03a5400ffe65e4bbb5d29408a07ca28c61039d67c61e538d41f"
-          },
-          {
-            "id": "N18",
-            "type": "agent",
-            "role": "tester",
-            "name": "T14 「可导入性与纯逻辑/IO 切分」功能实现",
-            "deps": [
-              "N5",
-              "N26"
-            ],
-            "max_retries": 2,
-            "out_schema": "code-result-v1",
-            "task_id": "T14",
-            "module": "可导入性与纯逻辑/IO 切分",
-            "spec_ref": "SP12/M4",
-            "priority": "P1",
-            "estimate": 4,
-            "acceptance": [
-              "执行 `python -c \"import hello\"` 的退出码为 0 且标准输出为空",
-              "执行 `python -c \"import hello; print(hello.greet('张三'))\"` 输出 `Hello, 张三!`",
-              "导入 hello 后，属性 greet 与 main 均可访问（AttributeError 不出现）"
-            ],
-            "acceptance_sources": [
-              "SP12/M4/acceptance/1",
-              "SP12/M4/acceptance/2",
-              "SP12/M4/acceptance/3"
-            ],
-            "kind": "implementation",
-            "part": "feature",
-            "part_label": "功能实现",
-            "ai": "",
-            "spec_revision": 1,
-            "spec_hash": "8ec5ded73122d03a5400ffe65e4bbb5d29408a07ca28c61039d67c61e538d41f"
-          },
-          {
-            "id": "N19",
-            "type": "agent",
-            "role": "tester",
-            "name": "T15 「可导入性与纯逻辑/IO 切分」单元测试与回归",
-            "deps": [
-              "N18"
-            ],
-            "max_retries": 2,
-            "out_schema": "test-v1",
-            "task_id": "T15",
-            "module": "可导入性与纯逻辑/IO 切分",
-            "spec_ref": "SP12/M4",
-            "priority": "P1",
-            "estimate": 2,
-            "acceptance": [
-              "执行 `python -c \"import hello\"` 的退出码为 0 且标准输出为空",
-              "执行 `python -c \"import hello; print(hello.greet('张三'))\"` 输出 `Hello, 张三!`",
-              "导入 hello 后，属性 greet 与 main 均可访问（AttributeError 不出现）"
-            ],
-            "acceptance_sources": [
-              "SP12/M4/acceptance/1",
-              "SP12/M4/acceptance/2",
-              "SP12/M4/acceptance/3"
-            ],
-            "kind": "verification",
-            "part": "test",
-            "part_label": "测试验证",
-            "ai": "",
-            "spec_revision": 1,
-            "spec_hash": "8ec5ded73122d03a5400ffe65e4bbb5d29408a07ca28c61039d67c61e538d41f",
-            "test_review_required": true,
-            "test_timeout": 60,
-            "max_rollbacks": 3
-          },
-          {
-            "id": "N20",
-            "type": "agent",
-            "role": "reviewer",
-            "name": "T16 「可导入性与纯逻辑/IO 切分」代码评审",
-            "deps": [
-              "N19"
-            ],
-            "max_retries": 2,
-            "out_schema": "review-v1",
-            "task_id": "T16",
-            "module": "可导入性与纯逻辑/IO 切分",
-            "spec_ref": "SP12/M4",
-            "priority": "P1",
-            "estimate": 1,
-            "acceptance": [
-              "执行 `python -c \"import hello\"` 的退出码为 0 且标准输出为空",
-              "执行 `python -c \"import hello; print(hello.greet('张三'))\"` 输出 `Hello, 张三!`",
-              "导入 hello 后，属性 greet 与 main 均可访问（AttributeError 不出现）"
-            ],
-            "acceptance_sources": [
-              "SP12/M4/acceptance/1",
-              "SP12/M4/acceptance/2",
-              "SP12/M4/acceptance/3"
-            ],
-            "kind": "review",
-            "part": "review",
-            "part_label": "代码评审",
-            "ai": "",
-            "spec_revision": 1,
-            "spec_hash": "8ec5ded73122d03a5400ffe65e4bbb5d29408a07ca28c61039d67c61e538d41f"
-          },
-          {
-            "id": "N21",
-            "type": "agent",
-            "role": "tester",
-            "name": "T17 「自动化测试用例集」功能实现",
-            "deps": [
-              "N5",
-              "N26"
-            ],
-            "max_retries": 2,
-            "out_schema": "code-result-v1",
-            "task_id": "T17",
-            "module": "自动化测试用例集",
-            "spec_ref": "SP12/M5",
-            "priority": "P1",
-            "estimate": 4,
-            "acceptance": [
-              "测试用例至少覆盖：greet(None)、greet(\"\")、greet(\"张三\")、CLI 无参数、CLI 带 --name 张三",
-              "测试用例对 CLI 同时断言 stdout 内容与退出码",
-              "在无第三方依赖的 Python 3 环境中用单条命令运行全部测试，结果全部通过",
-              "任一断言失败时，测试命令以非零退出码结束"
-            ],
-            "acceptance_sources": [
-              "SP12/M5/acceptance/1",
-              "SP12/M5/acceptance/2",
-              "SP12/M5/acceptance/3",
-              "SP12/M5/acceptance/4"
-            ],
-            "kind": "implementation",
-            "part": "feature",
-            "part_label": "功能实现",
-            "ai": "",
-            "spec_revision": 1,
-            "spec_hash": "8ec5ded73122d03a5400ffe65e4bbb5d29408a07ca28c61039d67c61e538d41f"
-          },
-          {
-            "id": "N22",
-            "type": "agent",
-            "role": "tester",
-            "name": "T18 「自动化测试用例集」单元测试与回归",
-            "deps": [
-              "N21"
-            ],
-            "max_retries": 2,
-            "out_schema": "test-v1",
-            "task_id": "T18",
-            "module": "自动化测试用例集",
-            "spec_ref": "SP12/M5",
-            "priority": "P1",
-            "estimate": 2,
-            "acceptance": [
-              "测试用例至少覆盖：greet(None)、greet(\"\")、greet(\"张三\")、CLI 无参数、CLI 带 --name 张三",
-              "测试用例对 CLI 同时断言 stdout 内容与退出码",
-              "在无第三方依赖的 Python 3 环境中用单条命令运行全部测试，结果全部通过",
-              "任一断言失败时，测试命令以非零退出码结束"
-            ],
-            "acceptance_sources": [
-              "SP12/M5/acceptance/1",
-              "SP12/M5/acceptance/2",
-              "SP12/M5/acceptance/3",
-              "SP12/M5/acceptance/4"
-            ],
-            "kind": "verification",
-            "part": "test",
-            "part_label": "测试验证",
-            "ai": "",
-            "spec_revision": 1,
-            "spec_hash": "8ec5ded73122d03a5400ffe65e4bbb5d29408a07ca28c61039d67c61e538d41f",
-            "test_review_required": true,
-            "test_timeout": 60,
-            "max_rollbacks": 3
-          },
-          {
-            "id": "N23",
-            "type": "agent",
-            "role": "reviewer",
-            "name": "T19 「自动化测试用例集」代码评审",
-            "deps": [
-              "N22"
-            ],
-            "max_retries": 2,
-            "out_schema": "review-v1",
-            "task_id": "T19",
-            "module": "自动化测试用例集",
-            "spec_ref": "SP12/M5",
-            "priority": "P1",
-            "estimate": 1,
-            "acceptance": [
-              "测试用例至少覆盖：greet(None)、greet(\"\")、greet(\"张三\")、CLI 无参数、CLI 带 --name 张三",
-              "测试用例对 CLI 同时断言 stdout 内容与退出码",
-              "在无第三方依赖的 Python 3 环境中用单条命令运行全部测试，结果全部通过",
-              "任一断言失败时，测试命令以非零退出码结束"
-            ],
-            "acceptance_sources": [
-              "SP12/M5/acceptance/1",
-              "SP12/M5/acceptance/2",
-              "SP12/M5/acceptance/3",
-              "SP12/M5/acceptance/4"
-            ],
-            "kind": "review",
-            "part": "review",
-            "part_label": "代码评审",
-            "ai": "",
-            "spec_revision": 1,
-            "spec_hash": "8ec5ded73122d03a5400ffe65e4bbb5d29408a07ca28c61039d67c61e538d41f"
-          },
-          {
-            "id": "N24",
-            "type": "agent",
-            "role": "tester",
-            "name": "T20 集成联调与整体验收",
+            "name": "T10 集成联调与整体验收",
             "deps": [
               "N9",
               "N13",
-              "N17",
-              "N20",
-              "N23",
-              "N27"
+              "N17"
             ],
             "max_retries": 2,
             "out_schema": "test-v1",
-            "task_id": "T20",
+            "task_id": "T10",
             "module": "",
-            "spec_ref": "SP12",
+            "spec_ref": "SP14",
             "priority": "P0",
             "estimate": 2,
             "acceptance": [
               "端到端跑通主流程",
               "回归既有功能无退化",
-              "交付物为项目根目录下的单文件 hello.py",
-              "运行环境为 Python 3",
-              "只使用 Python 3 标准库，不新增任何第三方依赖",
-              "运行期不联网",
-              "「空」仅指 None 与空字符串两种取值，不扩展到其它边界",
-              "契约按最小语义定死，实现不增加兜底分支",
-              "纯逻辑（greet）与 IO/CLI（main）必须分离，模块可导入且导入无副作用"
+              "Python 3，仅使用标准库（明确允许 argparse、statistics），不新增第三方依赖。",
+              "不读写业务文件、不读配置文件、不联网、不起服务。",
+              "单位范围：温度 C/F 互转；长度 km/mile 互转；重量 kg/lb 互转。",
+              "单位不支持或数值非法时输出中文提示，退出码非 0。",
+              "换算结果保留两位小数。",
+              "stats 输入为空时报错。",
+              "核心换算与统计写成纯函数。",
+              "单元测试使用 unittest，覆盖正常、边界（0、负数）、异常（非法单位）三类。",
+              "不做 GUI/Web、多语言、历史记录、收藏、配置文件、汇率等外部数据。",
+              "模块按 CLI 解析层与纯函数层两层切分，纯函数层优先实现。"
             ],
             "acceptance_sources": [
-              "SP12/derived/integration-e2e",
-              "SP12/derived/integration-regression",
-              "SP12/constraints/1",
-              "SP12/constraints/2",
-              "SP12/constraints/3",
-              "SP12/constraints/4",
-              "SP12/constraints/5",
-              "SP12/constraints/6",
-              "SP12/constraints/7"
+              "SP14/derived/integration-e2e",
+              "SP14/derived/integration-regression",
+              "SP14/constraints/1",
+              "SP14/constraints/2",
+              "SP14/constraints/3",
+              "SP14/constraints/4",
+              "SP14/constraints/5",
+              "SP14/constraints/6",
+              "SP14/constraints/7",
+              "SP14/constraints/8",
+              "SP14/constraints/9",
+              "SP14/constraints/10"
             ],
             "kind": "integration",
             "part": "integrate",
             "part_label": "集成验收",
             "ai": "",
             "spec_revision": 1,
-            "spec_hash": "8ec5ded73122d03a5400ffe65e4bbb5d29408a07ca28c61039d67c61e538d41f"
+            "spec_hash": "aa6c69ac17acac67e5a0b82535e617e6ccfb7c9ece610d0416d0815392cb2a46"
           },
           {
-            "id": "N25",
+            "id": "N15",
             "type": "agent",
             "role": "architect",
-            "name": "T21 交付清单与上线说明",
+            "name": "T11 交付清单与上线说明",
             "deps": [
-              "N24"
+              "N14"
             ],
             "max_retries": 2,
             "out_schema": "verify-v1",
-            "task_id": "T21",
+            "task_id": "T11",
             "module": "",
-            "spec_ref": "SP12",
+            "spec_ref": "SP14",
             "priority": "P1",
             "estimate": 1,
             "acceptance": [
               "启动方式、配置文件、遗留风险写清楚"
             ],
             "acceptance_sources": [
-              "SP12/derived/delivery"
+              "SP14/derived/delivery"
             ],
             "kind": "delivery",
             "part": "delivery",
             "part_label": "交付",
             "ai": "",
             "spec_revision": 1,
-            "spec_hash": "8ec5ded73122d03a5400ffe65e4bbb5d29408a07ca28c61039d67c61e538d41f"
+            "spec_hash": "aa6c69ac17acac67e5a0b82535e617e6ccfb7c9ece610d0416d0815392cb2a46"
           },
           {
-            "id": "N26",
+            "id": "N16",
             "type": "approval",
             "role": "human",
             "name": "技术方案评审",
             "deps": [
               "N5",
               "N6",
-              "N10",
-              "N14"
+              "N10"
             ],
             "max_retries": 0,
             "review_items": [
@@ -8102,16 +7174,13 @@
             "part_label": "代码评审"
           },
           {
-            "id": "N27",
+            "id": "N17",
             "type": "approval",
             "role": "human",
             "name": "测试结果审核",
             "deps": [
               "N8",
-              "N12",
-              "N16",
-              "N19",
-              "N22"
+              "N12"
             ],
             "max_retries": 0,
             "review_items": [
@@ -8126,12 +7195,12 @@
             "part_label": "代码评审"
           },
           {
-            "id": "N28",
+            "id": "N18",
             "type": "agent",
             "role": "qa",
             "name": "集成自测",
             "deps": [
-              "N25"
+              "N15"
             ],
             "max_retries": 2,
             "out_schema": "verify-v1",
@@ -8140,12 +7209,12 @@
             "part_label": "功能实现"
           },
           {
-            "id": "N29",
+            "id": "N19",
             "type": "agent",
             "role": "tester",
             "name": "集成测试执行与结果汇总",
             "deps": [
-              "N28"
+              "N18"
             ],
             "max_retries": 2,
             "out_schema": "test-v1",
@@ -8153,12 +7222,12 @@
             "part_label": "测试验证"
           },
           {
-            "id": "N30",
+            "id": "N20",
             "type": "approval",
             "role": "human",
             "name": "交付审核",
             "deps": [
-              "N29"
+              "N19"
             ],
             "max_retries": 0,
             "review_items": [
@@ -8167,17 +7236,17 @@
               "交付内容是否齐全并符合需求",
               "遗留问题与风险是否已说明"
             ],
-            "return_to": "N29",
+            "return_to": "N19",
             "part": "delivery",
             "part_label": "交付"
           },
           {
-            "id": "N31",
+            "id": "N21",
             "type": "end",
             "role": "system",
             "name": "完成",
             "deps": [
-              "N30"
+              "N20"
             ],
             "max_retries": 0,
             "part": "skeleton",
@@ -8211,30 +7280,22 @@
           },
           {
             "source": "N5",
-            "target": "N14"
-          },
-          {
-            "source": "N5",
-            "target": "N26"
+            "target": "N16"
           },
           {
             "source": "N6",
-            "target": "N26"
+            "target": "N16"
           },
           {
             "source": "N10",
-            "target": "N26"
-          },
-          {
-            "source": "N14",
-            "target": "N26"
+            "target": "N16"
           },
           {
             "source": "N6",
             "target": "N7"
           },
           {
-            "source": "N26",
+            "source": "N16",
             "target": "N7"
           },
           {
@@ -8250,7 +7311,7 @@
             "target": "N11"
           },
           {
-            "source": "N26",
+            "source": "N16",
             "target": "N11"
           },
           {
@@ -8262,27 +7323,31 @@
             "target": "N13"
           },
           {
+            "source": "N9",
+            "target": "N14"
+          },
+          {
+            "source": "N13",
+            "target": "N14"
+          },
+          {
             "source": "N14",
             "target": "N15"
           },
           {
-            "source": "N26",
-            "target": "N15"
-          },
-          {
-            "source": "N15",
-            "target": "N16"
-          },
-          {
-            "source": "N16",
+            "source": "N8",
             "target": "N17"
           },
           {
-            "source": "N5",
-            "target": "N18"
+            "source": "N12",
+            "target": "N17"
           },
           {
-            "source": "N26",
+            "source": "N17",
+            "target": "N14"
+          },
+          {
+            "source": "N15",
             "target": "N18"
           },
           {
@@ -8294,90 +7359,14 @@
             "target": "N20"
           },
           {
-            "source": "N5",
-            "target": "N21"
-          },
-          {
-            "source": "N26",
-            "target": "N21"
-          },
-          {
-            "source": "N21",
-            "target": "N22"
-          },
-          {
-            "source": "N22",
-            "target": "N23"
-          },
-          {
-            "source": "N9",
-            "target": "N24"
-          },
-          {
-            "source": "N13",
-            "target": "N24"
-          },
-          {
-            "source": "N17",
-            "target": "N24"
-          },
-          {
             "source": "N20",
-            "target": "N24"
-          },
-          {
-            "source": "N23",
-            "target": "N24"
-          },
-          {
-            "source": "N24",
-            "target": "N25"
-          },
-          {
-            "source": "N8",
-            "target": "N27"
-          },
-          {
-            "source": "N12",
-            "target": "N27"
-          },
-          {
-            "source": "N16",
-            "target": "N27"
-          },
-          {
-            "source": "N19",
-            "target": "N27"
-          },
-          {
-            "source": "N22",
-            "target": "N27"
-          },
-          {
-            "source": "N27",
-            "target": "N24"
-          },
-          {
-            "source": "N25",
-            "target": "N28"
-          },
-          {
-            "source": "N28",
-            "target": "N29"
-          },
-          {
-            "source": "N29",
-            "target": "N30"
-          },
-          {
-            "source": "N30",
-            "target": "N31"
+            "target": "N21"
           }
         ]
       },
       "base_version": "v4",
       "dirty": false,
-      "updated_at": "2026-12-14T15:55:03"
+      "updated_at": "2026-12-15T09:04:16"
     }
   },
   "wf_taskflow_001": {

@@ -48,6 +48,7 @@ const app = {
   versionDefs: {},         // 版本号 → 已发布定义
   runWorkflow: null,       // 运行中快照所绑定的定义
   frozen: false, histId: null,   // 历史回看：冻结实时刷新
+  deliver: null,                 // 成果展示：最近一次加载的 /deliverable 清单
   def: null, defKey: '', dirty: false, errors: [],
   specs: [], specId: null, specModules: [], tasks: [],   // 设计规格 → 任务清单
   specBatchSel: null,      // 批量删除模式：null=未展开；Set=当前勾选的规格 id
@@ -882,6 +883,8 @@ function renderTopbar() {
   $('#btnPause').textContent = (s === 'PAUSED' || s === 'RECONCILING') ? '继续' : '暂停';
   $('#btnReset').disabled = s === 'IDLE' || app.frozen || isPreviewing();
   $('#btnValidate').disabled = !!app.frozen || isPreviewing();
+  const deliverBtn = $('#btnDeliver');
+  if (deliverBtn) deliverBtn.disabled = !(app.run && app.run.run_id);
   $('#tglDemo').checked = !!app.run.demo;
   $('#tglFail').checked = app.run.fail_mode === 'persistent';
   $('#selSpeed').value = String(app.run.speed || 1);
@@ -1227,6 +1230,12 @@ function renderBanner() {
       (failed ? `｜失败节点 ${failed.id} ${failed.name}，点右栏查看详情与评分` : '');
     $('#bannerActions').innerHTML =
       `<button class="btn ghost" onclick="doReset()">重置运行</button>`;
+  } else if (app.run.status === 'SUCCESS') {
+    b.hidden = false;
+    $('#bannerTitle').textContent = '运行完成 · 项目成果已就绪';
+    $('#bannerDesc').textContent = '全部节点与测试已通过，可以查看交付物并直接试用生成的完整项目。';
+    $('#bannerActions').innerHTML =
+      `<button class="btn primary" onclick="openDeliver()">查看成果</button>`;
   } else {
     b.hidden = true;
   }
@@ -4214,6 +4223,8 @@ function renderHistList(runs) {
       <div class="hist-sub">${fmtTs(r.ended_ts)} · 用时 ${fmtDur(r.elapsed)} · ${r.node_count} 节点 · ${r.event_count} 事件${
         (r.stats && r.stats.human_waits) ? ' · ' + r.stats.human_waits + ' 次人工操作' : ''}</div>
       <div class="hist-req">${esc(r.requirement || '（这次运行没有记录需求文本）')}</div>
+      ${r.status === 'SUCCESS' ? `<div class="hist-deliver-row"><button class="btn small hist-deliver"
+        onclick="event.stopPropagation(); openDeliver('${esc(r.run_id)}')">查看成果 / 下载交付物</button></div>` : ''}
     </div>`).join('');
 }
 
@@ -5083,6 +5094,295 @@ function syncLiveClocks() {
       el.textContent = fmtDur(liveNodeDuration(n));
     }
   });
+}
+
+/* ================================================================ 成果展示 */
+function deliverPlain(x) {
+  if (x == null) return '';
+  if (typeof x === 'string') return x;
+  if (typeof x === 'object') return x.text || x.id || x.message || JSON.stringify(x);
+  return String(x);
+}
+
+function deliverModal() {
+  const dlg = $('#deliverDialog');
+  if (!dlg) return null;
+  if (!dlg.open) {
+    try {
+      if (typeof dlg.showModal === 'function') dlg.showModal();
+      else dlg.setAttribute('open', '');
+    } catch (e) { dlg.setAttribute('open', ''); }
+  }
+  return dlg;
+}
+
+async function openDeliver(runId) {
+  const rid = runId || currentRunId();
+  if (!rid) { toast('还没有运行，先启动一次工作流'); return; }
+  deliverModal();
+  $('#deliverTitle').textContent = '成果展示';
+  $('#deliverStatus').textContent = '加载中';
+  $('#deliverStatus').dataset.state = 'pending';
+  $('#deliverSub').textContent = rid;
+  $('#deliverNote').hidden = true;
+  $('#deliverStage').innerHTML = '<div class="empty">正在整理交付成果…</div>';
+  try {
+    const m = await getJSON('/api/runs/' + encodeURIComponent(rid) + '/deliverable');
+    if (m.error) throw new Error(m.error);
+    app.deliver = m;
+    renderDeliver(m);
+  } catch (e) {
+    $('#deliverStage').innerHTML = '<div class="empty">加载成果失败：'
+      + esc(e && e.message ? e.message : e) + '</div>';
+  }
+}
+
+function closeDeliver() {
+  const dlg = $('#deliverDialog');
+  if (!dlg) return;
+  if (dlg.open && typeof dlg.close === 'function') dlg.close();
+  else dlg.removeAttribute('open');
+}
+
+function renderDeliver(m) {
+  $('#deliverStatus').textContent = m.ready ? '可试用' : '未就绪';
+  $('#deliverStatus').dataset.state = m.ready ? 'ready' : 'pending';
+  $('#deliverSub').textContent = [m.run_id, m.requirement || '未命名需求',
+    (m.file_count || 0) + ' 个交付文件'].join(' · ');
+  const openTab = $('#deliverOpenTab');
+  openTab.hidden = !m.preview_url;
+  openTab.href = m.preview_url || '#';
+  $('#deliverDownload').href = m.download_url || '#';
+  const note = $('#deliverNote');
+  if (!m.ready) {
+    note.hidden = false;
+    note.textContent = m.not_ready_reason || (m.status === 'FAILED'
+      ? '本次运行未通过（运行失败）。下面仅供查看当前工作区内容；在线试用在测试全部通过后开放。'
+      : `运行尚未成功结束（当前状态：${m.status || '未知'}）。测试全部通过后即可在此试用完整成果。`);
+  } else {
+    note.hidden = true;
+    note.textContent = '';
+  }
+  renderDeliverStage(m);
+  renderDeliverUsage(m);
+  renderDeliverTests(m);
+  renderDeliverFiles(m);
+  showDeliverTab('usage');
+}
+
+function renderDeliverStage(m) {
+  const stage = $('#deliverStage');
+  if (m.kind === 'web' && m.preview_url && m.ready) {
+    stage.innerHTML = `<div class="deliver-web-bar">
+        <span class="panel-note">在线预览 · ${esc(m.web_entry)}</span>
+        <button class="btn sm ghost" type="button" onclick="reloadDeliverPreview()">重新加载</button>
+      </div>
+      <iframe class="deliver-frame" id="deliverFrame" title="成果预览" src="${esc(m.preview_url)}"
+        sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads"></iframe>`;
+    return;
+  }
+  if (m.kind === 'python' || m.kind === 'node') {
+    const runner = m.kind === 'python' ? 'python' : 'node';
+    const blocked = !m.ready ? (m.not_ready_reason || '运行成功后才能试运行')
+      : (m.kind === 'node' && !m.node_available ? '本机未找到 node，无法试运行' : '');
+    const dis = blocked ? ' disabled' : '';
+    stage.innerHTML = `<div class="deliver-console">
+        <div class="deliver-console-head"><b>试运行</b>
+          <span class="panel-note">${esc(blocked || '在工作区里执行入口程序并回显输出')}</span></div>
+        <div class="deliver-cmd-row">
+          <code class="deliver-cmd">${esc(runner + ' ' + (m.entry || ''))}</code>
+          <input class="deliver-args" id="deliverArgs" placeholder="可选参数，如 --name 张三" autocomplete="off"${dis}>
+          <button class="btn sm primary" type="button" id="btnDeliverRun" onclick="runDeliverCli()"${dis}>运行</button>
+        </div>
+        <pre class="deliver-out" id="deliverOut">${esc(blocked || '点击「运行」查看程序输出')}</pre>
+      </div>`;
+    return;
+  }
+  if (m.kind === 'web') {
+    stage.innerHTML = '<div class="empty">网页项目尚未就绪（运行成功且测试全部通过后可在线预览）。<br>可在右侧「交付文件」查看源码。</div>';
+    return;
+  }
+  stage.innerHTML = `<div class="empty">这个运行没有可在线体验的入口（没有 index.html 或可执行的命令行程序）。<br>可在右侧「交付文件」查看源码，或下载交付包。</div>`;
+}
+
+function reloadDeliverPreview() {
+  const frame = $('#deliverFrame');
+  if (!frame) return;
+  const base = (app.deliver && app.deliver.preview_url)
+    || frame.getAttribute('src') || '';
+  if (!base) return;
+  frame.setAttribute('src', base + (base.includes('?') ? '&' : '?') + '_t=' + Date.now());
+}
+
+function renderDeliverUsage(m) {
+  const pane = $('#deliverPaneUsage');
+  const kindLabel = { web: '网页应用', python: '命令行程序（Python）',
+    node: '命令行程序（Node.js）', other: '源码包' }[m.kind] || '源码包';
+  const totals = m.totals || {};
+  const cmds = (m.commands || []).map(c => `<div class="deliver-cmd-line">
+      <code>${esc(c)}</code>
+      <button class="btn sm ghost" type="button" onclick="copyDeliverText(this)" data-copy="${esc(c)}">复制</button>
+    </div>`).join('');
+  const readme = m.readme_text
+    ? `<pre class="deliver-readme">${esc(m.readme_text)}</pre>`
+    : '<div class="empty">没有 README</div>';
+  pane.innerHTML = `
+    <div class="deliver-meta">
+      <div class="deliver-meta-row"><span>交付形态</span><b>${esc(kindLabel)}</b></div>
+      <div class="deliver-meta-row"><span>程序入口</span><b class="mono">${esc(m.entry || '—')}</b></div>
+      <div class="deliver-meta-row"><span>测试结果</span><b>${totals.passed || 0} 通过 / ${totals.failed || 0} 失败 / ${totals.skipped || 0} 跳过</b></div>
+    </div>
+    <div class="deliver-section-title">启动方式</div>
+    ${cmds || '<div class="empty">没有识别到启动命令</div>'}
+    <div class="deliver-section-title">README${m.readme ? ' · ' + esc(m.readme) : ''}</div>
+    ${readme}`;
+}
+
+function renderDeliverTests(m) {
+  const pane = $('#deliverPaneTests');
+  const totals = m.totals || {};
+  const tests = (m.tests || []).map(t => {
+    const st = String(t.status || '').toLowerCase();
+    const cases = (t.cases || []).map(c => {
+      const cs = String(c.status || '').toLowerCase();
+      const mark = cs === 'passed' ? '✓' : (cs === 'skipped' ? '–' : '✗');
+      return `<div class="deliver-case" data-status="${esc(cs)}">
+        <span>${mark}</span>
+        <span>${esc(c.acceptance_id || '')} ${esc(c.id || '')}
+          ${c.detail ? '<div class="deliver-case-detail">' + esc(c.detail) + '</div>' : ''}</span>
+      </div>`;
+    }).join('');
+    const uncovered = (t.uncovered || []).map(deliverPlain).join('；');
+    return `<div class="deliver-test-card">
+      <div class="deliver-test-head"><b>${esc(t.node_id || '')} ${esc(t.name || '')}</b>
+        <span class="deliver-test-state" data-status="${esc(st)}">${esc(t.status || '—')}</span></div>
+      <div class="deliver-test-stats">通过 ${t.passed || 0} · 失败 ${t.failed || 0} · 跳过 ${t.skipped || 0}
+        ${t.command ? ' · <code>' + esc(t.command) + '</code>' : ''}</div>
+      ${uncovered ? `<div class="deliver-test-warn">未覆盖验收：${esc(uncovered)}</div>` : ''}
+      ${cases ? `<details class="deliver-cases"><summary>用例明细（${(t.cases || []).length}）</summary>${cases}</details>` : ''}
+    </div>`;
+  }).join('');
+  const acc = (m.acceptance || []).map(a => {
+    const st = a.status || 'missing';
+    const labels = { passed: '通过', failed: '未通过', skipped: '仅跳过', missing: '未覆盖' };
+    return `<div class="deliver-ac" data-status="${esc(st)}">
+      <span class="deliver-ac-id">${esc(a.node_id || '')} ${esc(a.id || '')}</span>
+      <span class="deliver-ac-text">${esc(a.text || '')}</span>
+      <span class="deliver-ac-state">${labels[st] || esc(st)}</span>
+    </div>`;
+  }).join('');
+  pane.innerHTML = `
+    <div class="deliver-summary">
+      <b>${totals.passed || 0}</b> 通过 ·
+      <b>${totals.failed || 0}</b> 失败 ·
+      <b>${totals.skipped || 0}</b> 跳过
+      ${totals.collect_errors ? ` · <b>${totals.collect_errors}</b> 收集错误` : ''}
+    </div>
+    <div class="deliver-section-title">测试单元（${(m.tests || []).length}）</div>
+    ${tests || '<div class="empty">没有测试记录</div>'}
+    <div class="deliver-section-title">验收条款覆盖（${(m.acceptance || []).length}）</div>
+    ${acc || '<div class="empty">没有验收条款</div>'}`;
+}
+
+function renderDeliverFiles(m) {
+  const list = $('#deliverFileList');
+  const view = $('#deliverFileView');
+  if (view) view.hidden = true;
+  list.innerHTML = (m.files || []).map(f => `<div class="file-row" onclick="openDeliverFile('${esc(f.path)}')" title="${esc(f.path)}">
+      <span class="fr-path">${esc(f.path)}</span>
+      <span class="fr-size">${fmtBytes(f.size || 0)}</span>
+    </div>`).join('') || '<div class="empty">没有交付文件</div>';
+}
+
+function showDeliverTab(name) {
+  $$('.deliver-tab').forEach(t => t.classList.toggle('active', t.dataset.dtab === name));
+  const map = { usage: '#deliverPaneUsage', tests: '#deliverPaneTests', files: '#deliverPaneFiles' };
+  Object.keys(map).forEach(k => {
+    const pane = $(map[k]);
+    if (pane) pane.hidden = k !== name;
+  });
+}
+
+async function openDeliverFile(path) {
+  const rid = (app.deliver && app.deliver.run_id) || currentRunId();
+  if (!rid) return;
+  try {
+    const r = await getJSON('/api/runs/' + encodeURIComponent(rid)
+      + '/file?path=' + encodeURIComponent(path));
+    if (!r.ok && r.error) { toast(r.error, true); return; }
+    $('#deliverFilePath').textContent = path + (r.truncated ? '（已截断）' : '');
+    $('#deliverFileBody').textContent = r.content || '';
+    $('#deliverFileView').hidden = false;
+  } catch (e) {
+    toast('打开文件失败：' + (e && e.message ? e.message : e), true);
+  }
+}
+
+function closeDeliverFile() {
+  const view = $('#deliverFileView');
+  if (view) view.hidden = true;
+}
+
+async function runDeliverCli() {
+  const m = app.deliver;
+  const rid = (m && m.run_id) || currentRunId();
+  if (!m || !rid) return;
+  const btn = $('#btnDeliverRun');
+  const out = $('#deliverOut');
+  if (!out) return;
+  const args = ($('#deliverArgs') && $('#deliverArgs').value) || '';
+  if (btn) btn.disabled = true;
+  out.textContent = '运行中…';
+  out.dataset.state = 'running';
+  try {
+    const r = await api('/api/runs/' + encodeURIComponent(rid) + '/execute',
+      { entry: m.entry, args: args, timeout: 10 });
+    if (!r.ok) {
+      out.textContent = '无法运行：' + (r.message || '未知错误');
+      out.dataset.state = 'err';
+      return;
+    }
+    const parts = [];
+    if (r.command) parts.push('$ ' + r.command.map(String).join(' '));
+    if (r.timed_out) parts.push('⚠ ' + (r.message || '运行超时'));
+    if (r.stdout) parts.push(r.stdout.replace(/\n$/, ''));
+    if (r.stderr) parts.push('[stderr]\n' + r.stderr.replace(/\n$/, ''));
+    if (!r.stdout && !r.stderr) parts.push('（无输出）');
+    parts.push(`退出码：${r.exit_code == null ? '—' : r.exit_code} · 用时 ${r.duration_ms || 0} ms`);
+    out.textContent = parts.join('\n');
+    out.dataset.state = (r.exit_code === 0 && !r.timed_out) ? 'ok' : 'err';
+  } catch (e) {
+    out.textContent = '请求失败：' + (e && e.message ? e.message : e);
+    out.dataset.state = 'err';
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function copyDeliverText(btn) {
+  const text = (btn && btn.dataset && btn.dataset.copy) || '';
+  const done = () => toast('已复制：' + text);
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(done, () => fallbackDeliverCopy(text));
+  } else {
+    fallbackDeliverCopy(text);
+  }
+}
+
+function fallbackDeliverCopy(text) {
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    document.body.removeChild(ta);
+    toast('已复制');
+  } catch (e) {
+    toast('复制失败，请手动选中复制', true);
+  }
 }
 
 (async function boot() {

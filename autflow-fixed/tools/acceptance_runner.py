@@ -322,6 +322,12 @@ def suite_definitions():
             "server": False,
         },
         {
+            "name": "deliverable_test",
+            "title": "成果展示 · 交付清单、可试判定与入口识别（单元）",
+            "command": [py, "tools/deliverable_test.py"],
+            "server": False,
+        },
+        {
             "name": "browser_e2e",
             "title": "C · 真实浏览器完整验收",
             "command": ["node", "tools/browser_e2e.js"],

@@ -776,7 +776,22 @@ def venv_dir(workspace):
 
 def venv_python(workspace):
     """返回工作区 .venv 的解释器路径；不存在返回空串。"""
-    root = venv_dir(workspace)
+    return _venv_python_in(venv_dir(workspace))
+
+
+# 运行级虚拟环境模板：第一次建好的 .venv 会快照到这里，后续运行直接复制，
+# 不再重复执行 python -m venv + pip install。可用 AUTFLOW_VENV_TEMPLATE 覆盖位置。
+VENV_TEMPLATE_ENV = "AUTFLOW_VENV_TEMPLATE"
+
+
+def venv_template_dir():
+    """模板目录：按 Python 主次版本分目录，避免不同解释器混用。"""
+    root = os.environ.get(VENV_TEMPLATE_ENV) or os.path.join(
+        os.path.expanduser("~"), ".autflow-venv")
+    return os.path.join(root, "%d.%d" % sys.version_info[:2])
+
+
+def _venv_python_in(root):
     candidates = (
         [os.path.join(root, "Scripts", "python.exe"),
          os.path.join(root, "Scripts", "python")]
@@ -790,6 +805,40 @@ def venv_python(workspace):
     return ""
 
 
+def _copy_venv(src, dst):
+    """把模板目录复制成目标 venv；目标已存在或复制失败时返回 False。"""
+    if os.path.isdir(dst):
+        return False
+    try:
+        shutil.copytree(src, dst, symlinks=False,
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        return True
+    except OSError:
+        shutil.rmtree(dst, ignore_errors=True)
+        return False
+
+
+def snapshot_venv_template(workspace):
+    """把工作区 .venv 快照成可复用的模板；模板已存在时直接返回它的路径。"""
+    src = venv_dir(workspace)
+    if not _venv_python_in(src):
+        return ""
+    dst = venv_template_dir()
+    if _venv_python_in(dst):
+        return dst
+    tmp = dst + ".tmp"
+    try:
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.rmtree(tmp, ignore_errors=True)
+        shutil.copytree(src, tmp, symlinks=False,
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        os.replace(tmp, dst)
+        return dst
+    except OSError:
+        shutil.rmtree(tmp, ignore_errors=True)
+        return ""
+
+
 def ensure_venv(workspace, timeout=300):
     """确保工作区有可用的 .venv，返回 ``(python, created, error)``。
 
@@ -800,6 +849,20 @@ def ensure_venv(workspace, timeout=300):
     if python:
         return python, False, ""
     root = venv_dir(workspace)
+    # 有模板就复制，省掉 python -m venv 和 pip 安装；复制失败再退回新建。
+    template = venv_template_dir()
+    if _venv_python_in(template):
+        try:
+            with _pip_guard(workspace, timeout):
+                python = venv_python(workspace)
+                if python:
+                    return python, False, ""
+                if _copy_venv(template, root):
+                    python = venv_python(workspace)
+                    if python:
+                        return python, True, ""
+        except (OSError, RuntimeError):
+            pass
     try:
         os.makedirs(os.path.dirname(root), exist_ok=True)
         # 并发节点可能同时触发创建：同一时刻只允许一个线程/进程建 venv。
@@ -1523,6 +1586,42 @@ def _test_file_hint(workspace, text, fallback="tests"):
     return match.group(1).replace("\\", "/") if match else fallback
 
 
+def ensure_node_modules(workspace, timeout=180):
+    """工作区有 package.json 但缺 node_modules 时执行一次 npm install。"""
+    package = os.path.join(workspace, "package.json")
+    if not os.path.isfile(package):
+        return {"ok": True, "skipped": True}
+    modules = os.path.join(workspace, "node_modules")
+    marker = os.path.join(workspace, ".autflow", "npm-installed.json")
+    if os.path.isfile(marker):
+        return {"ok": True, "skipped": True}
+    if os.path.isdir(modules) and os.listdir(modules):
+        return {"ok": True, "skipped": True}
+    if not shutil.which("npm"):
+        return {"ok": False, "error": "本机未安装 npm，无法安装前端依赖"}
+    try:
+        proc = subprocess.run(
+            "npm install --no-audit --no-fund",
+            cwd=workspace, env=_proc_env(), shell=True,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, encoding="utf-8", errors="replace",
+            timeout=max(30, int(timeout)),
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"ok": False, "error": "npm install 失败：%s" % exc}
+    output = proc.stdout or ""
+    if proc.returncode != 0:
+        return {"ok": False, "error": "npm install 退出码 %s" % proc.returncode,
+                "output": last_lines(output, 12)}
+    try:
+        os.makedirs(os.path.dirname(marker), exist_ok=True)
+        with open(marker, "w", encoding="utf-8") as stream:
+            json.dump({"ok": True}, stream)
+    except OSError:
+        pass
+    return {"ok": True, "output": last_lines(output, 6)}
+
+
 def _execute_node_test_unit(workspace, stage, node, task, timeout, manifest, sources):
     """执行 Node 内置测试并生成与 pytest 相同的结构化 test-v1 报告。"""
     files = manifest.get("files") or []
@@ -1540,6 +1639,14 @@ def _execute_node_test_unit(workspace, stage, node, task, timeout, manifest, sou
                        "test_report_path": path, "error_code": "FAILED_TEST"},
             "report": report,
         }
+
+    node_env = ensure_node_modules(workspace)
+    if not node_env.get("ok"):
+        return _env_result(workspace, stage, node, task, files,
+                           "前端依赖安装失败：%s\n%s" % (
+                               node_env.get("error", ""),
+                               last_lines(node_env.get("output") or "", 12)),
+                           {"env": {"runner": "npm"}})
 
     source_mapping = scan_acceptance_map(sources, acceptance_spec(task or node))
     command = (node.get("test_command") or (task or {}).get("test_command") or "").strip()
@@ -1793,6 +1900,12 @@ def execute_test_unit(workspace, stage, node, task=None, timeout=None):
                 return _env_result(workspace, stage, node, task, files, reason,
                                    {"preflight": preflight, "env": env_info})
         env_info["requirements"] = _append_requirements(workspace, ["pytest"]) or ""
+
+    # 首次建好的 .venv（含 pytest）快照成模板，后续运行复制即可。
+    try:
+        env_info["template"] = snapshot_venv_template(workspace)
+    except OSError:
+        env_info["template"] = ""
 
     try:
         copied = _materialize(stage, workspace, manifest)
