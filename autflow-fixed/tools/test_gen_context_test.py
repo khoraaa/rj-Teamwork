@@ -58,6 +58,44 @@ class BusinessContextTest(unittest.TestCase):
         self.assertIn("截断", text)
 
 
+class ApiSurfaceAndTruncationHintTest(unittest.TestCase):
+    def test_api_surface_includes_constants_enum_and_defaults(self):
+        root = tempfile.mkdtemp(prefix="testgen-api-")
+        os.makedirs(os.path.join(root, "src", "m1"))
+        path = os.path.join(root, "src", "m1", "models.py")
+        with open(path, "w", encoding="utf-8") as stream:
+            stream.write(
+                "from dataclasses import dataclass\n"
+                "from enum import Enum\n\n"
+                "MAX_SPAN_MINUTES = 240\n"
+                "STATUS_RESERVED = 'reserved'\n\n"
+                "class Status(Enum):\n"
+                "    RESERVED = 'reserved'\n"
+                "    CANCELLED = 'cancelled'\n\n"
+                "@dataclass\n"
+                "class Item:\n"
+                "    status: str = Status.RESERVED\n"
+                "    grace_minutes: int = 15\n")
+        surface = test_unit._python_api_surface(root, ["src/m1/models.py"])
+        self.assertIn("MAX_SPAN_MINUTES = 240", surface)
+        self.assertIn("STATUS_RESERVED = 'reserved'", surface)
+        self.assertIn("class Status(Enum):", surface)
+        self.assertIn("RESERVED = 'reserved'", surface)
+        self.assertIn("grace_minutes: int = 15", surface)
+
+    def test_truncation_note_lists_hidden_files(self):
+        root = tempfile.mkdtemp(prefix="testgen-trunc-")
+        os.makedirs(os.path.join(root, "src", "m1"))
+        with open(os.path.join(root, "src", "m1", "a_big.py"), "w", encoding="utf-8") as stream:
+            stream.write("x = 1\n" * 500)
+        with open(os.path.join(root, "src", "m1", "z_service.py"), "w", encoding="utf-8") as stream:
+            stream.write("def run():\n    return 1\n")
+        text = test_unit._business_context(root, limit=1500)
+        self.assertIn("截断", text)
+        self.assertIn("read_file", text)
+        self.assertIn("z_service.py", text)
+
+
 class PromptTest(unittest.TestCase):
     def test_prompt_has_code_ac_and_hard_rules(self):
         root = make_workspace()

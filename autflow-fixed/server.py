@@ -54,6 +54,24 @@ PREVIEW_CACHE_DIR = os.path.join(DATA_DIR, "preview_cache")
 LOCAL_CODE_EXECUTION_ENABLED = os.environ.get("AUTFLOW_ENABLE_LOCAL_CODE_EXECUTION") == "1"
 # 同一个审核节点连续退回达到这个次数就结束本次运行，避免"退回→重跑→再退回"无限循环
 MAX_APPROVAL_RETURNS = 3
+# 成果展示：后台运行的“在线试用”服务进程（run_id -> 进程、地址、日志）
+_SERVICES = {}
+_SERVICES_LOCK = threading.Lock()
+
+
+def _deliverable_service_cmd(entry):
+    """把交付入口映射成后台启动命令；返回 (cmd, error)。"""
+    ext = os.path.splitext(entry)[1].lower()
+    if ext == ".py":
+        if entry in ("app/server.py", "app/main.py", "app/__init__.py"):
+            return [sys.executable, "-m", entry[:-3].replace("/", ".")], ""
+        return [sys.executable, entry], ""
+    if ext in (".js", ".mjs", ".cjs"):
+        node = shutil.which("node")
+        if not node:
+            return None, "未找到 Node.js（node），无法启动该程序"
+        return [node, entry], ""
+    return None, "不支持的入口：%s（支持 .py / .js / .mjs / .cjs）" % entry
 
 sys.path.insert(0, BASE_DIR)
 import llm_client                                    # noqa: E402  模型接入与密钥管理
@@ -150,7 +168,7 @@ NODE_FIELDS = ("id", "type", "name", "role", "deps", "status", "retry_count", "a
                # 这个节点落盘的文件清单（路径/行数/哈希/是否存在），审核与查看都看它
                "files",
                # 逐子步骤生成的状态：每步的文件、行区间、当前片段与人工反馈历史
-               "steps_state",
+               "steps_state", "steps_plan", "step_resume", "step_fail_step",
                # AI 评审报告：评审节点跑完留下的结论，人工据此通过或退回
                "ai_report",
                # 阶段 3 测试单元：生成/审查/执行、回退熔断与结构化报告
@@ -1721,8 +1739,35 @@ def _clauses(text):
     “并且/同时/以及”不再单切：它们后面往往是一个动作的补语，切开后会得到
     “不依赖定时器累加”这种没有谓语的半句，变成不可能完成的子步骤。
     切完仍然很短、又没有动作词的碎片，按原顺序并回上一句。
+    括号与引号里的内容不切，避免把 JSON 示例切成碎片标题。
     """
-    parts = re.split(r"[，,；;。\n]+", str(text or ""))
+    parts, buf = [], []
+    depth, quote, escape = 0, "", False
+    for ch in str(text or ""):
+        if quote:
+            buf.append(ch)
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == quote:
+                quote = ""
+            continue
+        if ch in ("'", '"') and depth > 0:
+            quote = ch
+            buf.append(ch)
+            continue
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth = max(0, depth - 1)
+        if ch in "，,；;。\n" and depth == 0:
+            parts.append("".join(buf))
+            buf = []
+            continue
+        buf.append(ch)
+    if buf:
+        parts.append("".join(buf))
     out = []
     for p in parts:
         p = p.strip(" \t\u3000·、0123456789.（）()")
@@ -1735,11 +1780,25 @@ def _clauses(text):
     return out
 
 
+NEGATION_WORDS = ("不需要", "无需", "不用", "不必", "禁止", "不得", "不要", "不支持",
+                  "不提供", "不涉及", "不做", "不能", "不允许", "没有", "免于", "免")
+
+
+def _negated_at(low, idx):
+    """能力词前面紧挨着否定词（如“不需要登录”“免登录”）时返回 True。"""
+    for neg in NEGATION_WORDS:
+        pos = low.rfind(neg, 0, idx)
+        if pos >= 0 and idx - (pos + len(neg)) <= 6:
+            return True
+    return False
+
+
 def _cap_of(clause, hint=""):
     """小句 → 能力条目。
 
     同一个词可能命中多条（“登录日志”既能算登录也能算审计），所以先看
     模块名里有没有这个词——模块叫“安全审计”时，日志优先于登录。
+    被否定的能力词不算（“不需要登录”不能生成 login()/issue_token()）。
     """
     low = clause.lower()
     hint_low = (hint or "").lower()
@@ -1748,6 +1807,8 @@ def _cap_of(clause, hint=""):
         for k in item[0]:
             k_low = k.lower()
             if k_low not in low:
+                continue
+            if _negated_at(low, low.index(k_low)):
                 continue
             pos = [hint_low.index(x) for x in item[0] if x in hint_low]
             key = (1 if pos else 0, -(min(pos) if pos else 10 ** 6),
@@ -1782,6 +1843,12 @@ def _is_constraint_clause(clause, cap=None):
         return False
     if text.startswith("满足约束") or text.startswith("并确保"):
         return True
+    low = text.lower()
+    for item in CAPABILITIES:
+        for k in item[0]:
+            idx = low.find(k.lower())
+            if idx >= 0 and _negated_at(low, idx):
+                return True
     if cap:
         return False
     if not CONSTRAINT_HINT_RE.search(text):
@@ -1968,8 +2035,22 @@ def _steps_for(kind, module, role, acceptance, has_data=False, has_api=False, pr
                 {"title": "写本地运行说明", "file": "README.md",
                  "how": "说明如何打开页面以及如何运行 node --test"},
             ]
-        return [{"title": "建立目录与运行入口", "how": "创建 src/、tests/ 目录与 README，给出启动命令"},
-                {"title": "建立测试基线", "how": "python -m pytest -q 能跑起来（哪怕只有 1 条用例）"}]
+        return [
+            {"title": "建立目录与依赖清单", "file": "requirements.txt",
+             "symbols": ["flask"], "est_lines": 5,
+             "how": "创建 src/、tests/ 目录与 README.md；requirements.txt 写运行需要的第三方依赖（如 flask）",
+             "assertion": "目录结构就位，requirements.txt 列出实际使用的第三方包"},
+            {"title": "建立可启动的应用入口", "file": "src/app.py",
+             "symbols": ["create_app()", "__main__"], "est_lines": 30,
+             "how": ("在 src/app.py 提供最小 Flask 入口：create_app() 返回 Flask 应用，"
+                     "if __name__ == '__main__' 监听 PORT（默认 8000）；src/__init__.py 可以导入它；"
+                     "不要 import 尚未创建的模块"),
+             "assertion": "from src.app import create_app 能导入通过"},
+            {"title": "建立测试基线", "file": "tests/test_smoke.py",
+             "symbols": ["unittest"], "est_lines": 15,
+             "how": "写 1 条骨架自检用例，确保 python -m pytest -q 能收集并跑通",
+             "assertion": "python -m pytest -q 退出码 0"},
+        ]
     if kind == "design":
         return _design_steps(module, acceptance, profile)
     if kind == "implementation":
@@ -2187,13 +2268,17 @@ def _deliverable_layout(ws_dir, files):
         return ""
 
     web_entry = pick(["index.html", "public/index.html", "web/index.html",
-                      "frontend/index.html", "dist/index.html", "index.htm"])
+                      "frontend/index.html", "dist/index.html", "index.htm",
+                      "static/index.html"])
 
     py_files = [f for f in files if "/" not in f and f.endswith(".py")
                 and not f.startswith(("test_", "conftest")) and f not in ("setup.py",)]
+    # 装配任务生成的 Flask 应用入口是 app/server.py（或 app/main.py），
+    # 需要按模块方式启动（python -m app.server），否则 app 包内的相对导入会失败。
     py_entry = ""
-    for pref in ("main.py", "app.py", "cli.py", "run.py", "server.py"):
-        if pref in py_files:
+    for pref in ("main.py", "app.py", "cli.py", "run.py", "server.py",
+                 "app/server.py", "app/main.py", "app/__init__.py"):
+        if pref in fset and pref.endswith(".py"):
             py_entry = pref
             break
     if not py_entry:
@@ -2245,7 +2330,10 @@ def _deliverable_layout(ws_dir, files):
     if web_entry:
         commands.append("在浏览器中直接打开 %s（或使用下方「在线预览」）" % web_entry)
     if py_entry:
-        commands.append("python %s" % py_entry)
+        if py_entry in ("app/server.py", "app/main.py", "app/__init__.py"):
+            commands.append("python -m %s" % py_entry[:-3].replace("/", "."))
+        else:
+            commands.append("python %s" % py_entry)
     if node_entry:
         commands.append("node %s" % node_entry)
     for name in ("start", "serve", "dev"):
@@ -2254,12 +2342,14 @@ def _deliverable_layout(ws_dir, files):
     if scripts.get("test"):
         commands.append("npm test")
 
-    if web_entry:
-        kind, entry = "web", web_entry
-    elif py_entry:
+    # 程序入口优先于静态页面：Flask 类应用同时带 static/index.html 时，
+    # 应识别为 python 入口（可试运行），静态页面只用于在线预览。
+    if py_entry:
         kind, entry = "python", py_entry
     elif node_entry:
         kind, entry = "node", node_entry
+    elif web_entry:
+        kind, entry = "web", web_entry
     else:
         kind, entry = "other", ""
     return {
@@ -2273,7 +2363,9 @@ def _deliverable_tests(nodes):
     """汇总测试节点、验收条款覆盖情况与总数，供成果展示页使用。"""
     tests = []
     acceptance = []
-    totals = {"passed": 0, "failed": 0, "skipped": 0, "collect_errors": 0, "nodes": 0}
+    totals = {"passed": 0, "failed": 0, "skipped": 0, "collect_errors": 0,
+              "manual_pending": 0, "nodes": 0}
+    all_manual_pending = []
     for node in nodes or []:
         if not isinstance(node, dict):
             continue
@@ -2295,15 +2387,47 @@ def _deliverable_tests(nodes):
                     and str(c.get("status") or "").lower() == "skipped")
             f = sum(1 for c in cases if isinstance(c, dict)
                     and str(c.get("status") or "").lower() not in ("passed", "skipped"))
+        manual_pending = []
+        for item in (report.get("manual_pending") or []):
+            if not isinstance(item, dict):
+                continue
+            manual_pending.append({
+                "node_id": node.get("id"),
+                "node": node.get("name") or node.get("id"),
+                "acceptance_id": str(item.get("acceptance_id") or ""),
+                "case_id": str(item.get("case_id") or ""),
+                "file": str(item.get("file") or ""),
+                "detail": str(item.get("detail") or "")[:300],
+            })
+        if not manual_pending:
+            # 旧报告没有 manual_pending 字段时从 coverage 的 manual 状态补齐。
+            for cov in (report.get("coverage") or []):
+                if not isinstance(cov, dict) or cov.get("status") != "manual":
+                    continue
+                manual_pending.append({
+                    "node_id": node.get("id"),
+                    "node": node.get("name") or node.get("id"),
+                    "acceptance_id": str(cov.get("acceptance_id") or ""),
+                    "case_id": str(cov.get("case_id") or ""),
+                    "file": "", "detail": "",
+                })
+        all_manual_pending.extend(manual_pending)
         totals["passed"] += p
         totals["failed"] += f
         totals["skipped"] += s
         totals["collect_errors"] += ce
+        totals["manual_pending"] += len(manual_pending)
         totals["nodes"] += 1
         tests.append({
             "node_id": node.get("id"), "name": node.get("name") or node.get("id"),
             "status": node.get("status") or "",
             "passed": p, "failed": f, "skipped": s, "collect_errors": ce,
+            "manual_pending": [
+                {"acceptance_id": item["acceptance_id"],
+                 "case_id": item["case_id"], "file": item["file"],
+                 "detail": item["detail"]}
+                for item in manual_pending
+            ],
             "command": report.get("command") or "",
             "report_path": node.get("test_report_path") or "",
             "uncovered": node.get("uncovered_acceptance") or [],
@@ -2311,6 +2435,7 @@ def _deliverable_tests(nodes):
                 {"id": c.get("id") or c.get("case_id") or "",
                  "acceptance_id": c.get("acceptance_id") or "",
                  "status": c.get("status") or "",
+                 "manual": bool(test_unit.is_manual_verification_case(c)),
                  "detail": str(c.get("detail") or "")[:500]}
                 for c in cases if isinstance(c, dict)
             ],
@@ -2322,22 +2447,27 @@ def _deliverable_tests(nodes):
             ac = str(case.get("acceptance_id") or "").strip()
             if not ac:
                 continue
-            row = per.setdefault(ac, {"passed": 0, "failed": 0, "skipped": 0})
+            row = per.setdefault(ac, {"passed": 0, "failed": 0, "skipped": 0,
+                                      "manual": 0})
             st = str(case.get("status") or "").lower()
             if st == "passed":
                 row["passed"] += 1
             elif st == "skipped":
                 row["skipped"] += 1
+                if test_unit.is_manual_verification_case(case):
+                    row["manual"] += 1
             else:
                 row["failed"] += 1
         criteria = node.get("acceptance") or []
         for i, text in enumerate(criteria if isinstance(criteria, list) else []):
             ac = "AC-%d" % (i + 1)
-            row = per.get(ac) or {"passed": 0, "failed": 0, "skipped": 0}
+            row = per.get(ac) or {"passed": 0, "failed": 0, "skipped": 0, "manual": 0}
             if row["failed"]:
                 state = "failed"
             elif row["passed"]:
                 state = "passed"
+            elif row["manual"]:
+                state = "manual"
             elif row["skipped"]:
                 state = "skipped"
             else:
@@ -2346,9 +2476,9 @@ def _deliverable_tests(nodes):
                 "node_id": node.get("id"), "node": node.get("name") or node.get("id"),
                 "id": ac, "text": str(text), "status": state,
                 "passed": row["passed"], "failed": row["failed"],
-                "skipped": row["skipped"],
+                "skipped": row["skipped"], "manual": row.get("manual", 0),
             })
-    return tests, acceptance, totals
+    return tests, acceptance, totals, all_manual_pending
 
 
 def _deliverable_manifest(run_id, ws_dir, run_obj, nodes):
@@ -2363,17 +2493,23 @@ def _deliverable_manifest(run_id, ws_dir, run_obj, nodes):
             continue
         file_rows.append({"path": rel, "name": rel.rsplit("/", 1)[-1],
                           "size": size, "ext": os.path.splitext(rel)[1].lower()})
-    tests, acceptance, totals = _deliverable_tests(nodes)
+    tests, acceptance, totals, manual_pending = _deliverable_tests(nodes)
     status = str((run_obj or {}).get("status") or "")
     failed_tests = int(totals.get("failed") or 0) + int(totals.get("collect_errors") or 0)
-    # 成果可试用必须同时满足：运行成功结束，且测试没有失败/收集错误。
-    # 只按 run.status 判断会把“运行成功但测试仍失败”的项目当成可交付成果。
-    ready = status == "SUCCESS" and failed_tests == 0
+    missing_acceptance = sum(1 for item in acceptance
+                             if str(item.get("status") or "") == "missing")
+    # 成果可试用必须同时满足：运行成功结束、测试没有失败/收集错误、
+    # 且所有验收条款都至少被用例提及（待人工验证的 manual 不阻塞，但会显著提示）。
+    # 只按 run.status 判断会把“运行成功但测试仍失败/条款没覆盖”的项目当成可交付成果。
+    ready = status == "SUCCESS" and failed_tests == 0 and missing_acceptance == 0
     not_ready_reason = ""
     if status != "SUCCESS":
         not_ready_reason = "运行尚未成功结束（当前状态：%s）。测试全部通过后即可在此试用完整成果。" % (status or "未知")
     elif failed_tests:
         not_ready_reason = "运行已结束，但仍有 %d 项测试未通过；修复并重新运行后即可在此试用完整成果。" % failed_tests
+    elif missing_acceptance:
+        not_ready_reason = ("运行已结束，但还有 %d 条验收条款没有对应的测试用例覆盖；"
+                            "补齐测试后即可在此试用完整成果。" % missing_acceptance)
     preview_url = ""
     if layout["web_entry"]:
         parent = os.path.dirname(layout["web_entry"])
@@ -2398,6 +2534,7 @@ def _deliverable_manifest(run_id, ws_dir, run_obj, nodes):
         "commands": layout["commands"], "readme": layout["readme"],
         "readme_text": layout["readme_text"],
         "tests": tests, "totals": totals, "acceptance": acceptance,
+        "manual_pending": manual_pending,
     }
 
 
@@ -3225,8 +3362,11 @@ def decompose_spec(spec):
                        ["构建脚本可一键起服务", "目录结构与模板、规格存放就位"],
                        kind="foundation", part="skeleton",
                        what="把项目骨架立起来：目录、入口、测试基线",
-                       how="建 src/、tests/ 目录与 README；确保 python -m pytest -q 能跑",
-                       files=["README.md", "src/__init__.py", "tests/__init__.py"],
+                       how=("建 src/、tests/ 目录、README.md 与 requirements.txt；"
+                            "在 src/app.py 提供最小可启动入口（create_app() 与 PORT 环境变量）；"
+                            "确保 python -m pytest -q 能跑"),
+                       files=["README.md", "requirements.txt", "src/__init__.py",
+                              "src/app.py", "tests/__init__.py", "tests/test_smoke.py"],
                        source_label="%s/derived/engineering-skeleton" % spec["id"])
 
     # 文档证据 → 归属模块（按接口/表的标题与模块名做字面匹配）
@@ -3454,12 +3594,53 @@ def decompose_spec(spec):
 
     tails = [t["id"] for t in tasks
              if not any(t["id"] in other["depends_on"] for other in tasks)]
+    # 非纯前端项目必须先把各模块装配成一个能启动的应用，再做端到端联调。
+    # 以前模板直接让“集成联调”节点把模块“装到一起”（该节点只能写测试文件），
+    # 结果所有模块各自选用框架/存储/响应结构，整个工作区没有可运行入口，
+    # 集成节点和“成果展示/试运行”都无从下手。
+    assembly = None
+    if not frontend_static:
+        assembly = add(
+            "应用装配与运行入口", None, "后端", "P0", 2, tails,
+            ["统一入口可启动，所有模块接口在同一应用下可访问",
+             "静态页面可直接访问并与后端接口连通",
+             "requirements.txt 列出真实依赖，按 README 可本地启动"],
+            kind="implementation", part="integrate", out_schema="code-result-v1",
+            what="把各模块装成一个可启动的应用：统一入口、路由注册、静态页面与依赖清单",
+            how="读 docs/design-*.md 与 src/api/*.py，列出全部路由与处理函数；在 app/__init__.py 建 create_app() 并注册全部路由（可写薄适配器统一各模块的响应结构与存储），在 app/server.py 提供可执行入口（PORT 环境变量，默认 8000），静态页面放 static/index.html，依赖写 requirements.txt",
+            files=["app/__init__.py", "app/server.py", "requirements.txt",
+                   "static/index.html"],
+            steps=[
+                {"title": "梳理模块路由并统一入口",
+                 "how": "读 docs/design-*.md 与 src/api/*.py，列出每个模块的路由/处理函数；app/__init__.py 建 create_app() 注册全部路由，统一返回结构",
+                 "file": "app/__init__.py", "symbols": ["create_app()"],
+                 "assertion": "导入 create_app 不报错且全部模块路由都能访问",
+                 "est_lines": 40},
+                {"title": "提供可执行服务入口",
+                 "how": "app/server.py 写 if __name__ == '__main__' 启动入口，监听 0.0.0.0 与 PORT 环境变量（默认 8000）",
+                 "file": "app/server.py", "symbols": ["__main__"],
+                 "assertion": "python -m app.server 能启动且导入无错误",
+                 "est_lines": 20},
+                {"title": "生成静态页面",
+                 "how": "static/index.html 提供登录、会议室列表、预约与我的预约的基本页面，调用后端接口",
+                 "file": "static/index.html", "symbols": ["index.html"],
+                 "assertion": "页面可通过应用访问且包含主要操作区",
+                 "est_lines": 60},
+                {"title": "列出运行依赖",
+                 "how": "requirements.txt 写代码实际导入的第三方包（如 flask），版本范围可用",
+                 "file": "requirements.txt", "symbols": ["flask"],
+                 "assertion": "依赖与代码导入一致，pip install -r requirements.txt 后可启动",
+                 "est_lines": 5},
+            ],
+            source_label="%s/derived/assembly" % spec["id"])
+        trace.append("P5 增加「应用装配与运行入口」：统一入口、静态页面与依赖（原模板只到集成测试）")
+    integ_deps = [assembly["id"]] if assembly else tails
     integ_acc = ["端到端跑通主流程", "回归既有功能无退化"] + constraints
     integ_sources = [
         "%s/derived/integration-e2e" % spec["id"],
         "%s/derived/integration-regression" % spec["id"],
     ] + ["%s/constraints/%d" % (spec["id"], i + 1) for i in range(len(constraints))]
-    integ = add("集成联调与整体验收", None, "测试", "P0", 2, tails, integ_acc,
+    integ = add("集成联调与整体验收", None, "测试", "P0", 2, integ_deps, integ_acc,
                 kind="integration", part="integrate", out_schema="test-v1",
                 what="把所有模块装到一起，跑端到端主流程并回归",
                 how=("node --test 跑全量前端用例；按约束逐条核对" if frontend_static
@@ -3470,7 +3651,7 @@ def decompose_spec(spec):
                 acceptance_sources=integ_sources)
     add("交付清单与上线说明", None, "架构师", "P1", 1, [integ["id"]],
         ["启动方式、配置文件、遗留风险写清楚"],
-        kind="delivery", part="delivery", out_schema="verify-v1",
+        kind="delivery", part="delivery", out_schema="code-result-v1",
         what="输出交付清单：怎么启动、怎么配置、还有哪些风险",
         how="写 README 的「运行方式」与「已知限制」两节",
         files=["README.md"],
@@ -4688,6 +4869,9 @@ class Engine:
             node["retry_count"] = 0
             node["gate"] = {}
             node["output"] = None
+            node["steps_state"] = []
+            node.pop("step_resume", None)
+            node.pop("step_fail_step", None)
             node.pop("ai_report", None)      # 重跑后旧评审结论作废，不能拿旧报告放行
             node["duration"] = 0.0
             node["duration_base"] = 0.0
@@ -4759,10 +4943,12 @@ class Engine:
                 value = output.get(key)
                 if value:
                     lines.append("%s：%s" % (key, str(value)[:400]))
-            for item in (output.get("failed") or [])[:8]:
-                if isinstance(item, dict) and item.get("error"):
-                    lines.append("%s：%s" % (item.get("path") or "?",
-                                             str(item["error"])[:300]))
+            failed_items = output.get("failed")
+            if isinstance(failed_items, list):
+                for item in failed_items[:8]:
+                    if isinstance(item, dict) and item.get("error"):
+                        lines.append("%s：%s" % (item.get("path") or "?",
+                                                 str(item["error"])[:300]))
             uncovered = output.get("uncovered_acceptance") or []
             if uncovered:
                 lines.append("未覆盖的验收：%s" % "；".join(
@@ -5289,6 +5475,8 @@ class Engine:
                 item for item in (n.get("test_feedback") or "",
                                   n.get("rework_context") or "") if item
             ),
+            "step_resume": n.get("step_resume"),
+            "steps_state": _clone(n.get("steps_state") or []),
         }
         if ctx["agent"] == "tool" and str((ctx.get("task") or {}).get("kind") or "") == "verification":
             try:
@@ -5302,6 +5490,413 @@ class Engine:
     def _agent_log(self, node_id, message):
         """工作线程只往队列里塞日志，落盘统一在调度线程做（避免并发写节点状态）。"""
         self._log_q.put((node_id, message))
+
+    # ---------------- 子步骤执行（步骤级运行，失败只回退对应子步骤） ----------------
+    def _use_steps_execution(self, ctx):
+        """本次执行是否按子步骤逐个跑。
+
+        正常首跑、以及带着 step_resume 的子步骤失败重试，都按子步骤逐个执行；
+        节点级返工（评审/测试回退只给了 rework_context）保持整节点一次执行。
+        """
+        if ctx.get("step_resume") is not None:
+            return True
+        if str(ctx.get("rework_context") or "").strip():
+            return False
+        return not (ctx.get("rework") or {}).get("note")
+
+    def _test_step_plan(self, task):
+        """拆出测试任务的用例子步骤与最后的“运行测试”子步骤。"""
+        steps = [s for s in (task.get("steps") or []) if isinstance(s, dict)]
+        case_steps = [(i, s) for i, s in enumerate(steps)
+                      if str(s.get("acceptance_id") or "").strip()]
+        run_index = next((i for i, s in enumerate(steps)
+                          if not str(s.get("acceptance_id") or "").strip()), None)
+        return steps, case_steps, run_index
+
+    def _coding_step_task(self, task, step, index, total):
+        """把整节点任务收窄成一个子步骤任务（落点文件、做法、验收照搬）。"""
+        narrowed = _clone(task)
+        step_file = str(step.get("file") or "").replace("\\", "/").strip()
+        title = str(step.get("title") or "").strip()
+        what = str(task.get("what") or task.get("title") or "").strip()
+        narrowed["steps"] = [step]
+        narrowed["what"] = "%s（子步骤 %d/%d）：%s" % (
+            what or "实现", index + 1, total, title or what)
+        extra_what = str(step.get("what") or "").strip()
+        if extra_what:
+            narrowed["what"] += " —— " + extra_what
+        how = str(step.get("how") or "").strip()
+        if how:
+            narrowed["how"] = how
+        symbols = [str(x) for x in (step.get("symbols") or []) if str(x).strip()]
+        if symbols:
+            narrowed["how"] = (str(narrowed.get("how") or "") +
+                               "；本子步骤涉及的符号：" + "、".join(symbols)).strip("；")
+        assertion = str(step.get("assertion") or step.get("done_when") or "").strip()
+        if assertion:
+            narrowed["acceptance"] = [assertion]
+        task_files = [str(p).replace("\\", "/").strip()
+                      for p in (task.get("files") or []) if str(p).strip()]
+        if step_file:
+            narrowed["step_target"] = step_file
+            narrowed["files"] = task_files if task_files else [step_file]
+            note = "本子步骤主目标文件：%s" % step_file
+            siblings = [p for p in task_files if p != step_file]
+            if siblings:
+                note += "；同一任务声明的其他文件（%s）也可在本步骤内修改" % "、".join(
+                    siblings[:8])
+            narrowed["how"] = (str(narrowed.get("how") or "") + "；" + note).strip("；")
+        return narrowed, step_file
+
+    def _verify_step_artifacts(self, ws, targets):
+        """子步骤声称完成后，按工作区实际内容核验产物，不轻信模型自报。"""
+        for rel in targets or []:
+            rel = str(rel or "").replace("\\", "/").strip()
+            if not rel:
+                continue
+            try:
+                info = ws.read(rel)
+            except Exception:
+                return "未写出目标文件：%s" % rel
+            error = tool_agent.code_artifact_error(rel, info.get("content") or "")
+            if error:
+                return "%s：%s" % (rel, error)
+        return ""
+
+    def _run_tool_coding_in_steps(self, ctx, ws, agent_settings, allowed_files):
+        node = ctx.get("node") or {}
+        task = ctx.get("task") or {}
+        steps = [s for s in (task.get("steps") or []) if isinstance(s, dict)]
+        raw_resume = ctx.get("step_resume")
+        resume = raw_resume if isinstance(raw_resume, int) and raw_resume >= 0 else 0
+        resume = max(0, min(resume, len(steps) - 1))
+        feedback = str(ctx.get("rework_context") or "").strip()
+        prior = list(ctx.get("steps_state") or [])
+        state = []
+        files = []
+        for i in range(resume):
+            old = prior[i] if i < len(prior) and isinstance(prior[i], dict) else {}
+            old_files = [str(p).replace("\\", "/") for p in (old.get("files") or [])]
+            for rel in old_files:
+                if rel not in files:
+                    files.append(rel)
+            state.append({
+                "index": i,
+                "title": str(steps[i].get("title") or ""),
+                "file": str(steps[i].get("file") or ""),
+                "files": list(old_files),
+                "status": "done",
+                "summary": str(old.get("summary") or ""),
+                "feedback": "",
+                "feedback_history": [],
+            })
+        loc = 0
+        summaries = []
+        for index in range(resume, len(steps)):
+            step = steps[index]
+            narrowed, step_file = self._coding_step_task(task, step, index, len(steps))
+            allowed_set = set(allowed_files or [])
+            if step_file:
+                allowed_set.add(step_file)
+            step_allowed = sorted(allowed_set) if allowed_set else None
+            step_ctx = dict(ctx)
+            step_ctx["task"] = narrowed
+            step_ctx["step"] = step
+            step_ctx["rework_context"] = feedback if index == resume else ""
+            if index != resume:
+                step_ctx["rework"] = {}
+                step_ctx["test_feedback"] = ""
+            self._agent_log(node["id"], "→ 子步骤 %d/%d 开始：%s"
+                            % (index + 1, len(steps), step.get("title") or ""))
+            agent = tool_agent.ToolAgent(
+                LLM, agent_settings, ws, ai_id=ctx.get("ai_id"),
+                log=(lambda m, _nid=node["id"], _i=index + 1, _total=len(steps):
+                     self._agent_log(_nid, "[子步骤 %d/%d] %s" % (_i, _total, m))),
+                allowed_files=step_allowed,
+            )
+            try:
+                raw = agent.run(node, step_ctx)
+            except Exception as exc:
+                raw = {"ok": False,
+                       "error": make_error("E-AGENT", "执行器异常：%s" % exc)}
+            out = raw.get("output") or {}
+            step_files = [str(p).replace("\\", "/") for p in (out.get("files") or [])]
+            if not step_files and step_file:
+                step_files = [step_file]
+            if raw.get("ok"):
+                verify_error = self._verify_step_artifacts(
+                    ws, [step_file] if step_file else step_files)
+                if verify_error:
+                    raw = {"ok": False,
+                           "error": make_error("E-AGENT",
+                                               "子步骤产物校验未通过：%s" % verify_error)}
+                    out = {}
+                    step_files = []
+            if raw.get("ok"):
+                state.append({
+                    "index": index,
+                    "title": str(step.get("title") or ""),
+                    "file": step_file or (step_files[0] if step_files else ""),
+                    "files": step_files,
+                    "status": "done",
+                    "summary": str(out.get("summary") or "")[:400],
+                    "feedback": "",
+                    "feedback_history": [],
+                })
+                for rel in step_files:
+                    if rel not in files:
+                        files.append(rel)
+                try:
+                    loc += int(out.get("loc") or 0)
+                except (TypeError, ValueError):
+                    pass
+                if out.get("summary"):
+                    summaries.append(str(out["summary"]))
+                self._agent_log(node["id"], "✓ 子步骤 %d/%d 完成：%s"
+                                % (index + 1, len(steps), step.get("title") or ""))
+                continue
+            err = raw.get("error") or {}
+            reason = "子步骤 %d/%d「%s」失败：%s" % (
+                index + 1, len(steps), step.get("title") or "",
+                err.get("reason") or "执行失败")
+            state.append({
+                "index": index,
+                "title": str(step.get("title") or ""),
+                "file": step_file or (step_files[0] if step_files else ""),
+                "status": "failed",
+                "error": str(err.get("reason") or "")[:600],
+                "summary": "",
+                "feedback": "",
+                "feedback_history": [],
+            })
+            output = {
+                "artifact": "code-result-v1", "loc": loc, "files": files,
+                "steps": state, "failed": [index], "step_failed": True,
+                "failed_step": index, "summary": reason,
+            }
+            error = make_error(err.get("code") or "E-AGENT", reason)
+            # 子步骤失败时只重试该子步骤；不受 E-AGENT 默认不可重试的限制
+            error["retryable"] = error.get("code") not in ("E-QUOTA",)
+            return AgentResult.failure(error, output)
+        return AgentResult.success({
+            "artifact": "code-result-v1", "loc": loc, "files": files,
+            "steps": state, "failed": [],
+            "summary": "；".join(summaries)[:1200],
+        })
+
+    def _acceptance_id_from_failure(self, output, tail=""):
+        """从失败报告/失败现场里推断是哪条 AC 挂了。"""
+        output = output or {}
+        report = output.get("test_report") or {}
+        for case in (report.get("cases") or []) if isinstance(report, dict) else []:
+            if isinstance(case, dict) and case.get("status") == "failed":
+                ids = case.get("acceptance_ids") or (
+                    [case.get("acceptance_id")] if case.get("acceptance_id") else [])
+                for aid in ids:
+                    if str(aid or "").strip():
+                        return str(aid).strip()
+        for aid in output.get("uncovered_acceptance") or []:
+            if str(aid or "").strip():
+                return str(aid).strip()
+        texts = [str(tail or "")]
+        if isinstance(report, dict):
+            texts.extend(str(report.get(key) or "")
+                         for key in ("failure_signature", "output_tail"))
+        texts.extend([str(output.get("output_tail") or ""),
+                      str(output.get("summary") or "")])
+        blob = "\n".join(texts)
+        match = re.search(r"AC[-_ ]?(\d+)", blob, re.I)
+        if match:
+            return "AC-%d" % int(match.group(1))
+        match = re.search(r"test_ac(\d+)", blob, re.I)
+        if match:
+            return "AC-%d" % int(match.group(1))
+        return ""
+
+    def _test_failure_step_index(self, n, output, tail=""):
+        output = output or {}
+        if output.get("step_failed") and isinstance(output.get("failed_step"), int):
+            return output["failed_step"]
+        task = self._task_of(n)
+        steps = [s for s in (task.get("steps") or []) if isinstance(s, dict)]
+        if not steps:
+            return None
+        aid = self._acceptance_id_from_failure(output, tail)
+        if not aid:
+            return None
+        for i, step in enumerate(steps):
+            if str(step.get("acceptance_id") or "").strip() == aid:
+                return i
+        return None
+
+    def _impl_step_for_failure(self, n, tail=""):
+        """测试失败回退实现节点时，尝试定位到最相关的实现子步骤。"""
+        task = self._task_of(n)
+        steps = [s for s in (task.get("steps") or []) if isinstance(s, dict)]
+        blob = str(tail or "")
+        if not steps or not blob:
+            return None
+        best, best_score = None, 0
+        for i, step in enumerate(steps):
+            score = 0
+            rel = str(step.get("file") or "").replace("\\", "/").strip()
+            if rel and rel in blob:
+                score += 3
+            elif rel and os.path.basename(rel) in blob:
+                score += 1
+            for sym in step.get("symbols") or []:
+                name = re.sub(r"[^A-Za-z0-9_]", " ", str(sym or "")).split()
+                for token in name:
+                    if len(token) >= 3 and token in blob:
+                        score += 2
+                        break
+            if score > best_score:
+                best, best_score = i, score
+        return best if best_score > 0 else None
+
+    def _test_step_case_file(self, task, step, aid, index):
+        """每个验收子步骤写自己的测试文件，避免模型反复携带/重写整份旧测试。"""
+        declared = [str(p).replace("\\", "/").strip()
+                    for p in (task.get("files") or []) if str(p).strip()]
+        base = ""
+        for path in declared:
+            name = os.path.basename(path)
+            if path.startswith("tests/") or "test" in name.lower():
+                base = path
+                break
+        if not base:
+            hints = str(task.get("module_id") or "") + " " + " ".join(
+                str(x) for x in (task.get("acceptance_sources") or []))
+            match = re.search(r"(?:^|/)m(\d+)(?:/|$)", hints.lower())
+            base = ("tests/test_m%s.py" % match.group(1)
+                    if match else "tests/test_unit.py")
+        slug = re.sub(r"[^0-9a-z]+", "", str(aid or "").lower())
+        if slug.startswith("ac"):
+            slug = slug[2:]
+        slug = slug or str(index + 1)
+        folder, name = os.path.split(base)
+        if name.endswith(".py"):
+            stem = name[:-3]
+            if not stem.startswith("test_"):
+                stem = "test_" + stem
+            stem = re.sub(r"_ac\d+$", "", stem)
+            name = "%s_ac%s.py" % (stem, slug)
+        elif re.search(r"\.(?:test|spec)\.(?:js|mjs|cjs)$", name, re.I):
+            ext = re.search(r"\.((?:test|spec)\.(?:js|mjs|cjs))$", name, re.I).group(1)
+            stem = re.sub(r"\.(?:test|spec)\.(?:js|mjs|cjs)$", "", name, flags=re.I)
+            name = "%s.ac%s.%s" % (stem, slug, ext)
+        return (folder + "/" if folder else "") + name
+
+    def _run_test_gen_steps(self, node, ctx, ws, agent_settings, generator):
+        task = ctx.get("task") or {}
+        steps, case_steps, _run_index = self._test_step_plan(task)
+        specs = test_unit.acceptance_spec(task or node)
+        by_id = {item["id"]: item for item in specs}
+        stage = test_unit.stage_dir(ws.root, node.get("id"), 1)
+        raw_resume = ctx.get("step_resume")
+        if raw_resume is None:
+            # 全新一轮：staging 从工作区最新源码重建，避免沿用上一轮旧用例
+            shutil.rmtree(stage, ignore_errors=True)
+        resume = raw_resume if isinstance(raw_resume, int) and raw_resume >= 0 else 0
+        feedback = str(ctx.get("rework_context") or "").strip()
+        prior = list(ctx.get("steps_state") or [])
+        state = []
+        step_files = {}
+        for i, step in enumerate(steps):
+            old = prior[i] if i < len(prior) and isinstance(prior[i], dict) else {}
+            aid = str(step.get("acceptance_id") or "").strip()
+            target_file = (self._test_step_case_file(task, step, aid, i)
+                           if aid else str(step.get("file") or ""))
+            step_files[i] = target_file
+            state.append({
+                "index": i,
+                "title": str(step.get("title") or ""),
+                "file": target_file,
+                "acceptance_id": aid,
+                "status": "done" if i < resume else "pending",
+                "attempts": int(old.get("attempts") or 0),
+                "summary": str(old.get("summary") or ""),
+                "error": "",
+            })
+        first_feedback = True
+        for index, step in case_steps:
+            if index < resume:
+                continue
+            aid = str(step.get("acceptance_id") or "").strip()
+            criterion = by_id.get(aid)
+            entry = state[index]
+            entry["status"] = "running"
+            entry["attempts"] = int(entry.get("attempts") or 0) + 1
+            target_file = step_files.get(index) or str(step.get("file") or "")
+            step_task = _clone(task)
+            step_task["files"] = [target_file]
+            step_ctx = dict(ctx)
+            step_ctx["task"] = step_task
+            step_ctx["step_mode"] = True
+            step_ctx["step"] = step
+            step_ctx["test_target_file"] = target_file
+            step_ctx["must_modify"] = True
+            step_ctx["criteria_override"] = [criterion] if criterion else specs[:1]
+            step_ctx["stage_override"] = stage
+            step_ctx["step_note"] = (
+                "只写 %s 里对应 %s 的用例（不要修改其它测试文件）：%s（判定：%s）" % (
+                    target_file, aid or "当前条款",
+                    step.get("how") or "", step.get("assertion") or ""))
+            step_ctx["attempt"] = entry["attempts"]
+            step_ctx["rework_context"] = feedback if first_feedback else ""
+            first_feedback = False
+            self._agent_log(node["id"], "→ 测试子步骤 %d/%d 开始：%s"
+                            % (index + 1, len(steps), step.get("title") or ""))
+            try:
+                raw = generator.run(node, step_ctx)
+            except Exception as exc:
+                raw = {"ok": False,
+                       "error": make_error("FAILED_TEST", "测试单元异常：%s" % exc)}
+            if raw.get("ok"):
+                out = raw.get("output") or {}
+                entry["status"] = "done"
+                entry["summary"] = str(out.get("summary") or "")
+                entry["error"] = ""
+                entry["files"] = list(out.get("test_files") or [])
+                self._agent_log(node["id"], "✓ 测试子步骤 %d/%d 完成：%s"
+                                % (index + 1, len(steps), step.get("title") or ""))
+                continue
+            err = raw.get("error") or {}
+            reason = "测试子步骤 %d/%d「%s」失败：%s" % (
+                index + 1, len(steps), step.get("title") or "",
+                err.get("reason") or "测试生成失败")
+            entry["status"] = "failed"
+            entry["error"] = str(err.get("reason") or "")[:600]
+            output = dict(raw.get("output") or {})
+            output.update({
+                "artifact": "test-v1", "steps": state, "step_failed": True,
+                "failed_step": index, "failed_acceptance_id": aid,
+                "summary": reason, "test_stage": stage,
+            })
+            return AgentResult.failure(
+                make_error(err.get("code") or "FAILED_TEST", reason), output)
+        assembled = test_unit.assemble_stage(
+            ctx.get("workspace") or ws.root, stage, task, node, criteria=specs)
+        if not assembled.get("ok"):
+            err = assembled.get("error") or {}
+            output = dict(assembled.get("output") or {})
+            failed_index = self._test_failure_step_index(
+                node, output, str(err.get("reason") or ""))
+            if failed_index is not None and 0 <= failed_index < len(state):
+                state[failed_index]["status"] = "failed"
+                state[failed_index]["error"] = str(err.get("reason") or "")[:600]
+                output.update({
+                    "steps": state, "step_failed": True,
+                    "failed_step": failed_index,
+                    "failed_acceptance_id": state[failed_index].get("acceptance_id") or "",
+                })
+            return AgentResult.failure(
+                make_error(err.get("code") or "FAILED_TEST",
+                           err.get("reason") or "测试生成失败"), output)
+        output = dict(assembled.get("output") or {})
+        output["steps"] = state
+        output["test_stage"] = stage
+        return AgentResult.success(output)
 
     def _run_tool_agent(self, ctx):
         node = ctx["node"]
@@ -5325,6 +5920,10 @@ class Engine:
                         LLM, agent_settings, ws.root,
                         ai_id=ctx.get("ai_id"),
                         log=lambda m: self._agent_log(node["id"], m))
+                    _, case_steps, _ = self._test_step_plan(ctx.get("task") or {})
+                    if case_steps and self._use_steps_execution(ctx):
+                        return self._run_test_gen_steps(node, ctx, ws, agent_settings,
+                                                        generator)
                     raw = generator.run(node, ctx)
             except Exception as exc:
                 return AgentResult.failure(make_error(
@@ -5399,10 +5998,18 @@ class Engine:
         task = ctx.get("task") or {}
         task_files = [str(path).replace("\\", "/").strip()
                       for path in (task.get("files") or []) if str(path).strip()]
-        # 任务声明了落点时，ToolAgent 只能写这些文件；模板级集成节点没有
-        # 文件清单，需要保留最小联调修复能力。
-        allowed_files = (task_files if task_files
-                         and task.get("kind") != "integration" else None)
+        # 任务声明了落点时，ToolAgent 只能写这些文件；集成任务同样受声明
+        # 文件约束，避免它在工作区里乱写探针/占位文件；只有完全没有文件
+        # 清单的模板级集成节点才放开写权限，保留最小联调修复能力。
+        allowed_files = task_files if task_files else None
+        if (node.get("kind") or task.get("kind")) == "integration":
+            # 集成联调失败常源于 app/src 的装配或实现缺口。只允许写测试文件会让
+            # 代理无法修复真实问题，反复以“返工没有修改任务目标文件”失败。
+            # 放开到整个工作区（提示词禁止探针/临时文件，并要求不得削弱测试断言）。
+            allowed_files = None
+        task_steps = [s for s in (task.get("steps") or []) if isinstance(s, dict)]
+        if len(task_steps) >= 2 and self._use_steps_execution(ctx):
+            return self._run_tool_coding_in_steps(ctx, ws, agent_settings, allowed_files)
         agent = tool_agent.ToolAgent(
             LLM, agent_settings, ws, ai_id=ctx.get("ai_id"),
             log=lambda m: self._agent_log(node["id"], m),
@@ -6026,6 +6633,9 @@ class Engine:
         role = n.get("role")
 
         if n.get("kind") == "verification" and n.get("test_phase") != "approved":
+            if isinstance(result.output, dict) and isinstance(result.output.get("steps"), list):
+                if result.output.get("steps"):
+                    n["steps_state"] = result.output["steps"]
             if not result.ok:
                 return self._handle_test_failure(n, result)
             passed, why = check_output_schema(n.get("out_schema"), result.output)
@@ -6062,6 +6672,8 @@ class Engine:
                     n["gate"] = {"format": "pass", "compile": "skip",
                                  "review": "pass", "human": "auto"}
                     n["attempts"][-1]["result"] = "success"
+                    self._mark_run_step(n, "done", "自测 %d/%d 通过" % (
+                        out.get("passed") or 0, out.get("total") or 0))
                     n["logs"].append("✓ 自测通过（%d/%d），自动通过；可在详情里打回重审"
                                      % (out.get("passed") or 0, out.get("total") or 0))
                     self._emit("test.auto_approved", n["id"],
@@ -6070,6 +6682,8 @@ class Engine:
                     return self._succeed(n, "测试自测通过并自动放行")
                 if selftest is not None:
                     error = selftest.get("error") or {}
+                    self._mark_run_step(n, "failed", "自测未通过：%s" % (
+                        error.get("reason") or "测试自测未通过"))
                     return self._handle_test_failure(n, AgentResult.failure(
                         make_error(
                             error.get("code") or "FAILED_TEST",
@@ -6089,10 +6703,12 @@ class Engine:
 
         if n.get("kind") == "verification" and n.get("test_phase") == "approved":
             if not result.ok:
+                self._mark_run_step(n, "failed", "测试执行未通过")
                 return self._handle_test_failure(n, result)
             output = result.output or {}
             passed, why = check_output_schema(n.get("out_schema"), output)
             if not passed:
+                self._mark_run_step(n, "failed", "测试输出格式校验未通过")
                 return self._handle_test_failure(
                     n, AgentResult.failure(make_error("FAILED_TEST", why)))
             report_path = str(output.get("test_report_path") or "").strip()
@@ -6105,8 +6721,11 @@ class Engine:
                     gate={"format": "pass", "compile": "skip",
                           "review": "fail", "human": "skip"})
                 error["retryable"] = False
+                self._mark_run_step(n, "failed", "没有产出结构化测试报告")
                 return self._handle_test_failure(n, AgentResult.failure(error))
             self._store_test_result(n, output)
+            self._mark_run_step(n, "done", "测试执行 %s/%s 通过" % (
+                output.get("passed") or 0, output.get("total") or 0))
 
         # Python 实现节点在交付成功前做一次本地接口静态检查，避免把
         # api 调用了不存在的 service 方法等问题拖到后续评审才暴露。
@@ -6179,6 +6798,25 @@ class Engine:
                                  else "完成并通过质量门")
 
         error = result.error or make_error("E-AGENT", "执行器返回未知错误")
+        failed_output = result.output or {}
+        if isinstance(failed_output, dict) and failed_output.get("step_failed"):
+            n["steps_state"] = failed_output.get("steps") or n.get("steps_state") or []
+            n["step_resume"] = failed_output.get("failed_step")
+            n["rework_context"] = str(error.get("reason") or "")
+            if n.get("step_fail_step") != failed_output.get("failed_step"):
+                # 换了一个子步骤失败时重新给该步骤独立的重试预算
+                n["retry_count"] = 0
+            n["step_fail_step"] = failed_output.get("failed_step")
+            if error.get("code") not in ("E-QUOTA", "E-STALL"):
+                error["retryable"] = True
+        elif error.get("retryable"):
+            # 非子步骤失败（如 E-FORMAT 静态检查/schema 门）也要把失败原因带进
+            # 下一次重试：否则重试时 rework_required=False，工具选择会直接强制
+            # finish，模型什么都不改，门禁原样再失败。
+            reason_text = str(error.get("reason") or "").strip()
+            if reason_text:
+                n["rework_context"] = reason_text
+                n["step_resume"] = None
         n["output"] = result.output or None
         n["attempts"][-1]["result"] = "failed"
         n["attempts"][-1]["error_code"] = error["code"]
@@ -6269,9 +6907,29 @@ class Engine:
         output["files"] = sorted(files)
         self._record_artifacts(n, output)
 
+    def _mark_run_step(self, n, status, detail=""):
+        """更新测试任务里最后一个“运行测试”子步骤的进度状态。"""
+        state = n.get("steps_state")
+        if not isinstance(state, list):
+            return
+        changed = False
+        for item in state:
+            if not isinstance(item, dict):
+                continue
+            if not str(item.get("acceptance_id") or "").strip():
+                item["status"] = status
+                if detail:
+                    item["summary"] = str(detail)[:400]
+                changed = True
+        if changed:
+            n["steps_state"] = state
+
     def _handle_test_failure(self, n, result):
         error = result.error or make_error("FAILED_TEST", "测试单元执行失败")
         output = result.output or {}
+        if isinstance(output, dict) and isinstance(output.get("steps"), list):
+            if output.get("steps"):
+                n["steps_state"] = output["steps"]
         # 演示/场景注入的 E-TEST-FAIL 代表验收未通过，应复用声明式
         # rollback_to 回退；不能像普通测试执行错误一样送 TestGenAgent 重写。
         if self._controlled_rollback(n, error, output):
@@ -6362,6 +7020,13 @@ class Engine:
                 self.run["status"] = "WAITING_HUMAN"
                 self._emit("test.circuit_open", n["id"], message)
                 return
+            step_index = self._test_failure_step_index(n, output, tail)
+            if step_index is not None:
+                n["step_resume"] = step_index
+                n["step_fail_step"] = step_index
+            else:
+                n.pop("step_resume", None)
+                n.pop("step_fail_step", None)
             n["test_phase"] = "generate"
             n["test_stage"] = ""
             n["test_review"] = {"status": "retry", "comment": signature, "at": round(
@@ -6411,6 +7076,14 @@ class Engine:
                        "断言失败但没有实现节点可回退，转人工处理")
             return
         target["rework_context"] = tail
+        impl_step = self._impl_step_for_failure(target, tail)
+        if impl_step is not None:
+            target["step_resume"] = impl_step
+            target["step_fail_step"] = None
+        else:
+            target.pop("step_resume", None)
+            target.pop("step_fail_step", None)
+            target["steps_state"] = []
         target.setdefault("rework_history", []).append(dict(record, source_node=n["id"]))
         target["executing"] = False
         target.pop("exec_token", None)
@@ -6427,6 +7100,9 @@ class Engine:
         n["test_phase"] = "generate"
         n["test_stage"] = ""
         n["output"] = None
+        n["steps_state"] = []
+        n.pop("step_resume", None)
+        n.pop("step_fail_step", None)
         self._set_status(n, "PENDING", "等待实现修复后重新生成测试")
         self._emit("test.rework", n["id"],
                    "断言失败，回退到实现节点 %s 并携带真实报错" % target["id"])
@@ -6498,6 +7174,9 @@ class Engine:
         return
 
     def _succeed(self, n, msg):
+        n.pop("step_resume", None)
+        n.pop("step_fail_step", None)
+        n["rework_context"] = ""
         self._set_status(n, "SUCCESS", msg)
         n["logs"].append("✓ 节点完成，耗时 %.1fs" % n["duration"])
         self._materialize(n)
@@ -7506,6 +8185,9 @@ class Engine:
             item["gate"] = {}
             item["output"] = None
             item["remaining"] = 0.0
+            item["steps_state"] = []
+            item.pop("step_resume", None)
+            item.pop("step_fail_step", None)
             item["started_at"] = None
             item["finished_at"] = None
             item["branch_taken"] = None
@@ -7907,6 +8589,184 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _service_stop(self, run_id):
+        """终止并清理某个运行的后台试用服务。"""
+        with _SERVICES_LOCK:
+            item = _SERVICES.pop(run_id, None)
+        if not item:
+            return None
+        proc = item.get("proc")
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=3)
+                except Exception:
+                    pass
+            except Exception:
+                pass
+        log_path = item.get("log_path") or ""
+        if log_path:
+            try:
+                os.remove(log_path)
+            except OSError:
+                pass
+        return item
+
+    def _run_service_status(self, run_id):
+        if not _valid_run_id(run_id):
+            return self._json({"ok": False, "message": "运行编号无效"}, 404)
+        with _SERVICES_LOCK:
+            item = _SERVICES.get(run_id)
+            if item and item.get("proc") is not None and item["proc"].poll() is None:
+                return self._json({"ok": True, "running": True, "url": item["url"],
+                                   "port": item["port"], "entry": item["entry"],
+                                   "command": item["command"],
+                                   "started_at": item["started_at"]})
+            if item:
+                _SERVICES.pop(run_id, None)
+        return self._json({"ok": True, "running": False})
+
+    def _run_service_stop(self, run_id):
+        if not _valid_run_id(run_id):
+            return self._json({"ok": False, "message": "运行编号无效"}, 404)
+        item = self._service_stop(run_id)
+        return self._json({"ok": True, "stopped": bool(item)})
+
+    def _run_service_start(self, run_id, body):
+        """后台启动交付入口并识别本机访问地址，供成果展示内嵌试用。"""
+        if not _valid_run_id(run_id):
+            return self._json({"ok": False, "message": "运行编号无效"}, 404)
+        ws_dir = self._workspace_of(run_id)
+        if not os.path.isdir(ws_dir):
+            return self._json({"ok": False, "message": "该运行没有工作区"}, 404)
+        run_obj, _nodes = self._run_record(run_id)
+        status = str(run_obj.get("status") or "")
+        if status != "SUCCESS":
+            return self._json({
+                "ok": False,
+                "message": "运行尚未成功结束（当前状态：%s），在线试用仅在测试全部通过后开放"
+                           % (status or "未知"),
+            }, 409)
+        body = body if isinstance(body, dict) else {}
+        layout = _deliverable_layout(ws_dir, _deliverable_rel_paths(ws_dir))
+        entry = str(body.get("entry") or "").strip().replace("\\", "/")
+        if not entry:
+            entry = layout.get("entry") or ""
+        if not entry:
+            return self._json({"ok": False, "message": "没有识别到可启动的程序入口"}, 400)
+        full = _workspace_path(ws_dir, entry)
+        if not full or not os.path.isfile(full):
+            return self._json({"ok": False, "message": "入口文件不存在：" + entry}, 400)
+        cmd, problem = _deliverable_service_cmd(entry)
+        if not cmd:
+            return self._json({"ok": False, "message": problem or "不支持的入口"}, 400)
+        raw_args = body.get("args")
+        if isinstance(raw_args, str):
+            try:
+                args = shlex.split(raw_args)
+            except ValueError as exc:
+                return self._json({"ok": False, "message": "参数格式有误：%s" % exc}, 400)
+        elif isinstance(raw_args, list):
+            args = [str(a) for a in raw_args]
+        else:
+            args = []
+        cmd += args
+        self._service_stop(run_id)
+        sock = socket.socket()
+        try:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        finally:
+            sock.close()
+        env = os.environ.copy()
+        env["PYTHONIOENCODING"] = "utf-8"
+        env["PYTHONUTF8"] = "1"
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env["PORT"] = str(port)
+        fd, log_path = tempfile.mkstemp(prefix="autflow-serve-", suffix=".log")
+        os.close(fd)
+        log_file = open(log_path, "ab")
+        try:
+            proc = subprocess.Popen(cmd, cwd=ws_dir, stdout=log_file,
+                                    stderr=subprocess.STDOUT,
+                                    stdin=subprocess.DEVNULL, env=env)
+        except OSError as exc:
+            log_file.close()
+            try:
+                os.remove(log_path)
+            except OSError:
+                pass
+            return self._json({"ok": False, "message": "无法启动程序：%s" % exc}, 500)
+        log_file.close()
+        url = ""
+        port_seen = 0
+        started = time.time()
+        url_re = re.compile(
+            r"https?://(?:127\.0\.0\.1|localhost|0\.0\.0\.0|\[::1\]|\*):(\d+)", re.I)
+
+        def _log_text():
+            try:
+                with open(log_path, "r", encoding="utf-8", errors="replace") as fh:
+                    return fh.read()[-4000:]
+            except OSError:
+                return ""
+
+        while time.time() - started < 10:
+            if proc.poll() is not None:
+                text = _log_text()
+                try:
+                    os.remove(log_path)
+                except OSError:
+                    pass
+                return self._json({
+                    "ok": False,
+                    "message": "服务启动后立即退出（退出码 %s）" % proc.returncode,
+                    "log": text,
+                }, 500)
+            try:
+                with open(log_path, "rb") as fh:
+                    text = fh.read().decode("utf-8", "replace")
+            except OSError:
+                text = ""
+            found = url_re.search(text)
+            if found:
+                port_seen = int(found.group(1))
+                url = "http://127.0.0.1:%d" % port_seen
+                break
+            time.sleep(0.15)
+        if not url:
+            try:
+                proc.terminate()
+                proc.wait(timeout=2)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+            text = _log_text()
+            try:
+                os.remove(log_path)
+            except OSError:
+                pass
+            return self._json({
+                "ok": False,
+                "message": "服务在 10 秒内没有输出本机可访问地址（如 http://127.0.0.1:<端口>）；"
+                           "请确认入口会监听端口并打印地址",
+                "log": text,
+            }, 400)
+        item = {"proc": proc, "url": url, "port": port_seen, "entry": entry,
+                "command": cmd, "log_path": log_path, "started_at": time.time(),
+                "pid": proc.pid}
+        with _SERVICES_LOCK:
+            _SERVICES[run_id] = item
+        return self._json({"ok": True, "running": True, "url": url, "port": port_seen,
+                           "entry": entry, "command": cmd, "log": _log_text(),
+                           "started_at": item["started_at"]})
+
     def _run_execute(self, run_id, body):
         """试运行命令行成果：仅当运行已成功结束（测试通过）时开放。"""
         if not _valid_run_id(run_id):
@@ -7937,7 +8797,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": False, "message": "入口文件不存在：" + entry}, 400)
         ext = os.path.splitext(full)[1].lower()
         if ext == ".py":
-            cmd = [sys.executable, entry]
+            if entry in ("app/server.py", "app/main.py", "app/__init__.py"):
+                cmd = [sys.executable, "-m", entry[:-3].replace("/", ".")]
+            else:
+                cmd = [sys.executable, entry]
         elif ext in (".js", ".mjs", ".cjs"):
             node = shutil.which("node")
             if not node:
@@ -8059,6 +8922,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._run_download(parts[2])
         if len(parts) >= 4 and parts[0] == "api" and parts[1] == "runs" and parts[3] == "preview":
             return self._run_preview(parts[2], "/".join(parts[4:]))
+        if len(parts) == 4 and parts[0] == "api" and parts[1] == "runs" and parts[3] == "service":
+            return self._run_service_status(parts[2])
         if len(parts) == 4 and parts[0] == "api" and parts[1] == "nodes" and parts[3] == "test-review":
             return self._test_review_payload(parts[2])
         if len(parts) == 3 and parts[0] == "api" and parts[1] == "runs":
@@ -8533,6 +9398,12 @@ class Handler(BaseHTTPRequestHandler):
         if (len(parts) == 4 and parts[0] == "api" and parts[1] == "runs"
                 and parts[3] == "execute"):
             return self._run_execute(parts[2], body)
+        if (len(parts) == 4 and parts[0] == "api" and parts[1] == "runs"
+                and parts[3] == "service"):
+            return self._run_service_start(parts[2], body)
+        if (len(parts) == 5 and parts[0] == "api" and parts[1] == "runs"
+                and parts[3] == "service" and parts[4] == "stop"):
+            return self._run_service_stop(parts[2])
 
         if path == "/api/specs":
             return self._create_spec(body)

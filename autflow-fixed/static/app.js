@@ -2323,11 +2323,17 @@ function taskBlock(n) {
         if ((st.symbols || []).length) meta.push('产出 ' + st.symbols.join('、'));
         if (st.assertion) meta.push('验收：' + st.assertion);
         if (st.est_lines) meta.push('~' + st.est_lines + ' 行');
-        return `<li class="step-item" onclick="previewStepCode('${esc(t.id)}', ${i})"
+        const stState = (n.steps_state || []).find(s => Number(s.index) === i)
+          || ((n.steps_state || [])[i] || null);
+        const stStatus = stState ? String(stState.status || 'pending') : '';
+        const stLabel = ({done:'已完成', failed:'失败', running:'进行中', pending:'待执行'})[stStatus] || '';
+        return `<li class="step-item" data-s="${esc(stStatus)}" onclick="previewStepCode('${esc(t.id)}', ${i})"
           title="${esc(st.file || '')}">
-          <div class="step-copy"><b>${esc(st.title || '')}</b>${
+          <div class="step-copy"><b>${esc(st.title || '')}${
+            stLabel ? ' <span class="step-state" data-s="' + esc(stStatus) + '">' + stLabel + '</span>' : ''}</b>${
             st.how ? '<span>' + esc(st.how) + '</span>' : ''}${
-            meta.length ? '<span class="step-meta">' + esc(meta.join(' · ')) + '</span>' : ''}</div>
+            meta.length ? '<span class="step-meta">' + esc(meta.join(' · ')) + '</span>' : ''}${
+            stState && stState.feedback ? '<span class="step-meta">反馈：' + esc(stState.feedback) + '</span>' : ''}</div>
           <button type="button" class="btn sm ghost step-preview-btn"
             onclick="event.stopPropagation(); previewStepCode('${esc(t.id)}', ${i})"
             ${!(t.files || []).length && !st.file ? 'disabled title="此任务未关联目标文件"' : ''}>查看代码</button></li>`;
@@ -2365,6 +2371,8 @@ function testUnitBlock(n) {
   const report = n.test_report || out.test_report || {};
   const summary = report.summary || {};
   const coverage = report.coverage || [];
+  const manualPending = report.manual_pending || n.manual_pending || out.manual_pending || [];
+  const covLabel = { covered: '已覆盖', manual: '待人工验证', uncovered: '未覆盖' };
   const mapping = out.acceptance_map || {};
   const mapped = [];
   Object.keys(mapping).forEach(file => {
@@ -2382,6 +2390,8 @@ function testUnitBlock(n) {
     </div>
     ${uncovered.length ? `<div class="errbox"><b>有未验证的验收条款</b>
       <div class="errmsg">${esc(uncovered.join('、'))}</div></div>` : ''}
+    ${manualPending.length ? `<div class="warnbox"><b>待人工/浏览器验证（${manualPending.length} 条，不算自动通过）</b>
+      <div class="errmsg">${manualPending.map(x => `${esc(x.acceptance_id || '')}：${esc(x.case_id || '')}${x.detail ? ' — ' + esc(x.detail) : ''}`).join('<br>')}</div></div>` : ''}
     ${(n.test_files || out.test_files || []).length ? `<div class="chips">${
       (n.test_files || out.test_files || []).map(f => `<span class="chip file">${esc(f)}</span>`).join('')
     }</div>` : ''}
@@ -2405,7 +2415,7 @@ function testUnitBlock(n) {
       ${coverage.length ? `<div class="task-mini-wrap"><table class="task-mini">
         <thead><tr><th>验收 ID</th><th>覆盖状态</th><th>用例</th></tr></thead>
         <tbody>${coverage.map(x => `<tr><td class="mono">${esc(x.acceptance_id)}</td>
-          <td>${esc(x.status)}</td><td class="mono">${esc(x.case_id || '—')}</td></tr>`).join('')}</tbody>
+          <td>${esc(covLabel[x.status] || x.status)}</td><td class="mono">${esc(x.case_id || '—')}</td></tr>`).join('')}</tbody>
       </table></div>` : ''}` : ''}
     ${n.rework_context ? `<div class="section-title">上一轮失败现场（最后 50 行）</div>
       <pre class="output">${esc(n.rework_context)}</pre>` : ''}`;
@@ -5131,6 +5141,7 @@ async function openDeliver(runId) {
     if (m.error) throw new Error(m.error);
     app.deliver = m;
     renderDeliver(m);
+    await checkDeliverService();
   } catch (e) {
     $('#deliverStage').innerHTML = '<div class="empty">加载成果失败：'
       + esc(e && e.message ? e.message : e) + '</div>';
@@ -5188,13 +5199,17 @@ function renderDeliverStage(m) {
     const dis = blocked ? ' disabled' : '';
     stage.innerHTML = `<div class="deliver-console">
         <div class="deliver-console-head"><b>试运行</b>
-          <span class="panel-note">${esc(blocked || '在工作区里执行入口程序并回显输出')}</span></div>
+          <span class="panel-note">${esc(blocked || '短命令试运行，10 秒超时；常驻 Web 服务请用下方“启动服务并在线预览”')}</span></div>
         <div class="deliver-cmd-row">
           <code class="deliver-cmd">${esc(runner + ' ' + (m.entry || ''))}</code>
           <input class="deliver-args" id="deliverArgs" placeholder="可选参数，如 --name 张三" autocomplete="off"${dis}>
           <button class="btn sm primary" type="button" id="btnDeliverRun" onclick="runDeliverCli()"${dis}>运行</button>
         </div>
-        <pre class="deliver-out" id="deliverOut">${esc(blocked || '点击「运行」查看程序输出')}</pre>
+        <div class="deliver-cmd-row" style="margin-top:8px">
+          <button class="btn sm" type="button" id="btnDeliverServe" onclick="startDeliverServe()"${dis}>启动服务并在线预览</button>
+          <span class="panel-note">${esc(blocked || '后台启动入口、自动识别本机端口，并在下方直接嵌入页面')}</span>
+        </div>
+        <pre class="deliver-out" id="deliverOut">${esc(blocked || '点击「运行」查看短命令输出，或点击「启动服务并在线预览」体验 Web 服务')}</pre>
       </div>`;
     return;
   }
@@ -5259,12 +5274,15 @@ function renderDeliverTests(m) {
       <div class="deliver-test-stats">通过 ${t.passed || 0} · 失败 ${t.failed || 0} · 跳过 ${t.skipped || 0}
         ${t.command ? ' · <code>' + esc(t.command) + '</code>' : ''}</div>
       ${uncovered ? `<div class="deliver-test-warn">未覆盖验收：${esc(uncovered)}</div>` : ''}
+      ${(t.manual_pending || []).length ? `<div class="deliver-test-warn">待人工/浏览器验证：
+        ${(t.manual_pending || []).map(x => esc(x.acceptance_id || '') + ' ' + esc(x.case_id || '')).join('；')}</div>` : ''}
       ${cases ? `<details class="deliver-cases"><summary>用例明细（${(t.cases || []).length}）</summary>${cases}</details>` : ''}
     </div>`;
   }).join('');
   const acc = (m.acceptance || []).map(a => {
     const st = a.status || 'missing';
-    const labels = { passed: '通过', failed: '未通过', skipped: '仅跳过', missing: '未覆盖' };
+    const labels = { passed: '通过', failed: '未通过', skipped: '仅跳过',
+      missing: '未覆盖', manual: '待人工验证' };
     return `<div class="deliver-ac" data-status="${esc(st)}">
       <span class="deliver-ac-id">${esc(a.node_id || '')} ${esc(a.id || '')}</span>
       <span class="deliver-ac-text">${esc(a.text || '')}</span>
@@ -5276,8 +5294,11 @@ function renderDeliverTests(m) {
       <b>${totals.passed || 0}</b> 通过 ·
       <b>${totals.failed || 0}</b> 失败 ·
       <b>${totals.skipped || 0}</b> 跳过
+      ${totals.manual_pending ? ` · <b>${totals.manual_pending}</b> 待人工验证` : ''}
       ${totals.collect_errors ? ` · <b>${totals.collect_errors}</b> 收集错误` : ''}
     </div>
+    ${(m.manual_pending || []).length ? `<div class="deliver-test-warn">以下验收由浏览器/人工验证，自动测试已跳过，请部署后人工确认：
+      ${(m.manual_pending || []).map(x => `<div>${esc(x.node_id || '')} ${esc(x.acceptance_id || '')}：${esc(x.case_id || '')}${x.detail ? ' — ' + esc(x.detail) : ''}</div>`).join('')}</div>` : ''}
     <div class="deliver-section-title">测试单元（${(m.tests || []).length}）</div>
     ${tests || '<div class="empty">没有测试记录</div>'}
     <div class="deliver-section-title">验收条款覆盖（${(m.acceptance || []).length}）</div>
@@ -5357,6 +5378,83 @@ async function runDeliverCli() {
   } finally {
     if (btn) btn.disabled = false;
   }
+}
+
+async function checkDeliverService() {
+  const m = app.deliver;
+  if (!m || !m.run_id || (m.kind !== 'python' && m.kind !== 'node')) return;
+  try {
+    const s = await getJSON('/api/runs/' + encodeURIComponent(m.run_id) + '/service');
+    if (s && s.running && s.url) {
+      app.deliverServe = { run_id: m.run_id, url: s.url, port: s.port };
+      renderDeliverServed(s);
+    }
+  } catch (e) { /* 旧版本后端没有此接口时保持普通控制台 */ }
+}
+
+function renderDeliverServed(s) {
+  const stage = $('#deliverStage');
+  if (!stage) return;
+  const url = s.url || '';
+  stage.innerHTML = `<div class="deliver-web-bar">
+      <span class="panel-note">服务已启动 · ${esc(url)}</span>
+      <button class="btn sm ghost" type="button" data-url="${esc(url)}" onclick="openDeliverServed(this)">新窗口打开</button>
+      <button class="btn sm ghost" type="button" onclick="stopDeliverServe()">停止服务</button>
+    </div>
+    <iframe class="deliver-frame" title="成果在线试用" src="${esc(url)}"
+      sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads"></iframe>
+    <pre class="deliver-out" id="deliverOut">${esc((s.log || '').trim() || '服务已启动')}</pre>`;
+}
+
+function openDeliverServed(btn) {
+  const url = (btn && btn.dataset && btn.dataset.url) || '';
+  if (url) window.open(url, '_blank', 'noopener');
+}
+
+async function startDeliverServe() {
+  const m = app.deliver;
+  const rid = (m && m.run_id) || currentRunId();
+  if (!m || !rid) return;
+  const btn = $('#btnDeliverServe');
+  const out = $('#deliverOut');
+  if (btn) btn.disabled = true;
+  if (out) {
+    out.textContent = '正在启动服务（最多等待 10 秒识别本机地址）…';
+    out.dataset.state = 'running';
+  }
+  const args = ($('#deliverArgs') && $('#deliverArgs').value) || '';
+  try {
+    const r = await api('/api/runs/' + encodeURIComponent(rid) + '/service',
+      { entry: m.entry, args: args }, 'POST');
+    if (!r.ok) {
+      if (out) {
+        out.textContent = '启动失败：' + (r.message || '未知错误') + (r.log ? '\n' + r.log : '');
+        out.dataset.state = 'err';
+      }
+      if (btn) btn.disabled = false;
+      return;
+    }
+    app.deliverServe = { run_id: rid, url: r.url, port: r.port };
+    renderDeliverServed(r);
+  } catch (e) {
+    if (out) {
+      out.textContent = '请求失败：' + (e && e.message ? e.message : e);
+      out.dataset.state = 'err';
+    }
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function stopDeliverServe() {
+  const m = app.deliver;
+  const rid = (m && m.run_id) || currentRunId();
+  if (!rid) return;
+  try {
+    await api('/api/runs/' + encodeURIComponent(rid) + '/service/stop', {}, 'POST');
+  } catch (e) { /* 即使请求失败也恢复控制台 */ }
+  app.deliverServe = null;
+  if (app.deliver) renderDeliverStage(app.deliver);
+  toast('服务已停止');
 }
 
 function copyDeliverText(btn) {

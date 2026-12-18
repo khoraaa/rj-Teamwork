@@ -177,17 +177,21 @@ class PipLockTest(unittest.TestCase):
         self.saved = {
             "venv_python": test_unit.venv_python,
             "venv_has_module": test_unit.venv_has_module,
-            "subprocess_run": test_unit.subprocess.run,
+            "run_process": test_unit._run_process,
             "sleep": test_unit.time.sleep,
+            "indexes": test_unit._pip_indexes,
         }
         test_unit.venv_python = lambda workspace: sys.executable
         test_unit.time.sleep = lambda seconds: None
+        # 测试固定只走一个假索引，避免依赖真实网络/镜像。
+        test_unit._pip_indexes = lambda: ["https://example.invalid/simple"]
 
     def tearDown(self):
         test_unit.venv_python = self.saved["venv_python"]
         test_unit.venv_has_module = self.saved["venv_has_module"]
         test_unit.time.sleep = self.saved["sleep"]
-        test_unit.subprocess.run = self.saved["subprocess_run"]
+        test_unit._run_process = self.saved["run_process"]
+        test_unit._pip_indexes = self.saved["indexes"]
 
     def test_concurrent_installs_only_one_pip_call(self):
         lock = threading.Lock()
@@ -198,7 +202,7 @@ class PipLockTest(unittest.TestCase):
             with lock:
                 return module in installed
 
-        def fake_run(argv, **kwargs):
+        def fake_run(argv, cwd, timeout):
             with lock:
                 state["calls"] += 1
                 state["inflight"] += 1
@@ -207,10 +211,10 @@ class PipLockTest(unittest.TestCase):
             with lock:
                 installed.add("fastapi")
                 state["inflight"] -= 1
-            return SimpleNamespace(returncode=0, stdout="")
+            return {"code": 0, "output": "", "timeout": False}
 
         test_unit.venv_has_module = has_module
-        test_unit.subprocess.run = fake_run
+        test_unit._run_process = fake_run
         results = []
         threads = [threading.Thread(
             target=lambda: results.append(test_unit.pip_install(self.ws, ["fastapi"])))
@@ -228,17 +232,19 @@ class PipLockTest(unittest.TestCase):
         state = {"calls": 0}
         installed = set()
 
-        def fake_run(argv, **kwargs):
+        def fake_run(argv, cwd, timeout):
             state["calls"] += 1
             if state["calls"] == 1:
-                return SimpleNamespace(
-                    returncode=1,
-                    stdout="[WinError 32] 另一个程序正在使用此文件，进程无法访问。")
+                return {
+                    "code": 1,
+                    "output": "[WinError 32] 另一个程序正在使用此文件，进程无法访问。",
+                    "timeout": False,
+                }
             installed.add("fastapi")
-            return SimpleNamespace(returncode=0, stdout="")
+            return {"code": 0, "output": "", "timeout": False}
 
         test_unit.venv_has_module = lambda python, module: module in installed
-        test_unit.subprocess.run = fake_run
+        test_unit._run_process = fake_run
         result = test_unit.pip_install(self.ws, ["fastapi"])
         self.assertTrue(result["ok"], result)
         self.assertEqual(state["calls"], 2)
@@ -246,8 +252,8 @@ class PipLockTest(unittest.TestCase):
 
     def test_post_install_verification(self):
         test_unit.venv_has_module = lambda python, module: False
-        test_unit.subprocess.run = (
-            lambda argv, **kwargs: SimpleNamespace(returncode=0, stdout=""))
+        test_unit._run_process = (
+            lambda argv, cwd, timeout: {"code": 0, "output": "", "timeout": False})
         result = test_unit.pip_install(self.ws, ["broken-pkg"])
         self.assertFalse(result["ok"])
         self.assertIn("仍无法导入", result["error"])

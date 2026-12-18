@@ -41,15 +41,28 @@ COVERAGE_GAP_TOLERANCE = 0.4
 # 本来就没法自动执行，要求它必须有非跳过用例只会让所有前端项目永远失败。
 MANUAL_VERIFY_HINTS = ("人工验证", "浏览器人工", "browser-only", "browser only",
                        "manual verification", "manual verify")
-PIP_TIMEOUT = 300
+# 整次依赖安装的总时限。默认 120 秒：每个镜像最多尝试 PIP_ATTEMPT_TIMEOUT 秒，
+# 失败就快速换下一个镜像，避免坏掉的源（例如 files.pythonhosted.org 连接卡死）
+# 把一次测试自测硬卡 5 分钟。可用 AUTFLOW_PIP_TIMEOUT 覆盖。
+PIP_TIMEOUT = int(os.environ.get("AUTFLOW_PIP_TIMEOUT") or 120)
+PIP_ATTEMPT_TIMEOUT = 40
 PIP_RETRY_LOCK = 3
+# 镜像顺序：先用国内镜像，最后回退默认 PyPI。可用 AUTFLOW_PIP_INDEX_URLS 覆盖，
+# 逗号分隔；环境里已有 PIP_INDEX_URL 时优先使用它后面再跟默认兜底。
+PIP_INDEX_URLS = (
+    "https://pypi.tuna.tsinghua.edu.cn/simple",
+    "https://mirrors.aliyun.com/pypi/simple",
+    "https://pypi.org/simple",
+)
 REWORK_LINES = 50
 STAGE_DIRNAME = ".autflow/test_staging"
 
 # 同一进程内并发跑多个测试节点时，pip 会同时改同一个 .venv，Windows 下直接
 # [WinError 32]。进程内用线程锁串行化，跨进程再用 .venv/.installing.lock 兜底。
 _PIP_LOCK = threading.Lock()
-_PIP_LOCK_STALE = 900
+# 装包总时限现在是 PIP_TIMEOUT（默认 120 秒），锁文件超过 3 分钟未释放
+# 基本就是上一次进程异常退出留下的，不必再等满 15 分钟。
+_PIP_LOCK_STALE = 180
 _ATOMIC_REPLACE_LOCK = threading.Lock()
 
 # 命中这些字样时说明是“文件被占用/杀软扫描中”的瞬时冲突，值得重试而不是直接判失败。
@@ -128,6 +141,89 @@ def acceptance_spec(task):
 
 def acceptance_ids(task):
     return [item["id"] for item in acceptance_spec(task)]
+
+
+# 人工/浏览器验证类跳过：不假装“通过”，但也不按“未覆盖”把节点判死，
+# 而是在报告与交付页里显式标成 manual（待人工验证），由人确认。
+MANUAL_SKIP_HINTS = MANUAL_VERIFY_HINTS + (
+    "浏览器", "browser", "devtools", "playwright", "selenium",
+    "viewport", "视口", "人工验收", "人工检查", "待人工", "人工确认", "manual",
+)
+
+
+def _norm_rel_path(value):
+    rel = str(value or "").replace("\\", "/").strip()
+    while rel.startswith("./"):
+        rel = rel[2:]
+    return rel
+
+
+def _task_test_files(task):
+    files = []
+    for item in ((task or {}).get("files") or []):
+        rel = _norm_rel_path(item)
+        if rel and rel not in files:
+            files.append(rel)
+    return files
+
+
+def _file_matches_task_files(rel, task):
+    """判断一个测试文件是否属于任务的声明范围。
+
+    task.files 为空或 rel 缺失时返回 True（保持旧的全量行为）。
+    支持精确路径、同名文件以及 `tests/test_m7.py` 覆盖
+    `tests/test_m7_ac1.py`、`tests/m7.test.mjs` 覆盖 `tests/m7.ac1.test.mjs`
+    这类按模块派生的文件名。
+    """
+    declared = _task_test_files(task)
+    if not declared:
+        return True
+    rel = _norm_rel_path(rel)
+    if not rel:
+        return True
+    low = rel.lower()
+    base = low.rsplit("/", 1)[-1]
+    for item in declared:
+        item_low = item.lower()
+        item_base = item_low.rsplit("/", 1)[-1]
+        if low == item_low or low.endswith("/" + item_low):
+            return True
+        if base == item_base:
+            return True
+        stem = re.sub(r"\.(?:test|spec)$", "", re.sub(
+            r"\.(?:py|js|mjs|cjs|ts|mts|cts)$", "", item_base))
+        if not stem:
+            continue
+        if base == stem + ".py" or base == stem + ".mjs" or base == stem + ".js":
+            return True
+        if base.startswith(stem + "_") or base.startswith(stem + "."):
+            return True
+    return False
+
+
+def _case_matches_task_files(case, task):
+    return _file_matches_task_files((case or {}).get("file"), task)
+
+
+def _task_scoped_cases(cases, task):
+    return [case for case in (cases or []) if _case_matches_task_files(case, task)]
+
+
+def _task_scoped_sources(sources, task):
+    """只保留属于本任务声明测试文件的源码；没有任何匹配时回退全量。"""
+    items = list((sources or {}).items())
+    scoped = [(rel, text) for rel, text in items
+              if _file_matches_task_files(rel, task)]
+    return dict(scoped or items)
+
+
+def is_manual_verification_case(case):
+    if not isinstance(case, dict) or case.get("status") != "skipped":
+        return False
+    text = " ".join(str(case.get(key) or "") for key in (
+        "case_id", "name", "id", "detail", "traceback"))
+    low = text.lower()
+    return any(hint in text or hint in low for hint in MANUAL_SKIP_HINTS)
 
 
 def last_lines(text, limit=REWORK_LINES):
@@ -471,34 +567,36 @@ def scan_acceptance_map(sources, acceptance=None):
     return mapping
 
 
-def uncovered_acceptance(task, cases):
-    covered = {
-        item.get("acceptance_id")
-        for item in (cases or [])
-        if item.get("acceptance_id")
-        # Before execution, generated cases have no status yet and may be
-        # counted as proposed coverage. Once executed, skipped cases are not
-        # evidence that the acceptance criterion was verified.
-        and item.get("status") != "skipped"
-    }
-    # 放宽：明确标注"浏览器人工验证/manual verification"的跳过用例视为已覆盖。
-    # 这类验收在 Node/无头环境里不可能真跑，卡住只会让每个前端模块都转人工。
-    for item in (cases or []):
-        if item.get("status") != "skipped" or not item.get("acceptance_id"):
+def uncovered_acceptance(task, cases, criteria=None):
+    """返回没有被任何用例提及的验收条款。
+
+    规则：
+    - 只看属于本任务声明文件范围的用例（避免其它模块同名 AC-1 串号）；
+    - passed / failed 都算“已覆盖”；
+    - skipped 只有明确属于人工/浏览器验证（is_manual_verification_case）才
+      算已覆盖（由报告标成 manual 待人工确认）；其它跳过（例如“还没实现”）
+      必须算未覆盖。
+    criteria 给定时只看这份清单（逐子步骤写用例时只校验当前 AC）。
+    """
+    covered = set()
+    for item in _task_scoped_cases(cases, task):
+        status = item.get("status")
+        if status == "skipped" and not is_manual_verification_case(item):
             continue
-        title = str(item.get("case_id") or item.get("name") or "")
-        low = title.lower()
-        if any(hint in title or hint in low for hint in MANUAL_VERIFY_HINTS):
-            covered.add(item["acceptance_id"])
+        ids = item.get("acceptance_ids") or (
+            [item.get("acceptance_id")] if item.get("acceptance_id") else [])
+        covered.update(str(value) for value in ids if value)
+    items = criteria if criteria is not None else acceptance_spec(task)
     return [
-        item for item in acceptance_spec(task)
+        item for item in items
         if item["id"] not in covered
     ]
 
 
-def coverage_within_tolerance(task, missing):
+def coverage_within_tolerance(task, missing, total=None):
     """覆盖缺口是否在放宽容忍范围内（按验收条款总数取比例）。"""
-    total = len(acceptance_spec(task) or [])
+    total = (int(total) if total is not None
+             else len(acceptance_spec(task) or []))
     if not missing or total <= 0:
         return False
     try:
@@ -870,8 +968,10 @@ def ensure_venv(workspace, timeout=300):
             python = venv_python(workspace)
             if python:
                 return python, False, ""
+            # 复用宿主机已装的测试工具（pytest 等），避免每个新 .venv 都要
+            # 先联网装一遍 pytest；项目自己的第三方依赖仍装进 .venv。
             proc = subprocess.run(
-                [sys.executable, "-m", "venv", root],
+                [sys.executable, "-m", "venv", "--system-site-packages", root],
                 cwd=workspace, env=_proc_env(),
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 text=True, encoding="utf-8", errors="replace",
@@ -921,11 +1021,39 @@ def _pip_failure(error, installed, output="", skipped=None):
             "installed": installed, "skipped": skipped or []}
 
 
+def _pip_indexes():
+    """返回本次装包依次尝试的索引地址：显式配置优先，最后回退默认源。"""
+    items = []
+    env = os.environ.get("AUTFLOW_PIP_INDEX_URLS") or ""
+    if env.strip():
+        items = [part.strip() for part in env.split(",") if part.strip()]
+    else:
+        current = os.environ.get("PIP_INDEX_URL") or ""
+        if current.strip():
+            items.append(current.strip())
+        items.extend(PIP_INDEX_URLS)
+    seen, out = set(), []
+    for item in items:
+        if item not in seen:
+            seen.add(item)
+            out.append(item)
+    return out
+
+
+def _pip_index_label(index):
+    host = str(index or "").split("//")[-1].split("/")[0]
+    return host or str(index or "")
+
+
 def pip_install(workspace, packages, timeout=PIP_TIMEOUT):
     """在 工作区 .venv 里静默安装包，返回 ``{ok, error, output, installed, skipped}``。
 
     并发安全：线程锁保证同一进程内只有一个装包动作，``.venv.lock`` 兜底跨进程；
     拿到锁后会重新探测，已经装上的包直接跳过，不重复装。
+
+    装包时镜像源逐个尝试（可用 AUTFLOW_PIP_INDEX_URLS 覆盖），单个源最多等
+    PIP_ATTEMPT_TIMEOUT 秒；超时会杀掉整个 pip 进程树，避免坏源把整次自测
+    拖到几分钟并留下后台 pip 进程。
     """
     python = venv_python(workspace)
     if not python:
@@ -950,6 +1078,9 @@ def pip_install(workspace, packages, timeout=PIP_TIMEOUT):
                 "skipped": skipped}
 
     installed = []
+    deadline = time.time() + max(30, int(timeout))
+    attempt_timeout = min(PIP_ATTEMPT_TIMEOUT, max(15, int(timeout) // 2))
+    indexes = _pip_indexes()
     try:
         with _pip_guard(workspace, timeout):
             # 抢到锁后再探测一次：别的节点可能刚刚装完。
@@ -958,32 +1089,48 @@ def pip_install(workspace, packages, timeout=PIP_TIMEOUT):
             skipped.extend(name for name in pending if name not in todo)
             for name in todo:
                 output = ""
-                for attempt in range(1, PIP_RETRY_LOCK + 1):
-                    try:
-                        proc = subprocess.run(
-                            [python, "-m", "pip", "install", "--no-input", name, "-q"],
-                            cwd=workspace, env=_proc_env(),
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            text=True, encoding="utf-8", errors="replace",
-                            timeout=max(30, int(timeout)),
-                        )
-                    except subprocess.TimeoutExpired:
-                        return _pip_failure(
-                            "安装 %s 超过 %d 秒未完成" % (name, timeout),
-                            installed, output, skipped)
-                    except OSError as exc:
-                        return _pip_failure(
-                            "安装 %s 失败：%s" % (name, exc), installed, output, skipped)
-                    output = proc.stdout or ""
-                    if proc.returncode == 0:
+                error = ""
+                ok = False
+                busy_retry = 0
+                for index in indexes:
+                    while True:
+                        remaining = int(deadline - time.time())
+                        if remaining < 5:
+                            error = error or (
+                                "安装 %s 超过 %d 秒未完成" % (name, timeout))
+                            break
+                        per_try = min(attempt_timeout, remaining)
+                        argv = [
+                            python, "-m", "pip", "install", "--no-input", "-q",
+                            "--disable-pip-version-check", "--timeout", "10",
+                            "--retries", "1", "--index-url", index, name,
+                        ]
+                        try:
+                            res = _run_process(argv, workspace, per_try)
+                        except OSError as exc:
+                            error = "安装 %s 失败：%s" % (name, exc)
+                            break
+                        output = res.get("output") or ""
+                        if res.get("timeout"):
+                            error = "安装 %s 超过 %d 秒未完成（来源 %s）" % (
+                                name, per_try, _pip_index_label(index))
+                            break
+                        if res.get("code") == 0:
+                            ok = True
+                            break
+                        if _busy_text(output) and busy_retry < PIP_RETRY_LOCK - 1:
+                            # 文件被占用/杀软扫描：等一会儿重试，而不是立刻换源。
+                            busy_retry += 1
+                            time.sleep(1.5 * busy_retry)
+                            continue
+                        error = "安装 %s 失败（pip 退出码 %s，来源 %s）" % (
+                            name, res.get("code"), _pip_index_label(index))
                         break
-                    if attempt < PIP_RETRY_LOCK and _busy_text(output):
-                        # 文件被占用/杀软扫描：等一会儿重试，而不是立刻判死。
-                        time.sleep(1.5 * attempt)
-                        continue
-                    return _pip_failure(
-                        "安装 %s 失败（pip 退出码 %s）" % (name, proc.returncode),
-                        installed, output, skipped)
+                    if ok or time.time() >= deadline:
+                        break
+                if not ok:
+                    return _pip_failure(error or ("安装 %s 失败" % name),
+                                        installed, output, skipped)
                 # 装完后必须再验一次：pip 退出码 0 不等于模块真的可导入。
                 if not venv_has_module(python, _module_name(name)):
                     return _pip_failure(
@@ -1204,6 +1351,7 @@ def _output_cases(output):
 
 
 def build_report(task, cases, collect_errors=0, error_code="", extra=None):
+    cases = list(cases or [])
     summary = {
         "passed": sum(item.get("status") == "passed" for item in cases),
         "failed": sum(item.get("status") == "failed" for item in cases),
@@ -1211,8 +1359,11 @@ def build_report(task, cases, collect_errors=0, error_code="", extra=None):
         "collect_errors": int(collect_errors or 0),
     }
     coverage = []
+    manual_pending = []
     by_acceptance = {}
-    for item in cases:
+    # 只按本任务声明范围内的用例统计覆盖率，避免别的模块里的 AC-1 被算进来。
+    scoped_cases = _task_scoped_cases(cases, task)
+    for item in scoped_cases:
         acceptance_ids = item.get("acceptance_ids") or (
             [item.get("acceptance_id")] if item.get("acceptance_id") else [])
         for acceptance_id in acceptance_ids:
@@ -1222,19 +1373,39 @@ def build_report(task, cases, collect_errors=0, error_code="", extra=None):
         linked = by_acceptance.get(item["id"]) or []
         verified = [case for case in linked
                     if case.get("status") != "skipped"]
-        coverage.append({
+        manual = [case for case in linked if is_manual_verification_case(case)]
+        if verified:
+            status = "covered"
+            case_id = verified[0].get("case_id") or ""
+        elif manual:
+            status = "manual"
+            case_id = manual[0].get("case_id") or ""
+        else:
+            status = "uncovered"
+            case_id = ""
+        entry = {
             "acceptance_id": item["id"],
-            "status": "covered" if verified else "uncovered",
-            "case_id": verified[0].get("case_id") if verified else "",
-        })
+            "status": status,
+            "case_id": case_id,
+        }
+        if manual:
+            entry["manual_pending"] = True
+            manual_pending.append({
+                "acceptance_id": item["id"],
+                "case_id": manual[0].get("case_id") or "",
+                "file": manual[0].get("file") or "",
+                "detail": str(manual[0].get("detail") or "")[:300],
+            })
+        coverage.append(entry)
     payload = {
         "summary": summary,
         "cases": cases,
         "coverage": coverage,
         "uncovered_acceptance": [
             item["acceptance_id"] for item in coverage
-            if item["status"] != "covered"
+            if item["status"] == "uncovered"
         ],
+        "manual_pending": manual_pending,
     }
     failed = [item for item in cases if item.get("status") == "failed"]
     if failed:
@@ -1244,7 +1415,7 @@ def build_report(task, cases, collect_errors=0, error_code="", extra=None):
             payload["failure_owner"] = "implementation"
         else:
             # 归属不明时按测试缺陷处理，先重写测试，避免实现节点被空转回退；
-            # 后端会对“同一签名连续两次仍失败”强制升级为一次实现回退。
+            # 连续 3 次测试自愈仍失败后转人工。
             payload["failure_owner"] = "test"
             if not owners:
                 payload["owner_uncertain"] = True
@@ -1751,8 +1922,17 @@ def _execute_node_test_unit(workspace, stage, node, task, timeout, manifest, sou
         error_code = "FAILED_TEST"
         reason = "Node 测试退出码为 0，但没有识别到带 AC-N 的测试用例"
     elif not any(case.get("status") == "passed" for case in cases):
-        error_code = "FAILED_COVERAGE"
-        reason = "Node 测试退出码为 0，但所有用例均已跳过，没有可验证的通过用例"
+        scoped_cases = _task_scoped_cases(cases, task or node)
+        all_manual = bool(scoped_cases) and all(
+            is_manual_verification_case(case) for case in scoped_cases)
+        missing = uncovered_acceptance(task or node, cases)
+        if not all_manual:
+            error_code = "FAILED_COVERAGE"
+            reason = "Node 测试退出码为 0，但所有用例均已跳过，没有可验证的通过用例"
+        elif missing and not coverage_within_tolerance(task or node, missing):
+            error_code = "FAILED_COVERAGE"
+            reason = "有未验证的验收条款：%s" % "、".join(
+                item["id"] for item in missing)
     else:
         missing = uncovered_acceptance(task or node, cases)
         if missing and not coverage_within_tolerance(task or node, missing):
@@ -1776,7 +1956,9 @@ def _execute_node_test_unit(workspace, stage, node, task, timeout, manifest, sou
     output = {
         "artifact": "test-v1",
         "summary": ("测试通过 %d/%d" % (report["summary"]["passed"], len(cases))
-                    if not error_code else reason),
+                    if not error_code and report["summary"]["passed"]
+                    else ("等待人工验证 %d 条" % len(report.get("manual_pending") or [])
+                          if not error_code else reason)),
         "passed": report["summary"]["passed"],
         "total": len(cases),
         "failed": report["summary"]["failed"],
@@ -1789,6 +1971,7 @@ def _execute_node_test_unit(workspace, stage, node, task, timeout, manifest, sou
         "test_report": report,
         "test_report_path": path,
         "uncovered_acceptance": report["uncovered_acceptance"],
+        "manual_pending": report.get("manual_pending") or [],
         "error_code": error_code,
     }
     return {
@@ -1815,6 +1998,9 @@ def execute_test_unit(workspace, stage, node, task=None, timeout=None):
             continue
         if os.path.isfile(full):
             sources[str(rel)] = _read_text(full)
+    # 只选中属于本任务声明测试文件的用例：staging 常从整个工作区复制而来，
+    # 里面可能残留其它模块的 tests/test_m*.py；按全量扫描会按 AC 编号串号。
+    sources = _task_scoped_sources(sources, task)
 
     timeout = int(timeout or node.get("test_timeout") or node.get("timeout")
                   or DEFAULT_TEST_TIMEOUT)
@@ -2003,8 +2189,17 @@ def execute_test_unit(workspace, stage, node, task=None, timeout=None):
         error_code = "FAILED_TEST"
         reason = "pytest 退出码为 0，但没有收集到任何测试用例"
     elif code == 0 and not any(case.get("status") == "passed" for case in cases):
-        error_code = "FAILED_COVERAGE"
-        reason = "pytest 退出码为 0，但所有用例均已跳过，没有可验证的通过用例"
+        scoped_cases = _task_scoped_cases(cases, task or node)
+        all_manual = bool(scoped_cases) and all(
+            is_manual_verification_case(case) for case in scoped_cases)
+        missing = uncovered_acceptance(task or node, cases)
+        if not all_manual:
+            error_code = "FAILED_COVERAGE"
+            reason = "pytest 退出码为 0，但所有用例均已跳过，没有可验证的通过用例"
+        elif missing and not coverage_within_tolerance(task or node, missing):
+            error_code = "FAILED_COVERAGE"
+            reason = "有未验证的验收条款：%s" % "、".join(
+                "%s（%s）" % (item["id"], item["text"]) for item in missing)
     elif code == 0:
         missing = uncovered_acceptance(task or node, cases)
         if missing and not coverage_within_tolerance(task or node, missing):
@@ -2106,7 +2301,9 @@ def execute_test_unit(workspace, stage, node, task=None, timeout=None):
         "artifact": "test-v1",
         "summary": ("测试通过 %d/%d" % (report["summary"]["passed"],
                                          len(report["cases"]))
-                    if not error_code else reason),
+                    if not error_code and report["summary"]["passed"]
+                    else ("等待人工验证 %d 条" % len(report.get("manual_pending") or [])
+                          if not error_code else reason)),
         "passed": report["summary"]["passed"],
         "total": len(report["cases"]),
         "failed": report["summary"]["failed"],
@@ -2119,6 +2316,7 @@ def execute_test_unit(workspace, stage, node, task=None, timeout=None):
         "test_report": report,
         "test_report_path": path,
         "uncovered_acceptance": report["uncovered_acceptance"],
+        "manual_pending": report.get("manual_pending") or [],
         "error_code": error_code,
     }
     return {
@@ -2220,9 +2418,11 @@ _TEST_GEN_TOOLS = [
     },
     {
         "name": "read_file",
-        "description": "读取工作区里的业务代码或已有测试。",
+        "description": "读取工作区里的业务代码或已有测试。可只读片段（start_line/limit）。",
         "parameters": {"type": "object", "properties": {
             "path": {"type": "string"},
+            "start_line": {"type": "integer", "description": "从第几行开始（1 起），默认 1"},
+            "limit": {"type": "integer", "description": "最多读多少行，默认整文件"},
         }, "required": ["path"]},
     },
     {
@@ -2245,6 +2445,45 @@ _TEST_GEN_TOOLS = [
 
 
 _TEXT_LIMIT = 20000
+
+
+def _design_docs_context(workspace, task, limit=6000):
+    """读取与本任务模块相关的设计文档契约（枚举值/错误码/字段名/接口以此为准）。"""
+    root = os.path.abspath(workspace)
+    task = task or {}
+    ids = []
+
+    def add(value):
+        value = str(value or "").strip().lower()
+        if re.fullmatch(r"m\d+", value) and value not in ids:
+            ids.append(value)
+
+    add(task.get("module_id"))
+    for path in (task.get("files") or []):
+        match = re.search(r"(?:^|[/\\])(m\d+)(?:[/\\]|$)", str(path or "").lower())
+        if match:
+            add(match.group(1))
+    for source in (task.get("acceptance_sources") or []):
+        for part in re.split(r"[/\s]+", str(source or "").lower()):
+            add(part)
+    blocks, total = [], 0
+    for module in ids[:2]:
+        for name in ("design-%s.md" % module, "design-%s.md" % module.upper()):
+            full = os.path.join(root, "docs", name)
+            if not os.path.isfile(full):
+                continue
+            text = _read_text(full).strip()
+            if not text:
+                continue
+            remain = limit - total
+            if remain < 300:
+                break
+            if len(text) > remain:
+                text = text[:max(200, remain - 60)].rstrip() + "\n…（设计文档过长已截断）"
+            blocks.append("### docs/%s\n%s" % (name, text))
+            total += len(text) + len(name) + 20
+            break
+    return "\n\n".join(blocks)
 
 
 def _business_context(workspace, limit=None, priority_files=None):
@@ -2272,14 +2511,25 @@ def _business_context(workspace, limit=None, priority_files=None):
             source_files.append((rel, full, name))
     source_files.sort(key=lambda item: (
         priority.get(item[0].lower(), len(priority) + 1), item[0].lower()))
-    for rel, full, name in source_files:
+    def hidden_note(remaining):
+        names = [rel for rel, _full, _name in remaining if rel]
+        if not names:
+            return ""
+        shown = "、".join(names[:8])
+        if len(names) > 8:
+            shown += " 等 %d 个文件" % len(names)
+        return ("\n\n# 内容过长已截断；以下文件未完整展示，写测试前请用 read_file "
+                "读取真实源码：%s" % shown)
+
+    for index, (rel, full, name) in enumerate(source_files):
         text = _read_text(full)
         if not text.strip():
             continue
         remain = limit - total
         if remain < 400:
-            return "\n\n".join(blocks)
-        if len(text) > remain - 200:
+            return "\n\n".join(blocks) + hidden_note(source_files[index:])
+        partial = len(text) > remain - 200
+        if partial:
             text = text[:max(200, remain - 260)].rstrip() + "\n# …（内容过长已截断）"
         ext = os.path.splitext(name)[1].lower()
         lang = {".py": "python", ".js": "javascript", ".mjs": "javascript",
@@ -2287,8 +2537,8 @@ def _business_context(workspace, limit=None, priority_files=None):
         block = "### %s\n```%s\n%s\n```" % (rel, lang, text.rstrip())
         blocks.append(block)
         total += len(block)
-        if total >= limit:
-            return "\n\n".join(blocks)
+        if partial or total >= limit:
+            return "\n\n".join(blocks) + hidden_note(source_files[index:])
     return "\n\n".join(blocks)
 
 
@@ -2316,10 +2566,31 @@ def _py_signature(args):
     return "(" + ", ".join(parts) + ")"
 
 
+def _py_literal_text(node, limit=80):
+    """把 AST 常量节点渲染成接口清单里的值（超长截断）。"""
+    if node is None:
+        return ""
+    try:
+        text = repr(ast.literal_eval(node))
+    except Exception:
+        try:
+            text = ast.unparse(node)
+        except Exception:
+            return ""
+    if len(text) > limit:
+        text = text[:limit - 1] + "…"
+    return text
+
+
 def _python_api_surface(workspace, rels, limit=5000):
-    """把真实公开接口压成签名清单，防止测试模型臆造 add_*/get_* 之类方法。"""
+    """把真实公开接口压成签名清单，防止测试模型臆造 add_*/get_* 之类方法。
+
+    除函数签名外还列出类/模块级公开常量（如 STATUS_*）、枚举取值和 dataclass
+    字段默认值——测试模型最常猜错的正是这些值。
+    """
     root = os.path.abspath(workspace)
     blocks, total = [], 0
+    cap = int(limit or 5000)
     for rel in rels or []:
         rel = str(rel or "").replace("\\", "/")
         if not rel.lower().endswith(".py"):
@@ -2334,7 +2605,8 @@ def _python_api_surface(workspace, rels, limit=5000):
         rows = []
         for node in tree.body:
             if isinstance(node, ast.ClassDef) and not node.name.startswith("_"):
-                rows.append("class %s:" % node.name)
+                bases = ", ".join(ast.unparse(base) for base in node.bases)[:60]
+                rows.append("class %s%s:" % (node.name, "(%s)" % bases if bases else ""))
                 for item in node.body:
                     if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and (
                             item.name == "__init__"):
@@ -2346,16 +2618,35 @@ def _python_api_surface(workspace, rels, limit=5000):
                 for item in node.body:
                     if isinstance(item, ast.AnnAssign) and isinstance(
                             item.target, ast.Name):
-                        rows.append("    %s: %s" % (item.target.id,
-                                                    ast.unparse(item.annotation)))
+                        default = _py_literal_text(item.value)
+                        rows.append("    %s: %s%s" % (
+                            item.target.id, ast.unparse(item.annotation),
+                            (" = " + default) if default else ""))
+                    elif isinstance(item, ast.Assign):
+                        for target in item.targets:
+                            if isinstance(target, ast.Name):
+                                value = _py_literal_text(item.value)
+                                rows.append("    %s%s" % (
+                                    target.id, (" = " + value) if value else ""))
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and (
                     not node.name.startswith("_")):
                 rows.append("%s%s" % (node.name, _py_signature(node.args)))
+            elif isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name) and not target.id.startswith("_"):
+                        value = _py_literal_text(node.value)
+                        rows.append("%s%s" % (target.id, (" = " + value) if value else ""))
+            elif isinstance(node, ast.AnnAssign) and isinstance(
+                    node.target, ast.Name) and not node.target.id.startswith("_"):
+                value = _py_literal_text(node.value)
+                rows.append("%s: %s%s" % (
+                    node.target.id, ast.unparse(node.annotation),
+                    (" = " + value) if value else ""))
         if not rows:
             continue
         block = "### %s\n%s" % (rel, "\n".join(rows))
-        if total + len(block) > int(limit or 5000):
-            blocks.append(block[:max(0, int(limit or 5000) - total)])
+        if total + len(block) > cap:
+            blocks.append(block[:max(0, cap - total)])
             break
         blocks.append(block)
         total += len(block)
@@ -3022,6 +3313,148 @@ def _prune_foreign_files(stage, changed):
     return rejected
 
 
+def _stage_test_files(stage):
+    """列出 staging 里全部合法测试文件（相对路径，按稳定顺序）。"""
+    found = []
+    if not stage or not os.path.isdir(stage):
+        return found
+    for base, _dirs, names in os.walk(stage):
+        for name in sorted(names):
+            rel = os.path.relpath(os.path.join(base, name), stage).replace("\\", "/")
+            if "/__pycache__/" in "/" + rel:
+                continue
+            if not _allowed_test_rel(rel):
+                continue
+            if rel not in found:
+                found.append(rel)
+    return sorted(found)
+
+
+def assemble_stage(workspace, stage, task, node, criteria=None):
+    """把逐子步骤写好的 staging 测试文件汇总成一次 TestGenAgent 输出。
+
+    与 generate() 的成功/失败输出同形，供 server 在全部用例子步骤完成后调用。
+    """
+    specs = criteria if criteria is not None else acceptance_spec(task or node)
+    all_files = _stage_test_files(stage)
+    # staging 由工作区复制而来，可能混有其它模块的测试文件；
+    # 汇总时只取属于本任务声明测试文件的那一批，没有匹配再回退全量。
+    scoped_files = [rel for rel in all_files
+                    if _file_matches_task_files(rel, task)]
+    files = []
+    rejected = []
+    for rel in (scoped_files or all_files):
+        try:
+            full, normalized = _relative_file(stage, rel)
+        except ValueError:
+            continue
+        text = _read_text(full)
+        problem = _test_file_problem(text) or _js_syntax_problem(full)
+        if not problem and "\ufffd" in text:
+            problem = "文件含乱码替换字符"
+        if problem:
+            rejected.append("%s（%s）" % (normalized, problem))
+            continue
+        if normalized not in files:
+            files.append(normalized)
+    if not files:
+        return {
+            "ok": False,
+            "output": {"artifact": "test-v1", "passed": 0, "total": 0,
+                       "files": [], "test_files": [], "test_stage": stage,
+                       "uncovered_acceptance": [],
+                       "summary": "staging 里没有合格的测试文件"},
+            "error": {"code": "FAILED_TEST",
+                      "reason": "没有生成合格的测试文件" + (
+                          "（%s）" % "；".join(rejected[:6]) if rejected else ""),
+                      "retryable": True},
+        }
+    manifest = _write_manifest(stage, files, task, node)
+    sources = {}
+    for rel in files:
+        full, normalized = _relative_file(stage, rel)
+        sources[normalized] = _read_text(full)
+    mapping = scan_acceptance_map(sources, specs)
+    cases = []
+    for rel, entries in mapping.items():
+        for entry in entries:
+            for acceptance_id in entry["acceptance_ids"]:
+                cases.append({"acceptance_id": acceptance_id,
+                              "case_id": entry["case_id"], "file": rel})
+    staged_code = [{"path": rel, "code": sources[rel][:120000]}
+                   for rel in files[:12]]
+    base_output = {
+        "artifact": "test-v1", "passed": 0, "total": len(cases),
+        "files": [], "test_files": files, "test_stage": stage,
+        "staged_code": staged_code, "acceptance_map": mapping,
+        "acceptance": manifest.get("acceptance") or [],
+    }
+    import_scan = _missing_python_source_imports(stage, files)
+    missing_test_imports = (
+        _missing_js_test_exports(stage, files)
+        + _missing_python_test_imports(stage, files)
+        + import_scan["test"])
+    missing_source_imports = import_scan["implementation"]
+    if missing_test_imports or missing_source_imports:
+        implementation_error = bool(missing_source_imports)
+        problems = missing_test_imports + missing_source_imports
+        reason = "\n".join(problems)
+        failure = (
+            ("ImportError: 业务模块之间存在不存在的本地模块/符号导入，"
+             "应回退修复实现而不是重写测试。\n" if implementation_error else
+             "ImportError: 测试导入了业务模块没有公开的模块、函数、类或常量。"
+             "请依据源码真实公开接口重写测试。\n") + reason)
+        error_code = "FAILED_IMPORT" if implementation_error else "FAILED_TEST"
+        report = build_report(
+            task or node, [], collect_errors=1, error_code=error_code,
+            extra={"failure_owner": "implementation" if implementation_error else "test",
+                   "failure_signature": ("implementation import mismatch"
+                                         if implementation_error else "missing local import"),
+                   "output_tail": failure})
+        report_path = write_report(workspace, report, stage, node)
+        output = dict(base_output)
+        output.update({"summary": ("业务模块导入不一致，已退回实现修复" if implementation_error
+                                   else "测试引用了源码不存在的导出，已退回重写"),
+                       "test_report": report, "test_report_path": report_path,
+                       "output_tail": failure, "error_code": error_code,
+                       "uncovered_acceptance": []})
+        return {"ok": False, "output": output,
+                "error": {"code": error_code, "reason": failure, "retryable": False}}
+    api_problems = _python_test_api_problems(stage, files)
+    if api_problems:
+        reason = ("ParamError: 测试调用真实业务类的构造器时漏传必需参数。"
+                  "请按接口清单里的 __init__ 签名构造对象后重写测试。\n")
+        reason += "\n".join(api_problems)
+        report = build_report(
+            task or node, [], collect_errors=1, error_code="FAILED_TEST",
+            extra={"failure_owner": "test",
+                   "failure_signature": "constructor argument mismatch",
+                   "output_tail": reason})
+        report_path = write_report(workspace, report, stage, node)
+        output = dict(base_output)
+        output.update({"summary": "测试构造对象漏传必需参数，已退回重写",
+                       "test_report": report, "test_report_path": report_path,
+                       "output_tail": reason, "error_code": "FAILED_TEST",
+                       "uncovered_acceptance": []})
+        return {"ok": False, "output": output,
+                "error": {"code": "FAILED_TEST", "reason": reason, "retryable": False}}
+    missing = uncovered_acceptance(task or node, cases, criteria=specs)
+    if missing and not coverage_within_tolerance(task or node, missing, total=len(specs)):
+        missing_ids = [item["id"] for item in missing]
+        output = dict(base_output)
+        output.update({"summary": "测试代码缺少验收映射",
+                       "uncovered_acceptance": missing_ids})
+        return {"ok": False, "output": output,
+                "error": {"code": "FAILED_COVERAGE",
+                          "reason": "有未验证的验收条款：%s。测试函数名必须包含 test_acN_，"
+                                    "或在函数上方写 # acceptance: AC-N" % "、".join(missing_ids),
+                          "retryable": False}}
+    output = dict(base_output)
+    output.update({"summary": "已生成 %d 个测试文件，等待人工审查" % len(files),
+                   "uncovered_acceptance": [item["id"] for item in missing]})
+    return {"ok": True, "output": output, "error": None}
+
+
 class TestGenAgent:
     """只生成测试到 staging，不跑 pytest、不改业务代码。"""
 
@@ -3034,8 +3467,15 @@ class TestGenAgent:
         self.log = log or (lambda *_: None)
         self.ai_id = ai_id or None
 
-    def _prompt(self, node, task, rework="", previous=""):
-        criteria = acceptance_spec(task or node)
+    def _prompt(self, node, task, rework="", previous="",
+                criteria=None, step_note="", step_mode=False):
+        criteria = (criteria if criteria is not None
+                    else acceptance_spec(task or node))
+        # 子步骤模式只给精简上下文：当前模块代码 + 接口 + 当前步骤自己的旧文件，
+        # 其余按需用 read_file 按行读取，避免整份业务代码/全部既有测试把上下文撑爆。
+        code_limit = 8000 if step_mode else None
+        api_limit = 3000 if step_mode else 5000
+        previous = previous[-(6000 if step_mode else 12000):]
         module_id = str(task.get("module_id") or "").strip().lower()
         priority_files = []
         if module_id:
@@ -3098,7 +3538,9 @@ class TestGenAgent:
                 if rel not in priority_files:
                     priority_files.append(rel)
         code = _business_context(
-            self.workspace, priority_files=priority_files)
+            self.workspace, limit=code_limit, priority_files=priority_files)
+        design_docs = _design_docs_context(
+            self.workspace, task, limit=4500 if step_mode else 7000)
         node_test = (str(task.get("test_runner") or "").lower() == "node"
                      or any(str(path).lower().endswith((".test.js", ".test.mjs",
                                                        ".spec.js", ".spec.mjs"))
@@ -3138,19 +3580,33 @@ class TestGenAgent:
                 "【被测业务代码全文】",
                 code or "（工作区没有可读的 JavaScript 业务代码，不要臆造接口）",
                 "",
-                "【验收条件】",
             ]
+            if design_docs:
+                lines.extend([
+                    "【设计文档契约（枚举值/错误码/字段名/状态转换以此为准；与验收条款具体值冲突时以验收条款为准）】",
+                    design_docs,
+                    "",
+                ])
+            lines.append("【验收条件】")
             lines.extend("- %s：%s（出处：%s）" %
                          (item["id"], item["text"], item["source"])
                          for item in criteria)
+            if step_note:
+                lines.extend([
+                    "", "【当前子步骤（只做这一步）】", step_note,
+                    "只新增或修改当前子步骤对应的用例；已有的其它用例必须保留，"
+                    "写文件时把整个测试文件写完整，最后调用 finish 并列出写入的测试文件。",
+                ])
             if previous:
-                lines.extend(["", "【上一轮测试代码，必须针对失败修改】", previous[:8000]])
+                lines.extend(["", "【已有的测试代码（保留其它用例，只改当前子步骤用例）】",
+                              previous[:12000]])
             if rework:
                 lines.extend(["", "【上一轮真实失败现场】", rework])
             lines.append("任务类型：verification；节点：%s" %
                          (node.get("name") or node.get("id")))
             return "\n".join(lines)
-        api_surface = _python_api_surface(self.workspace, priority_files)
+        api_surface = _python_api_surface(self.workspace, priority_files,
+                                          limit=api_limit)
         lines = [
             "你是 TestGenAgent，任务是为下面这段真实业务代码编写可执行的 pytest 单元测试。",
             "",
@@ -3160,8 +3616,14 @@ class TestGenAgent:
             "【真实公开接口（AST 提取）】",
             api_surface or "（未提取到公开接口；只能调用业务代码里看得见的名字）",
             "",
-            "【验收条件（AC）全文】",
         ]
+        if design_docs:
+            lines.extend([
+                "【设计文档契约（枚举值/错误码/字段名/状态转换以此为准；与验收条款具体值冲突时以验收条款为准）】",
+                design_docs,
+                "",
+            ])
+        lines.append("【验收条件（AC）全文】")
         lines.extend("- %s：%s（出处：%s）" % (item["id"], item["text"], item["source"])
                      for item in criteria)
         lines.extend([
@@ -3219,13 +3681,32 @@ class TestGenAgent:
             "20. 子进程/集成验收不得因为“交付物不在预期路径”而 pytest.skip：先在工程根目录"
             "及上级目录里定位交付物（或用 sys.executable 所在工程根推导），确实找不到时用"
             "断言失败并打印实际路径——被 skip 掉的用例会判成验收覆盖不足，等于整份测试无效。",
+            "21. 测试断言的错误码、reason 字符串、状态枚举值和响应字段名必须逐字来自【设计文档契约】"
+            "或【被测业务代码】，不得臆造（例如把 END_BEFORE_START 写成 END_NOT_AFTER_START、"
+            "把 released 写成 releasedCount）。设计文档/实现里没有的具体常量，不要断言具体值，"
+            "只断言 HTTP 状态码、异常类型或语义。",
+            "22. 验收条款与设计文档的具体值冲突时（如 400 对 409），按验收条款断言，并在测试注释写出冲突；"
+            "不得自行发明第三种值。",
+            "23. 响应/返回值里的时间字段可能是 ISO 字符串，禁止直接相减或比较大小；"
+            "先用 datetime.fromisoformat() 解析，或在被测代码里找时间比较函数。",
+            "24. 构造被校验的模型/对象前，先读它的校验函数（validate_* / __post_init__）和状态约束，"
+            "传入状态一致性要求的全部字段（如 CANCELLED 必须带 cancelled_at/cancelled_by、"
+            "NO_SHOW_RELEASED 必须带 released_at）；不要绕过校验去构造非法状态。",
         ])
+        if step_note:
+            lines.extend([
+                "",
+                "## 当前子步骤（只做这一步）",
+                step_note,
+                "只新增或修改当前子步骤对应的测试用例；同一个测试文件里已有的其它用例"
+                "必须原样保留，不得删除或改写它们。用 write_file 写回时内容是完整文件。",
+            ])
         if previous:
             lines.extend([
                 "",
-                "## 上一轮你写的测试代码（禁止原样重复，必须修正）",
+                "## 已有的测试代码（保留其它用例，只改当前子步骤对应的用例）",
                 "```python",
-                previous[:8000],
+                previous[:12000],
                 "```",
             ])
         if rework:
@@ -3265,20 +3746,62 @@ class TestGenAgent:
                         best = text
         return best
 
+    def _stage_test_code(self, stage, limit=12000):
+        """读取 staging 里已有的测试代码，作为逐子步骤写入时“保留其它用例”的上下文。"""
+        parts = []
+        for rel in _stage_test_files(stage):
+            try:
+                full, _ = _relative_file(stage, rel)
+            except ValueError:
+                continue
+            text = _read_text(full)
+            if text.strip():
+                parts.append("# ===== %s =====\n%s" % (rel, text))
+        return "\n\n".join(parts)[-limit:]
+
+    def _stage_file_code(self, stage, rel, limit=6000):
+        """只读取当前子步骤目标测试文件的旧内容（重试时用于修改自己这份）。"""
+        rel = str(rel or "").replace("\\", "/").strip()
+        if not rel:
+            return ""
+        try:
+            full, _normalized = _relative_file(stage, rel)
+        except ValueError:
+            return ""
+        if not os.path.isfile(full):
+            return ""
+        return _read_text(full)[-limit:]
+
     def generate(self, node, ctx):
         attempt = int(ctx.get("attempt") or 1)
-        previous = self._previous_test_code(node, attempt)
-        stage = stage_dir(self.workspace, node.get("id"), attempt)
-        if os.path.isdir(stage):
-            shutil.rmtree(stage)
-        _copy_workspace(self.workspace, stage)
-        staged_ws = _WorkspaceAdapter(stage)
         task = ctx.get("task") or {}
+        step_mode = bool(ctx.get("step_mode"))
+        step_note = str(ctx.get("step_note") or "")
+        criteria = ctx.get("criteria_override") or acceptance_spec(task or node)
+        stage = str(ctx.get("stage_override") or "") or stage_dir(
+            self.workspace, node.get("id"), attempt)
+        if step_mode:
+            # 逐子步骤写用例：staging 在多步之间/重试之间保留；
+            # 第一次创建时从工作区复制一份最新源码。每个步骤只带自己目标文件的旧内容，
+            # 不再把其它 AC 的测试整份塞进上下文。
+            if not os.path.isdir(stage):
+                shutil.rmtree(stage, ignore_errors=True)
+                _copy_workspace(self.workspace, stage)
+            target_file = str(ctx.get("test_target_file") or "").replace("\\", "/")
+            previous = self._stage_file_code(stage, target_file)
+        else:
+            if os.path.isdir(stage):
+                shutil.rmtree(stage)
+            _copy_workspace(self.workspace, stage)
+            previous = self._previous_test_code(node, attempt)
+        staged_ws = _WorkspaceAdapter(stage)
         rework = ctx.get("rework_context") or ""
         tool = _ToolGenAdapter(
             self.client, self.settings, staged_ws, log=self.log, ai_id=self.ai_id,
             tools=_TEST_GEN_TOOLS,
-            system_prompt=self._prompt(node, task, rework, previous),
+            system_prompt=self._prompt(node, task, rework, previous,
+                                       criteria=criteria, step_note=step_note,
+                                       step_mode=step_mode),
             allow_commands=False, run_tests=False, temperature=0.7,
         )
         ctx = dict(ctx or {})
@@ -3307,6 +3830,13 @@ class TestGenAgent:
         # 模型可能原样重写工作区里已有的测试文件。staging 是隔离副本，只要 finish
         # 明确列出了该测试文件且副本存在，就应当可审查，不能因内容未变而当作空产出。
         candidates = set(changed) | reported | allowed
+        if step_mode:
+            # 逐子步骤模式只保留当前步骤目标文件范围内的既有测试，
+            # 避免把 staging 里其它模块/其它 AC 的文件一并写进本轮输出。
+            candidates |= {
+                rel for rel in _stage_test_files(stage)
+                if _file_matches_task_files(rel, task)
+            }
         for candidate in sorted(candidates):
             try:
                 full, rel = _relative_file(stage, candidate)
@@ -3388,7 +3918,7 @@ class TestGenAgent:
         for rel in files:
             full, normalized = _relative_file(stage, rel)
             sources[normalized] = _read_text(full)
-        mapping = scan_acceptance_map(sources, acceptance_spec(task or node))
+        mapping = scan_acceptance_map(sources, criteria)
         cases = []
         for rel, entries in mapping.items():
             for entry in entries:
@@ -3496,8 +4026,13 @@ class TestGenAgent:
                     "retryable": False,
                 },
             }
-        missing = uncovered_acceptance(task or node, cases)
-        if missing and not coverage_within_tolerance(task or node, missing):
+        missing = uncovered_acceptance(task or node, cases, criteria=criteria)
+        # 逐子步骤模式：当前子步骤必须严格覆盖它负责的那一条 AC；
+        # 非分步模式维持原来的宽容比例，避免小缺口卡死整节点。
+        uncovered_blocking = bool(missing) and (
+            step_mode or not coverage_within_tolerance(task or node, missing,
+                                                       total=len(criteria)))
+        if uncovered_blocking:
             missing_ids = [item["id"] for item in missing]
             return {
                 "ok": False,

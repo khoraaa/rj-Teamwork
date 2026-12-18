@@ -2670,6 +2670,10 @@ class PlanManager:
                         "%s %s" % (_now(), _s(note, 200)))
                 session["stage"] = "人工介入 · 按你的要求收口"
             self._close(session, draft, label="人工介入后")
+            # 人工插话常用于补「验证方式不可执行」这类门禁阻塞：这类阻塞在
+            # comments 为空时不会被 _close 处理，必须再跑一次门禁自愈，否则
+            # PM 只会回复"没有未关闭批注"然后原样卡住。
+            self._gate_repair(session, draft)
             self._settle(session, requirements_gate(draft, session.get("comments") or []))
         except Exception as exc:
             with self.lock:

@@ -216,6 +216,15 @@ def main():
     evidence = engine._retry_evidence(verify, "")
     check("AC-2" in evidence, "测试证据里有未覆盖的验收")
     check("test_bad_password" in evidence, "测试证据里有失败用例现场")
+    # 测试节点实测结果里 failed 是失败计数（int），不能按用例列表去切片；
+    # 否则人工点“重试该节点”会 500，界面只显示 Failed to fetch（RUN-20261217-5616 N17）。
+    verify_count = dict(verify)
+    verify_count["output"] = {"artifact": "test-v1", "passed": 40,
+                              "failed": 1, "total": 41,
+                              "summary": "测试未通过", "error_code": "FAILED_TEST"}
+    evidence2 = engine._retry_evidence(verify_count, "")
+    check("测试未通过" in evidence2, "failed 为整数时仍能生成重试证据")
+    check("test_bad_password" in evidence2, "failed 为整数时仍带报告失败现场")
 
     # 7) HTTP 层：/api/nodes/<id>/retry 接收 feedback（不再 501/404）
     port = free_port()

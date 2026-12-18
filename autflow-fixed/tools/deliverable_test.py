@@ -103,6 +103,23 @@ class DeliverableManifestTest(unittest.TestCase):
         self.assertEqual(m["download_url"], "/api/runs/RUN-TEST-0004/download")
         self.assertIn("python hello.py", " ".join(m["commands"]))
 
+    def test_assembled_flask_app_entry_detected(self):
+        root = tempfile.mkdtemp(prefix="deliver-flask-")
+        self.addCleanup(shutil.rmtree, root, True)
+        _write(root, "app/__init__.py", "def create_app():\n    return None\n")
+        _write(root, "app/server.py", "from app import create_app\n")
+        _write(root, "static/index.html", "<!doctype html><html><body>ok</body></html>")
+        _write(root, "requirements.txt", "flask\n")
+        _write(root, "README.md", "# 应用\n\npython -m app.server\n")
+        run = {"status": "SUCCESS", "requirement": "Flask 应用"}
+        m = server._deliverable_manifest("RUN-TEST-0005", root, run, [test_node(passed=1)])
+        self.assertTrue(m["ready"])
+        self.assertEqual(m["kind"], "python")
+        self.assertEqual(m["entry"], "app/server.py")
+        self.assertEqual(m["web_entry"], "static/index.html")
+        self.assertTrue(m["preview_url"].startswith("/api/runs/RUN-TEST-0005/preview/"))
+        self.assertIn("python -m app.server", " ".join(m["commands"]))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

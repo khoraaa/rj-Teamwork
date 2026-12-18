@@ -387,11 +387,32 @@ def test_gate_empty():
           any(b["rule"] == "empty" for b in gate["blockers"]), str(gate["blockers"]))
 
 
+def test_resume_requirements_triggers_gate_repair():
+    raw = raw_draft()
+    raw["modules"][0]["acceptance"][0]["measure"] = "页面看起来正常，用户能用就行"
+    draft, errors = ma.normalize_draft(raw)
+    assert draft, errors
+    manager = ma.PlanManager(None, object())
+    calls = []
+    manager._close = lambda s, d, label=None: calls.append("close")
+    manager._gate_repair = lambda s, d: calls.append("repair")
+    manager._settle = lambda s, g: calls.append("settle")
+    session = {"id": "PL-test", "draft": draft, "comments": [],
+               "human_notes": ["请修改验证方式"], "requirements": None,
+               "status": "running", "stage": "", "error": None,
+               "reopen_history": [], "requirements_version": 1}
+    manager._resume_requirements(session)
+    eq("人工介入后依次收口、门禁修复、结算", calls,
+       ["close", "repair", "settle"])
+    eq("人工介入不把会话置为错误", session.get("status"), "running")
+
+
 def main():
     for fn in (test_normalize_draft, test_measure, test_gate, test_gate_empty,
                test_patch, test_clean_comment, test_add_comments_dedupe,
                test_apply_actions, test_reopen, test_answer_decisions,
-               test_decision_card, test_question_dedupe, test_render, test_simple):
+               test_decision_card, test_question_dedupe, test_render, test_simple,
+               test_resume_requirements_triggers_gate_repair):
         try:
             fn()
         except Exception as exc:  # noqa: BLE001

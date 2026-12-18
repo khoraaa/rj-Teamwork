@@ -1083,5 +1083,1849 @@
     "updated_at": "2026-12-15T09:04:14",
     "revision": 1,
     "content_hash": "aa6c69ac17acac67e5a0b82535e617e6ccfb7c9ece610d0416d0815392cb2a46"
+  },
+  "SP15": {
+    "id": "SP15",
+    "name": "团队会议室预约小工具",
+    "summary": "为部门员工提供会议室空闲查看与预约的内部小工具，行政维护会议室与处理冲突，主管查看使用情况",
+    "body": "# 团队会议室预约小工具\n\n为部门员工提供会议室空闲查看与预约的内部小工具，行政维护会议室与处理冲突，主管查看使用情况\n\n## 范围与不做的事\n\n- 这次不做：视频会议设备控制\n- 这次不做：复杂多级审批\n- 这次不做：外部访客预约\n- 这次不做：多语言\n- 这次不做：飞书/企微提醒（本次不做，见 open_questions）\n\n## 模块与验收\n\n### M1 登录与身份（P0）\n\n目标：员工用内部账号登录后能看到自己的预约与身份角色\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-1.1 | 未登录访问预约页面被引导到登录页 | 未携带会话访问 /bookings 返回 302 且 Location 指向 /login | `curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/bookings` | 核心流程：登录 → 选择日期… |\n| AC-1.2 | 登录后能区分普通员工、行政、主管三种角色 | 用三个测试账号分别登录，GET /api/me 返回的 role 字段分别为 employee、admin、manager | — | 谁会使用：普通员工/行政/主管 |\n\n### M2 会议室列表维护（P0）\n\n目标：行政可增删改会议室，员工能看到当前可用会议室清单\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-2.1 | 行政可新增会议室并立即出现在员工端列表。请求体必填字段：name（1-50 字符，全局唯一）、capacity（正整数）、location（1-100 字符）、enabled（布尔，默认 true）；name 重名返回 409，字段缺失或非法返回 400。创建成功后员工端 GET /api/rooms 列表包含该会议室。 | 以 admin 调用 POST /api/rooms 创建 name=测试会议室A，再以 employee 调用 GET /api/rooms，响应 JSON 数组中包含 name 为测试会议室A 的元素 | `curl -s -X POST -H 'Cookie: session=admin' -d '{\"name\":\"测试会议室A\"}' http://localhost:8080/api/rooms && curl -s -H 'Cookie: session=employee' http://localhost:8080/api/rooms` | 行政/前台：维护会议室列表 |\n| AC-2.2 | 普通员工不能修改会议室列表 | 以 employee 调用 POST /api/rooms，返回 403 | `curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Cookie: session=employee' -d '{\"name\":\"x\"}' http://localhost:8080/api/rooms` | 行政/前台：维护会议室列表（权限隐含） |\n\n### M3 空闲查看与预约提交（P0）\n\n目标：员工按日期与时间段查看会议室占用情况并提交预约，同一会议室同一时段不重复\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-3.1 | 按日期查询返回每个会议室在该日的占用时段。响应 schema：{rooms:[{roomId,name,capacity,busy:[{start,end,bookerName}]}]}；busy 仅含 status 为 booked/in_use 的预约（不含 cancelled/released），bookerName 为预约人显示名。date 缺失或格式非法返回 400。 | 预置一条 2025-01-10 10:00-11:00 的预约后，GET /api/rooms/availability?date=2025-01-10 返回该会议室 busy 数组含 {start:\"10:00\",end:\"11:00\"} | — | 能看清哪个会议室空闲、谁订了 |\n| AC-3.2 | 同一会议室同一时间段重复预约被拒绝 | 冲突定义为半开区间重叠：start < 已有 end 且 end > 已有 start，首尾相接不算冲突。验证：(1) 对同一会议室同一时段 10:00-11:00 连续提交两次，第二次返回 409，且数据库中该时段预约记录数为 1；(2) 已存在 10:00-11:00 时提交 10:30-11:30 返回 409；(3) 已存在 10:00-11:00 时提交 11:00-12:00 返回 201。口径与 C1 一致。 | `curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Cookie: session=employee' -d '{\"roomId\":1,\"date\":\"2025-01-10\",\"start\":\"10:00\",\"end\":\"11:00\"}' http://localhost:8080/api/bookings` | 同一个会议室同一时间段不能重复预约 |\n| AC-3.3 | 预约记录包含预约人 | 创建预约后 GET /api/bookings/{id} 返回的 bookerId 等于当前登录用户 id | — | 支持取消预约，并记录预约人 |\n| AC-3.4 | 手机与电脑浏览器均可完成预约（仅验证 UI 可用性，不验证重复预约逻辑）：用 Chrome 桌面视口(1280x800)与移动视口(375x667)分别打开预约页，各自使用不同会议室或不同时段提交预约，两次均返回 201，且页面无横向滚动（document.body.scrollWidth <= window.innerWidth）。 | 用 Chrome 桌面视口(1280x800)与移动视口(375x667)分别打开预约页，提交同一流程，两次均返回 201 且页面无横向滚动（document.body.scrollWidth <= window.innerWidth） | — | 手机和电脑都能用 |\n\n### M4 取消预约（P0）\n\n目标：预约人可取消自己的预约，取消后时段重新可订\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-4.1 | 预约人可取消自己的预约 | 取消统一为软删除 status=cancelled。验证：以创建者身份 DELETE /api/bookings/{id} 返回 200，随后 GET /api/bookings/{id} 返回 200 且 status=cancelled；该预约不再出现在 AC-3.1 的 busy 数组中（busy 仅含 booked/in_use）；对已 cancelled 的预约再次 DELETE 返回 409；released 状态的预约 DELETE 返回 409（与 M5 一致）。 | — | 支持取消预约 |\n| AC-4.2 | 取消后该时段可被重新预约 | 取消后对同一会议室同一时段再次 POST 预约返回 201 | — | 支持取消预约（隐含释放时段） |\n| AC-4.3 | 非预约人不能取消他人预约 | 以另一 employee 账号 DELETE 他人预约返回 403 | — | 记录预约人（权限隐含） |\n\n### M5 到点使用与释放（P1）\n\n目标：预约到点后可标记使用，用完或到点自动释放会议室。状态机：booked→in_use→released，booked→cancelled；released 与 cancelled 均为终态。released 预约不占用 M3 的 busy 数组、不可再 DELETE（返回 409）、不计入 M6 的 bookingCount。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-5.1 | 预约人可手动释放（结束）预约 | 对进行中的预约 POST /api/bookings/{id}/release 返回 200，状态变为 released | — | 用完释放 |\n| AC-5.2 | 超过结束时间仍未释放的预约由定时任务置为 released。定时任务扫描周期固定为 60 秒，判定基准为服务器时间 now > end_time；状态迁移仅对 status=booked 或 in_use 生效，已 cancelled/released 的不再变更（幂等）。手动 release 与自动 release 竞争时以先到者为准，后到者不改变状态。验收通过可注入的时钟/手动触发扫描接口（如 POST /api/admin/jobs/release-scan）执行，不依赖真实等待。 | 将预约结束时间设为当前时间前 1 分钟，等待定时任务一个周期（默认 60 秒）后查询状态为 released | `通过可注入时钟/手动触发扫描接口 POST /api/admin/jobs/release-scan 执行：将预约结束时间设为当前时间前 1 分钟，调用该接口触发一次扫描，随后 GET /api/bookings/{id} 返回 status=released；不依赖真实等待，扫描周期固定为 60 秒（非可配置默认值）。` | 到点自动释放 |\n\n### M6 使用情况查看（P2）\n\n目标：主管可查看会议室使用情况汇总\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-6.1 | 主管可按日期范围查看各会议室预约数量。bookingCount 统计口径：按预约的使用日期（date 字段）归属，仅统计 status 为 booked/in_use/released 的预约，不含 cancelled；from/to 均为闭区间（含端点）。from 或 to 非法日期、或 from>to 时返回 400。 | 以 manager 调用 GET /api/reports/usage?from=2025-01-01&to=2025-01-31 返回 JSON，每个会议室含 bookingCount 字段且为整数 | — | 部门主管：偶尔查看使用情况 |\n| AC-6.2 | 普通员工不能访问使用情况报表 | 以 employee 调用同一接口返回 403 | — | 部门主管：偶尔查看使用情况（权限隐含） |\n\n## 全局约束\n\n- C1：同一会议室同一时间段不允许重叠预约（服务端强制）。实现约束：以数据库层保证互斥——对 (room_id, 时间段) 使用排他约束/事务内 SELECT ... FOR UPDATE 加锁后再校验重叠，禁止 check-then-insert 无锁模式。并发验收：以 10 个并发连接同时提交同一时段请求，仅 1 个返回 201，其余返回 409，数据库该时段记录数为 1；另需覆盖部分重叠场景同样仅 1 个成功。（验证：并发提交同一时段两个请求，仅一个返回 201，另一个返回 409，数据库该时段记录数为 1）\n- C2：预约记录必须持久化保存预约人、会议室、日期、起止时间（验证：查询 bookings 表结构，包含 booker_id、room_id、date、start_time、end_time 非空列）\n- C3：页面在 375px 宽度下无横向滚动（验证：移动视口打开各主要页面，document.body.scrollWidth <= window.innerWidth）\n\n## 已确定的决策\n\n- 是否限制最多提前几天预约 → 限制提前 14 天（人工，16:06:00）\n- 超时未签到是否自动释放 → 不签到，仅到结束时间自动释放（人工，16:06:00）\n- 是否接飞书/企微发提醒 → 不接（人工，16:06:00）\n- 是否限制每人每天最多预约次数 → 不限制（人工，16:06:00）\n- AC-3.2：冲突判定口径缺失，AC-3.2 与 C1 无法验收且实现可能放行重叠预约；另外：AC-3.2只验证完全相同时段的重复，但C1要求不允许重叠；两者口径不一致，部分重叠场景无验收覆盖；另外：冲突判定边界未明确，无法编写覆盖部分重叠与相邻时段的测试用例；另外：AC-3.2 的“同一时间段”与 C1 的“不允许重叠”判定口径不一致，按 AC-3.2 写代码会放过部分重叠的预约 → 在 AC-3.2/C1 明确：冲突定义为 start < 已有 end 且 end > 已有 start（半开区间），首尾相接不算冲突；并补充 10:30-11:30 返回 409、11:00-12:00 返回 201 的验证用例（人工，16:06:00）\n- AC-4.1：取消语义二义，且与 AC-3.1 可用性查询的状态过滤未对齐；另外：删除语义模糊导致下游模块(M5/M6)行为不确定；另外：验收条件含 OR 分支，不是确定性断言；另外：取消语义二选一未定，且未说明取消记录对可用性查询与报表的影响 → 统一为软删除 status=cancelled，GET 已取消预约返回 200 且 status=cancelled；明确 AC-3.1 busy 数组只含 active 状态；补充重复取消返回 409 或 200 的约定（人工，16:06:00）\n\n## 这份文档是怎么来的\n\n- 机器门禁：通过（无未关闭阻断批注；15 条验收都有可执行验证方式；无待确认问题）\n- 机器门禁只保证「能实施、能验收」，不保证业务判断正确；业务正确性由上面「已确定的决策」和批注记录里的人签字负责。\n- 版本：v1",
+    "modules": [
+      {
+        "id": "M1",
+        "name": "登录与身份",
+        "goal": "员工用内部账号登录后能看到自己的预约与身份角色",
+        "priority": "P0",
+        "acceptance": [
+          "未登录访问预约页面被引导到登录页；验证：未携带会话访问 /bookings 返回 302 且 Location 指向 /login",
+          "登录后能区分普通员工、行政、主管三种角色；验证：用三个测试账号分别登录，GET /api/me 返回的 role 字段分别为 employee、admin、manager"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M2",
+        "name": "会议室列表维护",
+        "goal": "行政可增删改会议室，员工能看到当前可用会议室清单",
+        "priority": "P0",
+        "acceptance": [
+          "行政可新增会议室并立即出现在员工端列表。请求体必填字段：name（1-50 字符，全局唯一）、capacity（正整数）、location（1-100 字符）、enabled（布尔，默认 true）；name 重名返回 409，字段缺失或非法返回 400。创建成功后员工端 GET /api/rooms 列表包含该会议室。；验证：以 admin 调用 POST /api/rooms 创建 name=测试会议室A，再以 employee 调用 GET /api/rooms，响应 JSON 数组中包含 name 为测试会议室A 的元素",
+          "普通员工不能修改会议室列表；验证：以 employee 调用 POST /api/rooms，返回 403"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M3",
+        "name": "空闲查看与预约提交",
+        "goal": "员工按日期与时间段查看会议室占用情况并提交预约，同一会议室同一时段不重复",
+        "priority": "P0",
+        "acceptance": [
+          "按日期查询返回每个会议室在该日的占用时段。响应 schema：{rooms:[{roomId,name,capacity,busy:[{start,end,bookerName}]}]}；busy 仅含 status 为 booked/in_use 的预约（不含 cancelled/released），bookerName 为预约人显示名。date 缺失或格式非法返回 400。；验证：预置一条 2025-01-10 10:00-11:00 的预约后，GET /api/rooms/availability?date=2025-01-10 返回该会议室 busy 数组含 {start:\"10:00",
+          "同一会议室同一时间段重复预约被拒绝；验证：冲突定义为半开区间重叠：start < 已有 end 且 end > 已有 start，首尾相接不算冲突。验证：(1) 对同一会议室同一时段 10:00-11:00 连续提交两次，第二次返回 409，且数据库中该时段预约记录数为 1；(2) 已存在 10:00-11:00 时提交 10:30-11:30 返回 409；(3) 已存在 10:00-11:00 时提交 11:00-12:00 返回 201。口径与 C1 一致。",
+          "预约记录包含预约人；验证：创建预约后 GET /api/bookings/{id} 返回的 bookerId 等于当前登录用户 id",
+          "手机与电脑浏览器均可完成预约（仅验证 UI 可用性，不验证重复预约逻辑）：用 Chrome 桌面视口(1280x800)与移动视口(375x667)分别打开预约页，各自使用不同会议室或不同时段提交预约，两次均返回 201，且页面无横向滚动（document.body.scrollWidth <= window.innerWidth）。；验证：用 Chrome 桌面视口(1280x800)与移动视口(375x667)分别打开预约页，提交同一流程，两次均返回 201 且页面无横向滚动（document.body.scrollWidth <= window.innerWidth）"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M4",
+        "name": "取消预约",
+        "goal": "预约人可取消自己的预约，取消后时段重新可订",
+        "priority": "P0",
+        "acceptance": [
+          "预约人可取消自己的预约；验证：取消统一为软删除 status=cancelled。验证：以创建者身份 DELETE /api/bookings/{id} 返回 200，随后 GET /api/bookings/{id} 返回 200 且 status=cancelled；该预约不再出现在 AC-3.1 的 busy 数组中（busy 仅含 booked/in_use）；对已 cancelled 的预约再次 DELETE 返回 409；released 状态的预约 DELETE 返回 409（与 M5 一致）。",
+          "取消后该时段可被重新预约；验证：取消后对同一会议室同一时段再次 POST 预约返回 201",
+          "非预约人不能取消他人预约；验证：以另一 employee 账号 DELETE 他人预约返回 403"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M5",
+        "name": "到点使用与释放",
+        "goal": "预约到点后可标记使用，用完或到点自动释放会议室。状态机：booked→in_use→released，booked→cancelled；released 与 cancelled 均为终态。released 预约不占用 M3 的 busy 数组、不可再 DELETE（返回 409）、不计入 M6 的 bookingCount。",
+        "priority": "P1",
+        "acceptance": [
+          "预约人可手动释放（结束）预约；验证：对进行中的预约 POST /api/bookings/{id}/release 返回 200，状态变为 released",
+          "超过结束时间仍未释放的预约由定时任务置为 released。定时任务扫描周期固定为 60 秒，判定基准为服务器时间 now > end_time；状态迁移仅对 status=booked 或 in_use 生效，已 cancelled/released 的不再变更（幂等）。手动 release 与自动 release 竞争时以先到者为准，后到者不改变状态。验收通过可注入的时钟/手动触发扫描接口（如 POST /api/admin/jobs/release-scan）执行，不依赖真实等待。；验证：将预约结束时间设为当前时间前 1 分钟，等待定时任务一个周期（默认 60 秒）后查询状态为 rele"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M6",
+        "name": "使用情况查看",
+        "goal": "主管可查看会议室使用情况汇总",
+        "priority": "P2",
+        "acceptance": [
+          "主管可按日期范围查看各会议室预约数量。bookingCount 统计口径：按预约的使用日期（date 字段）归属，仅统计 status 为 booked/in_use/released 的预约，不含 cancelled；from/to 均为闭区间（含端点）。from 或 to 非法日期、或 from>to 时返回 400。；验证：以 manager 调用 GET /api/reports/usage?from=2025-01-01&to=2025-01-31 返回 JSON，每个会议室含 bookingCount 字段且为整数",
+          "普通员工不能访问使用情况报表；验证：以 employee 调用同一接口返回 403"
+        ],
+        "deps": []
+      }
+    ],
+    "constraints": [
+      "同一会议室同一时间段不允许重叠预约（服务端强制）。实现约束：以数据库层保证互斥——对 (room_id, 时间段) 使用排他约束/事务内 SELECT ... FOR UPDATE 加锁后再校验重叠，禁止 check-then-insert 无锁模式。并发验收：以 10 个并发连接同时提交同一时段请求，仅 1 个返回 201，其余返回 409，数据库该时段记录数为 1；另需覆盖部分重叠场景同样仅 1 个成功。（验证：并发提交同一时段两个请求，仅一个返回 201，另一个返回 409，数据库该时段记录数为 1）",
+      "预约记录必须持久化保存预约人、会议室、日期、起止时间（验证：查询 bookings 表结构，包含 booker_id、room_id、date、start_time、end_time 非空列）",
+      "页面在 375px 宽度下无横向滚动（验证：移动视口打开各主要页面，document.body.scrollWidth <= window.innerWidth）"
+    ],
+    "requirements": {
+      "status": "frozen",
+      "version": 1,
+      "gate": "machine_precheck",
+      "frozen_at": "2026-12-17 16:06:00",
+      "frozen_by": "AI 讨论 + 人工决策",
+      "decisions": [
+        {
+          "id": "D1",
+          "question": "是否限制最多提前几天预约",
+          "choice": "限制提前 14 天",
+          "by": "人工",
+          "at": "16:06:00",
+          "note": ""
+        },
+        {
+          "id": "D2",
+          "question": "超时未签到是否自动释放",
+          "choice": "不签到，仅到结束时间自动释放",
+          "by": "人工",
+          "at": "16:06:00",
+          "note": ""
+        },
+        {
+          "id": "D3",
+          "question": "是否接飞书/企微发提醒",
+          "choice": "不接",
+          "by": "人工",
+          "at": "16:06:00",
+          "note": ""
+        },
+        {
+          "id": "D4",
+          "question": "是否限制每人每天最多预约次数",
+          "choice": "不限制",
+          "by": "人工",
+          "at": "16:06:00",
+          "note": ""
+        },
+        {
+          "id": "D5",
+          "question": "AC-3.2：冲突判定口径缺失，AC-3.2 与 C1 无法验收且实现可能放行重叠预约；另外：AC-3.2只验证完全相同时段的重复，但C1要求不允许重叠；两者口径不一致，部分重叠场景无验收覆盖；另外：冲突判定边界未明确，无法编写覆盖部分重叠与相邻时段的测试用例；另外：AC-3.2 的“同一时间段”与 C1 的“不允许重叠”判定口径不一致，按 AC-3.2 写代码会放过部分重叠的预约",
+          "choice": "在 AC-3.2/C1 明确：冲突定义为 start < 已有 end 且 end > 已有 start（半开区间），首尾相接不算冲突；并补充 10:30-11:30 返回 409、11:00-12:00 返回 201 的验证用例",
+          "by": "人工",
+          "at": "16:06:00",
+          "note": ""
+        },
+        {
+          "id": "D6",
+          "question": "AC-4.1：取消语义二义，且与 AC-3.1 可用性查询的状态过滤未对齐；另外：删除语义模糊导致下游模块(M5/M6)行为不确定；另外：验收条件含 OR 分支，不是确定性断言；另外：取消语义二选一未定，且未说明取消记录对可用性查询与报表的影响",
+          "choice": "统一为软删除 status=cancelled，GET 已取消预约返回 200 且 status=cancelled；明确 AC-3.1 busy 数组只含 active 状态；补充重复取消返回 409 或 200 的约定",
+          "by": "人工",
+          "at": "16:06:00",
+          "note": ""
+        }
+      ],
+      "acceptance_total": 15,
+      "gate_counts": {
+        "open_blocking": 0,
+        "acceptance_total": 15,
+        "acceptance_bad": 0,
+        "open_questions": 0
+      },
+      "reopen_history": [],
+      "reopened_at": "",
+      "edited_at": "",
+      "draft": {
+        "name": "团队会议室预约小工具",
+        "summary": "为部门员工提供会议室空闲查看与预约的内部小工具，行政维护会议室与处理冲突，主管查看使用情况",
+        "modules": [
+          {
+            "id": "M1",
+            "name": "登录与身份",
+            "goal": "员工用内部账号登录后能看到自己的预约与身份角色",
+            "priority": "P0",
+            "acceptance": [
+              {
+                "id": "AC-1.1",
+                "text": "未登录访问预约页面被引导到登录页",
+                "measure": "未携带会话访问 /bookings 返回 302 且 Location 指向 /login",
+                "probe": "curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/bookings",
+                "source": "核心流程：登录 → 选择日期…"
+              },
+              {
+                "id": "AC-1.2",
+                "text": "登录后能区分普通员工、行政、主管三种角色",
+                "measure": "用三个测试账号分别登录，GET /api/me 返回的 role 字段分别为 employee、admin、manager",
+                "probe": "",
+                "source": "谁会使用：普通员工/行政/主管"
+              }
+            ]
+          },
+          {
+            "id": "M2",
+            "name": "会议室列表维护",
+            "goal": "行政可增删改会议室，员工能看到当前可用会议室清单",
+            "priority": "P0",
+            "acceptance": [
+              {
+                "id": "AC-2.1",
+                "text": "行政可新增会议室并立即出现在员工端列表。请求体必填字段：name（1-50 字符，全局唯一）、capacity（正整数）、location（1-100 字符）、enabled（布尔，默认 true）；name 重名返回 409，字段缺失或非法返回 400。创建成功后员工端 GET /api/rooms 列表包含该会议室。",
+                "measure": "以 admin 调用 POST /api/rooms 创建 name=测试会议室A，再以 employee 调用 GET /api/rooms，响应 JSON 数组中包含 name 为测试会议室A 的元素",
+                "probe": "curl -s -X POST -H 'Cookie: session=admin' -d '{\"name\":\"测试会议室A\"}' http://localhost:8080/api/rooms && curl -s -H 'Cookie: session=employee' http://localhost:8080/api/rooms",
+                "source": "行政/前台：维护会议室列表"
+              },
+              {
+                "id": "AC-2.2",
+                "text": "普通员工不能修改会议室列表",
+                "measure": "以 employee 调用 POST /api/rooms，返回 403",
+                "probe": "curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Cookie: session=employee' -d '{\"name\":\"x\"}' http://localhost:8080/api/rooms",
+                "source": "行政/前台：维护会议室列表（权限隐含）"
+              }
+            ]
+          },
+          {
+            "id": "M3",
+            "name": "空闲查看与预约提交",
+            "goal": "员工按日期与时间段查看会议室占用情况并提交预约，同一会议室同一时段不重复",
+            "priority": "P0",
+            "acceptance": [
+              {
+                "id": "AC-3.1",
+                "text": "按日期查询返回每个会议室在该日的占用时段。响应 schema：{rooms:[{roomId,name,capacity,busy:[{start,end,bookerName}]}]}；busy 仅含 status 为 booked/in_use 的预约（不含 cancelled/released），bookerName 为预约人显示名。date 缺失或格式非法返回 400。",
+                "measure": "预置一条 2025-01-10 10:00-11:00 的预约后，GET /api/rooms/availability?date=2025-01-10 返回该会议室 busy 数组含 {start:\"10:00\",end:\"11:00\"}",
+                "probe": "",
+                "source": "能看清哪个会议室空闲、谁订了"
+              },
+              {
+                "id": "AC-3.2",
+                "text": "同一会议室同一时间段重复预约被拒绝",
+                "measure": "冲突定义为半开区间重叠：start < 已有 end 且 end > 已有 start，首尾相接不算冲突。验证：(1) 对同一会议室同一时段 10:00-11:00 连续提交两次，第二次返回 409，且数据库中该时段预约记录数为 1；(2) 已存在 10:00-11:00 时提交 10:30-11:30 返回 409；(3) 已存在 10:00-11:00 时提交 11:00-12:00 返回 201。口径与 C1 一致。",
+                "probe": "curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Cookie: session=employee' -d '{\"roomId\":1,\"date\":\"2025-01-10\",\"start\":\"10:00\",\"end\":\"11:00\"}' http://localhost:8080/api/bookings",
+                "source": "同一个会议室同一时间段不能重复预约"
+              },
+              {
+                "id": "AC-3.3",
+                "text": "预约记录包含预约人",
+                "measure": "创建预约后 GET /api/bookings/{id} 返回的 bookerId 等于当前登录用户 id",
+                "probe": "",
+                "source": "支持取消预约，并记录预约人"
+              },
+              {
+                "id": "AC-3.4",
+                "text": "手机与电脑浏览器均可完成预约（仅验证 UI 可用性，不验证重复预约逻辑）：用 Chrome 桌面视口(1280x800)与移动视口(375x667)分别打开预约页，各自使用不同会议室或不同时段提交预约，两次均返回 201，且页面无横向滚动（document.body.scrollWidth <= window.innerWidth）。",
+                "measure": "用 Chrome 桌面视口(1280x800)与移动视口(375x667)分别打开预约页，提交同一流程，两次均返回 201 且页面无横向滚动（document.body.scrollWidth <= window.innerWidth）",
+                "probe": "",
+                "source": "手机和电脑都能用"
+              }
+            ]
+          },
+          {
+            "id": "M4",
+            "name": "取消预约",
+            "goal": "预约人可取消自己的预约，取消后时段重新可订",
+            "priority": "P0",
+            "acceptance": [
+              {
+                "id": "AC-4.1",
+                "text": "预约人可取消自己的预约",
+                "measure": "取消统一为软删除 status=cancelled。验证：以创建者身份 DELETE /api/bookings/{id} 返回 200，随后 GET /api/bookings/{id} 返回 200 且 status=cancelled；该预约不再出现在 AC-3.1 的 busy 数组中（busy 仅含 booked/in_use）；对已 cancelled 的预约再次 DELETE 返回 409；released 状态的预约 DELETE 返回 409（与 M5 一致）。",
+                "probe": "",
+                "source": "支持取消预约"
+              },
+              {
+                "id": "AC-4.2",
+                "text": "取消后该时段可被重新预约",
+                "measure": "取消后对同一会议室同一时段再次 POST 预约返回 201",
+                "probe": "",
+                "source": "支持取消预约（隐含释放时段）"
+              },
+              {
+                "id": "AC-4.3",
+                "text": "非预约人不能取消他人预约",
+                "measure": "以另一 employee 账号 DELETE 他人预约返回 403",
+                "probe": "",
+                "source": "记录预约人（权限隐含）"
+              }
+            ]
+          },
+          {
+            "id": "M5",
+            "name": "到点使用与释放",
+            "goal": "预约到点后可标记使用，用完或到点自动释放会议室。状态机：booked→in_use→released，booked→cancelled；released 与 cancelled 均为终态。released 预约不占用 M3 的 busy 数组、不可再 DELETE（返回 409）、不计入 M6 的 bookingCount。",
+            "priority": "P1",
+            "acceptance": [
+              {
+                "id": "AC-5.1",
+                "text": "预约人可手动释放（结束）预约",
+                "measure": "对进行中的预约 POST /api/bookings/{id}/release 返回 200，状态变为 released",
+                "probe": "",
+                "source": "用完释放"
+              },
+              {
+                "id": "AC-5.2",
+                "text": "超过结束时间仍未释放的预约由定时任务置为 released。定时任务扫描周期固定为 60 秒，判定基准为服务器时间 now > end_time；状态迁移仅对 status=booked 或 in_use 生效，已 cancelled/released 的不再变更（幂等）。手动 release 与自动 release 竞争时以先到者为准，后到者不改变状态。验收通过可注入的时钟/手动触发扫描接口（如 POST /api/admin/jobs/release-scan）执行，不依赖真实等待。",
+                "measure": "将预约结束时间设为当前时间前 1 分钟，等待定时任务一个周期（默认 60 秒）后查询状态为 released",
+                "probe": "通过可注入时钟/手动触发扫描接口 POST /api/admin/jobs/release-scan 执行：将预约结束时间设为当前时间前 1 分钟，调用该接口触发一次扫描，随后 GET /api/bookings/{id} 返回 status=released；不依赖真实等待，扫描周期固定为 60 秒（非可配置默认值）。",
+                "source": "到点自动释放"
+              }
+            ]
+          },
+          {
+            "id": "M6",
+            "name": "使用情况查看",
+            "goal": "主管可查看会议室使用情况汇总",
+            "priority": "P2",
+            "acceptance": [
+              {
+                "id": "AC-6.1",
+                "text": "主管可按日期范围查看各会议室预约数量。bookingCount 统计口径：按预约的使用日期（date 字段）归属，仅统计 status 为 booked/in_use/released 的预约，不含 cancelled；from/to 均为闭区间（含端点）。from 或 to 非法日期、或 from>to 时返回 400。",
+                "measure": "以 manager 调用 GET /api/reports/usage?from=2025-01-01&to=2025-01-31 返回 JSON，每个会议室含 bookingCount 字段且为整数",
+                "probe": "",
+                "source": "部门主管：偶尔查看使用情况"
+              },
+              {
+                "id": "AC-6.2",
+                "text": "普通员工不能访问使用情况报表",
+                "measure": "以 employee 调用同一接口返回 403",
+                "probe": "",
+                "source": "部门主管：偶尔查看使用情况（权限隐含）"
+              }
+            ]
+          }
+        ],
+        "constraints": [
+          {
+            "id": "C1",
+            "text": "同一会议室同一时间段不允许重叠预约（服务端强制）。实现约束：以数据库层保证互斥——对 (room_id, 时间段) 使用排他约束/事务内 SELECT ... FOR UPDATE 加锁后再校验重叠，禁止 check-then-insert 无锁模式。并发验收：以 10 个并发连接同时提交同一时段请求，仅 1 个返回 201，其余返回 409，数据库该时段记录数为 1；另需覆盖部分重叠场景同样仅 1 个成功。",
+            "measure": "并发提交同一时段两个请求，仅一个返回 201，另一个返回 409，数据库该时段记录数为 1"
+          },
+          {
+            "id": "C2",
+            "text": "预约记录必须持久化保存预约人、会议室、日期、起止时间",
+            "measure": "查询 bookings 表结构，包含 booker_id、room_id、date、start_time、end_time 非空列"
+          },
+          {
+            "id": "C3",
+            "text": "页面在 375px 宽度下无横向滚动",
+            "measure": "移动视口打开各主要页面，document.body.scrollWidth <= window.innerWidth"
+          }
+        ],
+        "out_of_scope": [
+          {
+            "id": "OOS1",
+            "text": "视频会议设备控制"
+          },
+          {
+            "id": "OOS2",
+            "text": "复杂多级审批"
+          },
+          {
+            "id": "OOS3",
+            "text": "外部访客预约"
+          },
+          {
+            "id": "OOS4",
+            "text": "多语言"
+          },
+          {
+            "id": "OOS5",
+            "text": "飞书/企微提醒（本次不做，见 open_questions）"
+          }
+        ],
+        "open_questions": []
+      }
+    },
+    "created_at": "2026-12-17T16:06:08",
+    "updated_at": "2026-12-17T16:06:18",
+    "revision": 2,
+    "content_hash": "7080e7d2f6e75ec9b6701723ede3907cba3e625f5872d927b71f72f020bf13de"
+  },
+  "SP16": {
+    "id": "SP16",
+    "name": "团队会议室预约小工具",
+    "summary": "为部门内部员工提供一个轻量的会议室预约工具，支持查看空闲、预约、取消和释放会议室，行政可维护会议室列表，主管可查看使用情况。",
+    "body": "# 团队会议室预约小工具\n\n为部门内部员工提供一个轻量的会议室预约工具，支持查看空闲、预约、取消和释放会议室，行政可维护会议室列表，主管可查看使用情况。\n\n## 范围与不做的事\n\n- 这次不做：不做视频会议设备控制\n- 这次不做：不做复杂多级审批\n- 这次不做：不做外部访客预约\n- 这次不做：不做多语言\n- 这次不做：不做飞书/企微提醒（本次不实现）\n- 这次不做：不做最多提前几天预约的限制（本次不实现）\n- 这次不做：不做每人每天最多预约次数的限制（本次不实现）\n- 这次不做：不做超时未签到自动释放（本次仅做到点自动释放）\n\n## 模块与验收\n\n### M1 登录与身份识别（P0）\n\n目标：用户能通过内部账号登录，系统能识别预约人身份。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-1.1 | 未登录用户访问预约页面时被重定向到登录页。 | 使用未携带登录凭证的 HTTP 客户端请求 /booking 页面，响应状态码为 302 且 Location 头指向 /login。 | `curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/booking` | 核心流程：登录 → 选择日期、时间段和会议室 |\n| AC-1.2 | 登录成功后系统记录并展示当前用户标识。 | 使用测试账号通过登录接口 POST /api/login 获取会话，再请求 GET /api/me，响应 JSON 中 userId 字段与测试账号 ID 一致。 | `curl -s -b cookie.txt http://localhost:8080/api/me | jq -r '.userId'` | 支持取消预约，并记录预约人 |\n\n### M2 会议室列表维护（P0）\n\n目标：行政/前台能新增、编辑、停用会议室，普通员工能看到可用会议室列表。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-2.1 | 行政角色可以新增会议室，新增后普通员工列表可见。 | 会议室实体必填字段：name（唯一，重复时返回409，error=ROOM_NAME_DUPLICATE）、capacity（整数）、location（字符串）、status（默认 active）。角色映射：账号 role 字段取值 employee/admin/supervisor，admin 对应“行政”。验证：以 admin 角色调用 POST /api/rooms，请求体 {\"name\":\"测试会议室A\",\"capacity\":10,\"location\":\"3F\"}，返回201；再以 employee 角色调用 GET /api/rooms，响应 JSON 数组中包含 name 为“测试会议室A”的对象；以 employee 角色调用 POST /api/rooms 返回403。 | `curl -s -X POST -H 'Content-Type: application/json' -d '{\"name\":\"测试会议室A\",\"capacity\":6}' -b admin_cookie.txt http://localhost:8080/api/rooms -w '%{http_code}'` | 行政/前台：维护会议室列表 |\n| AC-2.2 | 停用会议室后普通员工列表不再展示该会议室。 | 验证：以 admin 角色调用 PATCH /api/rooms/{id} 将 status 置为 inactive，返回200；再以普通员工角色调用 GET /api/rooms，响应 JSON 数组中不包含该 id。停用策略：停用前已存在的未来 confirmed 预约保留有效（不自动取消），但该会议室不再出现在可预约列表中；对已停用会议室发起新预约返回409，error 为 ROOM_INACTIVE。 | `curl -s -X PATCH -H 'Content-Type: application/json' -d '{\"status\":\"inactive\"}' -b admin_cookie.txt http://localhost:8080/api/rooms/1 -w '%{http_code}'` | 行政/前台：维护会议室列表 |\n\n### M3 空闲查询与预约（P0）\n\n目标：员工能按日期和时间段查看会议室空闲状态，并成功提交不冲突的预约；预约创建接口为 POST /api/bookings，请求体 {\"roomId\":string,\"date\":\"YYYY-MM-DD\",\"start\":\"HH:mm\",\"end\":\"HH:mm\"}，时间基准 Asia/Shanghai，成功返回201。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-3.1 | 同一会议室同一时间段不能重复预约。 | 冲突判定为区间重叠：同一会议室下，若新预约 [start,end) 与任一 status=confirmed 预约的 [start,end) 存在交集即冲突。验证：用户A预约会议室R 2025-06-01 10:00-11:00 返回201；用户B预约同一会议室 10:30-11:30 返回409，error 为 ROOM_CONFLICT；用户B预约 11:00-12:00 返回201（端点相接不算冲突）。预约接口为 POST /api/bookings，请求体 {\"roomId\":\"R\",\"date\":\"2025-06-01\",\"start\":\"10:00\",\"end\":\"11:00\"}，时间基准 Asia/Shanghai。 | `curl -s -X POST -H 'Content-Type: application/json' -d '{\"roomId\":1,\"date\":\"2025-06-01\",\"start\":\"10:00\",\"end\":\"11:00\"}' -b userB_cookie.txt http://localhost:8080/api/bookings -w '%{http_code}'` | 同一个会议室同一时间段不能重复预约 |\n| AC-3.2 | 员工能按日期查询会议室空闲状态。 | 前置：先以用户A预约会议室R在2025-06-01 10:00-11:00（返回201）。调用 GET /api/rooms/availability?date=2025-06-01，响应200，JSON 为数组，每个元素含 roomId 与 availableSlots；availableSlots 为按 30 分钟固定粒度切分的槽位数组，元素格式为 {\"start\":\"HH:mm\",\"end\":\"HH:mm\"}，时间基准为服务器本地时区 Asia/Shanghai，date 格式 YYYY-MM-DD；占用状态口径：仅 status=confirmed 的预约占用槽位，cancelled 与已到点释放的不占用。断言：会议室R的 availableSlots 中不存在 start=10:00 的槽位，且存在 start=11:00 的槽位；date 缺省或非法（非 YYYY-MM-DD）时返回 400，error 为 INVALID_DATE。 | `前置：先以用户A预约会议室R在2025-06-01 10:00-11:00（返回201）。调用 GET /api/rooms/availability?date=2025-06-01，响应200，JSON 为数组，每个元素含 roomId 与 availableSlots；availableSlots 为按 30 分钟固定粒度切分的槽位数组，元素格式为 {\"start\":\"HH:mm\",\"end\":\"HH:mm\"}，时间基准为服务器本地时区 Asia/Shanghai，date 格式 YYYY-MM-DD；占用状态口径：仅 status=confirmed 的预约占用槽位，cancelled 与已到点释放的不占用。断言：会议室R的 availableSlots 中不存在 start=10:00 的槽位，也不存在 start=10:30 的槽位（10:00-11:00 恰好占满这两个 30 分钟槽位），且存在 start=11:00 的槽位；date 缺省或非法（非 YYYY-MM-DD）时返回 400，error 为 INVALID_DATE。本用例不依赖时钟注入，仅验证占用口径。` | 能看清哪个会议室空闲、谁订了 |\n| AC-3.3 | 预约成功后记录预约人。 | 用户 A 预约成功后调用 GET /api/bookings/{id}，响应 JSON 中 bookerId 等于用户 A 的 userId。 | `curl -s -b userA_cookie.txt http://localhost:8080/api/bookings/1 | jq -r '.bookerId'` | 支持取消预约，并记录预约人 |\n\n### M4 取消预约（P0）\n\n目标：预约人可取消自己的预约，取消后该时间段重新变为空闲。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-4.1 | 预约人可以取消自己的预约。 | 验证：用户A调用 DELETE /api/bookings/{id} 取消自己的 confirmed 预约，返回200，GET /api/bookings/{id} 的 status 为 cancelled；用户B取消用户A的预约返回403，error 为 FORBIDDEN；取消已 cancelled 的预约返回200（幂等，status 仍为 cancelled）；取消已 expired 的预约返回409，error 为 BOOKING_EXPIRED。 | `curl -s -X DELETE -b userA_cookie.txt http://localhost:8080/api/bookings/1 -w '%{http_code}'` | 支持取消预约 |\n| AC-4.2 | 取消后该会议室该时间段恢复可预约。 | 用户 A 取消预约后，用户 B 预约同一会议室同一时间段，返回 201。 | `前置：设置 APP_FAKE_NOW=2025-06-01T09:00:00+08:00 启动服务，用户A预约会议室R在 2025-06-01 10:00-11:00（返回201，该时间段尚未到点，status 为 confirmed）。验证：用户A调用 DELETE /api/bookings/{id} 取消该预约，返回200，status 为 cancelled；随后用户B预约同一会议室同一时间段 2025-06-01 10:00-11:00，返回 201。全程使用未到点的未来时间段，避免预约被惰性置为 expired 导致取消返回 409。` | 用完释放（或到点自动释放） |\n\n### M5 到点释放（P1）\n\n目标：预约时间段结束后，会议室自动释放为空闲状态。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-5.1 | 预约结束时间过后，该时间段不再占用会议室。 | 释放机制采用查询时惰性计算：GET /api/rooms/availability 与 GET /api/bookings 在返回前将 end 时间早于当前时间的 confirmed 预约视为已释放（不占用槽位），并异步将其 status 置为 expired；不依赖定时任务周期。验证：以用户A创建一条 2025-06-01 09:00-10:00 的预约（返回201，允许创建过去时间段的预约用于测试）；将测试时钟/服务时间设为 2025-06-01 10:01 后调用 GET /api/rooms/availability?date=2025-06-01，断言该会议室 availableSlots 包含 start=09:00 的槽位；再调用 GET /api/bookings/{id}，断言 status 为 expired。不使用固定 sleep。 | `释放机制采用查询时惰性计算：GET /api/rooms/availability 与 GET /api/bookings 在返回前将 end 时间早于当前时间的 confirmed 预约视为已释放（不占用槽位），并在同一次请求内同步将其 status 置为 expired（同步落库，保证随后 GET /api/bookings/{id} 立即可读到 expired）。时钟注入手段：服务端统一通过可配置的 now 来源取当前时间，优先读环境变量 APP_FAKE_NOW（ISO8601，如 2025-06-01T10:01:00+08:00），未设置时使用系统时间；测试通过设置该环境变量并重启服务来拨动时间，无需改代码。验证：设置 APP_FAKE_NOW=2025-06-01T09:00:00+08:00 启动服务，以用户A创建一条 2025-06-01 09:00-10:00 的预约（返回201）；将 APP_FAKE_NOW 改为 2025-06-01T10:01:00+08:00 并重启服务，调用 GET /api/rooms/availability?date=2025-06-01，断言该会议室 availableSlots 包含 start=09:00 的槽位；再调用 GET /api/bookings/{id}，断言 status 为 expired。不使用固定 sl` | 用完释放（或到点自动释放） |\n\n### M6 使用情况查看（P2）\n\n目标：部门主管能查看会议室使用情况。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-6.1 | 主管角色可查看指定日期的预约列表。 | 角色模型：账号含 role 字段，取值 employee/admin/supervisor；supervisor 为“主管”角色，通过测试账号预置获得。前置：以用户A在 2025-06-01 创建至少一条预约（返回201）。验证：以 supervisor 角色调用 GET /api/bookings?date=2025-06-01，返回200，JSON 数组长度大于等于1，每条含 roomId、bookerId、start、end；以 employee 角色调用同一接口返回403，error 为 FORBIDDEN。 | `curl -s -b manager_cookie.txt 'http://localhost:8080/api/bookings?date=2025-06-01' | jq 'length'` | 部门主管：偶尔查看使用情况 |\n\n### M7 移动端适配（P1）\n\n目标：手机和电脑浏览器均可正常使用核心预约流程。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-7.1 | 在手机视口宽度下核心页面无横向滚动。 | 使用 Chrome DevTools 将视口设为 375x667，打开 /booking 页面，执行 document.documentElement.scrollWidth <= window.innerWidth，结果为 true。 | `使用 Playwright（headless Chromium）自动化执行：启动服务后，page.setViewportSize({width:375,height:667})，page.goto('/booking')，等待页面加载完成，执行 page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)，断言结果为 true；该脚本纳入 CI 测试套件，随每次构建运行。` | 手机和电脑都能用 |\n\n## 全局约束\n\n- C1：同一会议室同一时间段不能重复预约。（验证：并发发起两个相同会议室相同时间段的预约请求，一个返回201，另一个返回409（error=ROOM_CONFLICT）。并发安全落点：数据库对 (roomId,start,end) 在 status=confirmed 上建唯一约束，冲突时捕获唯一键异常返回409；单实例部署。并发测试用 Promise.all 同时发起两个请求，重复执行10次，每次均须满足一成一败。）\n- C2：预约记录必须包含预约人标识。（验证：查询任意预约记录，bookerId 字段非空。）\n\n## 已确定的决策\n\n- 是否需要限制最多提前几天预约？ → 不限制（人工，16:12:12）\n- 超时未签到是否自动释放会议室？ → 不自动释放，仅到点释放（人工，16:12:12）\n- 是否需要接飞书/企微发提醒？ → 不接（人工，16:12:12）\n- 是否需要限制每人每天最多预约次数？ → 不限制（人工，16:12:12）\n\n## 这份文档是怎么来的\n\n- 机器门禁：通过（无未关闭阻断批注；12 条验收都有可执行验证方式；无待确认问题）\n- 机器门禁只保证「能实施、能验收」，不保证业务判断正确；业务正确性由上面「已确定的决策」和批注记录里的人签字负责。\n- 版本：v1",
+    "modules": [
+      {
+        "id": "M1",
+        "name": "登录与身份识别",
+        "goal": "用户能通过内部账号登录，系统能识别预约人身份。",
+        "priority": "P0",
+        "acceptance": [
+          "未登录用户访问预约页面时被重定向到登录页。；验证：使用未携带登录凭证的 HTTP 客户端请求 /booking 页面，响应状态码为 302 且 Location 头指向 /login。",
+          "登录成功后系统记录并展示当前用户标识。；验证：使用测试账号通过登录接口 POST /api/login 获取会话，再请求 GET /api/me，响应 JSON 中 userId 字段与测试账号 ID 一致。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M2",
+        "name": "会议室列表维护",
+        "goal": "行政/前台能新增、编辑、停用会议室，普通员工能看到可用会议室列表。",
+        "priority": "P0",
+        "acceptance": [
+          "行政角色可以新增会议室，新增后普通员工列表可见。；验证：会议室实体必填字段：name（唯一，重复时返回409，error=ROOM_NAME_DUPLICATE）、capacity（整数）、location（字符串）、status（默认 active）。角色映射：账号 role 字段取值 employee/admin/supervisor，admin 对应“行政”。验证：以 admin 角色调用 POST /api/rooms，请求体 {\"name\":\"测试会议室A\",\"capacity\":10,\"location\":\"3F\"}，返回201；再以 employee 角色调用 GET /api/",
+          "停用会议室后普通员工列表不再展示该会议室。；验证：验证：以 admin 角色调用 PATCH /api/rooms/{id} 将 status 置为 inactive，返回200；再以普通员工角色调用 GET /api/rooms，响应 JSON 数组中不包含该 id。停用策略：停用前已存在的未来 confirmed 预约保留有效（不自动取消），但该会议室不再出现在可预约列表中；对已停用会议室发起新预约返回409，error 为 ROOM_INACTIVE。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M3",
+        "name": "空闲查询与预约",
+        "goal": "员工能按日期和时间段查看会议室空闲状态，并成功提交不冲突的预约；预约创建接口为 POST /api/bookings，请求体 {\"roomId\":string,\"date\":\"YYYY-MM-DD\",\"start\":\"HH:mm\",\"end\":\"HH:mm\"}，时间基准 Asia/Shanghai，成功返回201。",
+        "priority": "P0",
+        "acceptance": [
+          "同一会议室同一时间段不能重复预约。；验证：冲突判定为区间重叠：同一会议室下，若新预约 [start,end) 与任一 status=confirmed 预约的 [start,end) 存在交集即冲突。验证：用户A预约会议室R 2025-06-01 10:00-11:00 返回201；用户B预约同一会议室 10:30-11:30 返回409，error 为 ROOM_CONFLICT；用户B预约 11:00-12:00 返回201（端点相接不算冲突）。预约接口为 POST /api/bookings，请求体 {\"roomId\":\"R\",\"date\":\"2025-06-01\",\"start\":\"1",
+          "员工能按日期查询会议室空闲状态。；验证：前置：先以用户A预约会议室R在2025-06-01 10:00-11:00（返回201）。调用 GET /api/rooms/availability?date=2025-06-01，响应200，JSON 为数组，每个元素含 roomId 与 availableSlots；availableSlots 为按 30 分钟固定粒度切分的槽位数组，元素格式为 {\"start\":\"HH:mm\",\"end\":\"HH:mm\"}，时间基准为服务器本地时区 Asia/Shanghai，date 格式 YYYY-MM-DD；占用状态口径：仅 status=confirme",
+          "预约成功后记录预约人。；验证：用户 A 预约成功后调用 GET /api/bookings/{id}，响应 JSON 中 bookerId 等于用户 A 的 userId。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M4",
+        "name": "取消预约",
+        "goal": "预约人可取消自己的预约，取消后该时间段重新变为空闲。",
+        "priority": "P0",
+        "acceptance": [
+          "预约人可以取消自己的预约。；验证：验证：用户A调用 DELETE /api/bookings/{id} 取消自己的 confirmed 预约，返回200，GET /api/bookings/{id} 的 status 为 cancelled；用户B取消用户A的预约返回403，error 为 FORBIDDEN；取消已 cancelled 的预约返回200（幂等，status 仍为 cancelled）；取消已 expired 的预约返回409，error 为 BOOKING_EXPIRED。",
+          "取消后该会议室该时间段恢复可预约。；验证：用户 A 取消预约后，用户 B 预约同一会议室同一时间段，返回 201。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M5",
+        "name": "到点释放",
+        "goal": "预约时间段结束后，会议室自动释放为空闲状态。",
+        "priority": "P1",
+        "acceptance": [
+          "预约结束时间过后，该时间段不再占用会议室。；验证：释放机制采用查询时惰性计算：GET /api/rooms/availability 与 GET /api/bookings 在返回前将 end 时间早于当前时间的 confirmed 预约视为已释放（不占用槽位），并异步将其 status 置为 expired；不依赖定时任务周期。验证：以用户A创建一条 2025-06-01 09:00-10:00 的预约（返回201，允许创建过去时间段的预约用于测试）；将测试时钟/服务时间设为 2025-06-01 10:01 后调用 GET /api/rooms/availability?date=2025"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M6",
+        "name": "使用情况查看",
+        "goal": "部门主管能查看会议室使用情况。",
+        "priority": "P2",
+        "acceptance": [
+          "主管角色可查看指定日期的预约列表。；验证：角色模型：账号含 role 字段，取值 employee/admin/supervisor；supervisor 为“主管”角色，通过测试账号预置获得。前置：以用户A在 2025-06-01 创建至少一条预约（返回201）。验证：以 supervisor 角色调用 GET /api/bookings?date=2025-06-01，返回200，JSON 数组长度大于等于1，每条含 roomId、bookerId、start、end；以 employee 角色调用同一接口返回403，error 为 FORBIDDEN。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M7",
+        "name": "移动端适配",
+        "goal": "手机和电脑浏览器均可正常使用核心预约流程。",
+        "priority": "P1",
+        "acceptance": [
+          "在手机视口宽度下核心页面无横向滚动。；验证：使用 Chrome DevTools 将视口设为 375x667，打开 /booking 页面，执行 document.documentElement.scrollWidth <= window.innerWidth，结果为 true。"
+        ],
+        "deps": []
+      }
+    ],
+    "constraints": [
+      "同一会议室同一时间段不能重复预约。（验证：并发发起两个相同会议室相同时间段的预约请求，一个返回201，另一个返回409（error=ROOM_CONFLICT）。并发安全落点：数据库对 (roomId,start,end) 在 status=confirmed 上建唯一约束，冲突时捕获唯一键异常返回409；单实例部署。并发测试用 Promise.all 同时发起两个请求，重复执行10次，每次均须满足一成一败。）",
+      "预约记录必须包含预约人标识。（验证：查询任意预约记录，bookerId 字段非空。）"
+    ],
+    "requirements": {
+      "status": "frozen",
+      "version": 1,
+      "gate": "machine_precheck",
+      "frozen_at": "2026-12-17 16:12:12",
+      "frozen_by": "AI 讨论 + 人工决策",
+      "decisions": [
+        {
+          "id": "D1",
+          "question": "是否需要限制最多提前几天预约？",
+          "choice": "不限制",
+          "by": "人工",
+          "at": "16:12:12",
+          "note": ""
+        },
+        {
+          "id": "D2",
+          "question": "超时未签到是否自动释放会议室？",
+          "choice": "不自动释放，仅到点释放",
+          "by": "人工",
+          "at": "16:12:12",
+          "note": ""
+        },
+        {
+          "id": "D3",
+          "question": "是否需要接飞书/企微发提醒？",
+          "choice": "不接",
+          "by": "人工",
+          "at": "16:12:12",
+          "note": ""
+        },
+        {
+          "id": "D4",
+          "question": "是否需要限制每人每天最多预约次数？",
+          "choice": "不限制",
+          "by": "人工",
+          "at": "16:12:12",
+          "note": ""
+        }
+      ],
+      "acceptance_total": 12,
+      "gate_counts": {
+        "open_blocking": 0,
+        "acceptance_total": 12,
+        "acceptance_bad": 0,
+        "open_questions": 0
+      },
+      "reopen_history": [],
+      "reopened_at": "",
+      "edited_at": "",
+      "draft": {
+        "name": "团队会议室预约小工具",
+        "summary": "为部门内部员工提供一个轻量的会议室预约工具，支持查看空闲、预约、取消和释放会议室，行政可维护会议室列表，主管可查看使用情况。",
+        "modules": [
+          {
+            "id": "M1",
+            "name": "登录与身份识别",
+            "goal": "用户能通过内部账号登录，系统能识别预约人身份。",
+            "priority": "P0",
+            "acceptance": [
+              {
+                "id": "AC-1.1",
+                "text": "未登录用户访问预约页面时被重定向到登录页。",
+                "measure": "使用未携带登录凭证的 HTTP 客户端请求 /booking 页面，响应状态码为 302 且 Location 头指向 /login。",
+                "probe": "curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/booking",
+                "source": "核心流程：登录 → 选择日期、时间段和会议室"
+              },
+              {
+                "id": "AC-1.2",
+                "text": "登录成功后系统记录并展示当前用户标识。",
+                "measure": "使用测试账号通过登录接口 POST /api/login 获取会话，再请求 GET /api/me，响应 JSON 中 userId 字段与测试账号 ID 一致。",
+                "probe": "curl -s -b cookie.txt http://localhost:8080/api/me | jq -r '.userId'",
+                "source": "支持取消预约，并记录预约人"
+              }
+            ]
+          },
+          {
+            "id": "M2",
+            "name": "会议室列表维护",
+            "goal": "行政/前台能新增、编辑、停用会议室，普通员工能看到可用会议室列表。",
+            "priority": "P0",
+            "acceptance": [
+              {
+                "id": "AC-2.1",
+                "text": "行政角色可以新增会议室，新增后普通员工列表可见。",
+                "measure": "会议室实体必填字段：name（唯一，重复时返回409，error=ROOM_NAME_DUPLICATE）、capacity（整数）、location（字符串）、status（默认 active）。角色映射：账号 role 字段取值 employee/admin/supervisor，admin 对应“行政”。验证：以 admin 角色调用 POST /api/rooms，请求体 {\"name\":\"测试会议室A\",\"capacity\":10,\"location\":\"3F\"}，返回201；再以 employee 角色调用 GET /api/rooms，响应 JSON 数组中包含 name 为“测试会议室A”的对象；以 employee 角色调用 POST /api/rooms 返回403。",
+                "probe": "curl -s -X POST -H 'Content-Type: application/json' -d '{\"name\":\"测试会议室A\",\"capacity\":6}' -b admin_cookie.txt http://localhost:8080/api/rooms -w '%{http_code}'",
+                "source": "行政/前台：维护会议室列表"
+              },
+              {
+                "id": "AC-2.2",
+                "text": "停用会议室后普通员工列表不再展示该会议室。",
+                "measure": "验证：以 admin 角色调用 PATCH /api/rooms/{id} 将 status 置为 inactive，返回200；再以普通员工角色调用 GET /api/rooms，响应 JSON 数组中不包含该 id。停用策略：停用前已存在的未来 confirmed 预约保留有效（不自动取消），但该会议室不再出现在可预约列表中；对已停用会议室发起新预约返回409，error 为 ROOM_INACTIVE。",
+                "probe": "curl -s -X PATCH -H 'Content-Type: application/json' -d '{\"status\":\"inactive\"}' -b admin_cookie.txt http://localhost:8080/api/rooms/1 -w '%{http_code}'",
+                "source": "行政/前台：维护会议室列表"
+              }
+            ]
+          },
+          {
+            "id": "M3",
+            "name": "空闲查询与预约",
+            "goal": "员工能按日期和时间段查看会议室空闲状态，并成功提交不冲突的预约；预约创建接口为 POST /api/bookings，请求体 {\"roomId\":string,\"date\":\"YYYY-MM-DD\",\"start\":\"HH:mm\",\"end\":\"HH:mm\"}，时间基准 Asia/Shanghai，成功返回201。",
+            "priority": "P0",
+            "acceptance": [
+              {
+                "id": "AC-3.1",
+                "text": "同一会议室同一时间段不能重复预约。",
+                "measure": "冲突判定为区间重叠：同一会议室下，若新预约 [start,end) 与任一 status=confirmed 预约的 [start,end) 存在交集即冲突。验证：用户A预约会议室R 2025-06-01 10:00-11:00 返回201；用户B预约同一会议室 10:30-11:30 返回409，error 为 ROOM_CONFLICT；用户B预约 11:00-12:00 返回201（端点相接不算冲突）。预约接口为 POST /api/bookings，请求体 {\"roomId\":\"R\",\"date\":\"2025-06-01\",\"start\":\"10:00\",\"end\":\"11:00\"}，时间基准 Asia/Shanghai。",
+                "probe": "curl -s -X POST -H 'Content-Type: application/json' -d '{\"roomId\":1,\"date\":\"2025-06-01\",\"start\":\"10:00\",\"end\":\"11:00\"}' -b userB_cookie.txt http://localhost:8080/api/bookings -w '%{http_code}'",
+                "source": "同一个会议室同一时间段不能重复预约"
+              },
+              {
+                "id": "AC-3.2",
+                "text": "员工能按日期查询会议室空闲状态。",
+                "measure": "前置：先以用户A预约会议室R在2025-06-01 10:00-11:00（返回201）。调用 GET /api/rooms/availability?date=2025-06-01，响应200，JSON 为数组，每个元素含 roomId 与 availableSlots；availableSlots 为按 30 分钟固定粒度切分的槽位数组，元素格式为 {\"start\":\"HH:mm\",\"end\":\"HH:mm\"}，时间基准为服务器本地时区 Asia/Shanghai，date 格式 YYYY-MM-DD；占用状态口径：仅 status=confirmed 的预约占用槽位，cancelled 与已到点释放的不占用。断言：会议室R的 availableSlots 中不存在 start=10:00 的槽位，且存在 start=11:00 的槽位；date 缺省或非法（非 YYYY-MM-DD）时返回 400，error 为 INVALID_DATE。",
+                "probe": "前置：先以用户A预约会议室R在2025-06-01 10:00-11:00（返回201）。调用 GET /api/rooms/availability?date=2025-06-01，响应200，JSON 为数组，每个元素含 roomId 与 availableSlots；availableSlots 为按 30 分钟固定粒度切分的槽位数组，元素格式为 {\"start\":\"HH:mm\",\"end\":\"HH:mm\"}，时间基准为服务器本地时区 Asia/Shanghai，date 格式 YYYY-MM-DD；占用状态口径：仅 status=confirmed 的预约占用槽位，cancelled 与已到点释放的不占用。断言：会议室R的 availableSlots 中不存在 start=10:00 的槽位，也不存在 start=10:30 的槽位（10:00-11:00 恰好占满这两个 30 分钟槽位），且存在 start=11:00 的槽位；date 缺省或非法（非 YYYY-MM-DD）时返回 400，error 为 INVALID_DATE。本用例不依赖时钟注入，仅验证占用口径。",
+                "source": "能看清哪个会议室空闲、谁订了"
+              },
+              {
+                "id": "AC-3.3",
+                "text": "预约成功后记录预约人。",
+                "measure": "用户 A 预约成功后调用 GET /api/bookings/{id}，响应 JSON 中 bookerId 等于用户 A 的 userId。",
+                "probe": "curl -s -b userA_cookie.txt http://localhost:8080/api/bookings/1 | jq -r '.bookerId'",
+                "source": "支持取消预约，并记录预约人"
+              }
+            ]
+          },
+          {
+            "id": "M4",
+            "name": "取消预约",
+            "goal": "预约人可取消自己的预约，取消后该时间段重新变为空闲。",
+            "priority": "P0",
+            "acceptance": [
+              {
+                "id": "AC-4.1",
+                "text": "预约人可以取消自己的预约。",
+                "measure": "验证：用户A调用 DELETE /api/bookings/{id} 取消自己的 confirmed 预约，返回200，GET /api/bookings/{id} 的 status 为 cancelled；用户B取消用户A的预约返回403，error 为 FORBIDDEN；取消已 cancelled 的预约返回200（幂等，status 仍为 cancelled）；取消已 expired 的预约返回409，error 为 BOOKING_EXPIRED。",
+                "probe": "curl -s -X DELETE -b userA_cookie.txt http://localhost:8080/api/bookings/1 -w '%{http_code}'",
+                "source": "支持取消预约"
+              },
+              {
+                "id": "AC-4.2",
+                "text": "取消后该会议室该时间段恢复可预约。",
+                "measure": "用户 A 取消预约后，用户 B 预约同一会议室同一时间段，返回 201。",
+                "probe": "前置：设置 APP_FAKE_NOW=2025-06-01T09:00:00+08:00 启动服务，用户A预约会议室R在 2025-06-01 10:00-11:00（返回201，该时间段尚未到点，status 为 confirmed）。验证：用户A调用 DELETE /api/bookings/{id} 取消该预约，返回200，status 为 cancelled；随后用户B预约同一会议室同一时间段 2025-06-01 10:00-11:00，返回 201。全程使用未到点的未来时间段，避免预约被惰性置为 expired 导致取消返回 409。",
+                "source": "用完释放（或到点自动释放）"
+              }
+            ]
+          },
+          {
+            "id": "M5",
+            "name": "到点释放",
+            "goal": "预约时间段结束后，会议室自动释放为空闲状态。",
+            "priority": "P1",
+            "acceptance": [
+              {
+                "id": "AC-5.1",
+                "text": "预约结束时间过后，该时间段不再占用会议室。",
+                "measure": "释放机制采用查询时惰性计算：GET /api/rooms/availability 与 GET /api/bookings 在返回前将 end 时间早于当前时间的 confirmed 预约视为已释放（不占用槽位），并异步将其 status 置为 expired；不依赖定时任务周期。验证：以用户A创建一条 2025-06-01 09:00-10:00 的预约（返回201，允许创建过去时间段的预约用于测试）；将测试时钟/服务时间设为 2025-06-01 10:01 后调用 GET /api/rooms/availability?date=2025-06-01，断言该会议室 availableSlots 包含 start=09:00 的槽位；再调用 GET /api/bookings/{id}，断言 status 为 expired。不使用固定 sleep。",
+                "probe": "释放机制采用查询时惰性计算：GET /api/rooms/availability 与 GET /api/bookings 在返回前将 end 时间早于当前时间的 confirmed 预约视为已释放（不占用槽位），并在同一次请求内同步将其 status 置为 expired（同步落库，保证随后 GET /api/bookings/{id} 立即可读到 expired）。时钟注入手段：服务端统一通过可配置的 now 来源取当前时间，优先读环境变量 APP_FAKE_NOW（ISO8601，如 2025-06-01T10:01:00+08:00），未设置时使用系统时间；测试通过设置该环境变量并重启服务来拨动时间，无需改代码。验证：设置 APP_FAKE_NOW=2025-06-01T09:00:00+08:00 启动服务，以用户A创建一条 2025-06-01 09:00-10:00 的预约（返回201）；将 APP_FAKE_NOW 改为 2025-06-01T10:01:00+08:00 并重启服务，调用 GET /api/rooms/availability?date=2025-06-01，断言该会议室 availableSlots 包含 start=09:00 的槽位；再调用 GET /api/bookings/{id}，断言 status 为 expired。不使用固定 sl",
+                "source": "用完释放（或到点自动释放）"
+              }
+            ]
+          },
+          {
+            "id": "M6",
+            "name": "使用情况查看",
+            "goal": "部门主管能查看会议室使用情况。",
+            "priority": "P2",
+            "acceptance": [
+              {
+                "id": "AC-6.1",
+                "text": "主管角色可查看指定日期的预约列表。",
+                "measure": "角色模型：账号含 role 字段，取值 employee/admin/supervisor；supervisor 为“主管”角色，通过测试账号预置获得。前置：以用户A在 2025-06-01 创建至少一条预约（返回201）。验证：以 supervisor 角色调用 GET /api/bookings?date=2025-06-01，返回200，JSON 数组长度大于等于1，每条含 roomId、bookerId、start、end；以 employee 角色调用同一接口返回403，error 为 FORBIDDEN。",
+                "probe": "curl -s -b manager_cookie.txt 'http://localhost:8080/api/bookings?date=2025-06-01' | jq 'length'",
+                "source": "部门主管：偶尔查看使用情况"
+              }
+            ]
+          },
+          {
+            "id": "M7",
+            "name": "移动端适配",
+            "goal": "手机和电脑浏览器均可正常使用核心预约流程。",
+            "priority": "P1",
+            "acceptance": [
+              {
+                "id": "AC-7.1",
+                "text": "在手机视口宽度下核心页面无横向滚动。",
+                "measure": "使用 Chrome DevTools 将视口设为 375x667，打开 /booking 页面，执行 document.documentElement.scrollWidth <= window.innerWidth，结果为 true。",
+                "probe": "使用 Playwright（headless Chromium）自动化执行：启动服务后，page.setViewportSize({width:375,height:667})，page.goto('/booking')，等待页面加载完成，执行 page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)，断言结果为 true；该脚本纳入 CI 测试套件，随每次构建运行。",
+                "source": "手机和电脑都能用"
+              }
+            ]
+          }
+        ],
+        "constraints": [
+          {
+            "id": "C1",
+            "text": "同一会议室同一时间段不能重复预约。",
+            "measure": "并发发起两个相同会议室相同时间段的预约请求，一个返回201，另一个返回409（error=ROOM_CONFLICT）。并发安全落点：数据库对 (roomId,start,end) 在 status=confirmed 上建唯一约束，冲突时捕获唯一键异常返回409；单实例部署。并发测试用 Promise.all 同时发起两个请求，重复执行10次，每次均须满足一成一败。"
+          },
+          {
+            "id": "C2",
+            "text": "预约记录必须包含预约人标识。",
+            "measure": "查询任意预约记录，bookerId 字段非空。"
+          }
+        ],
+        "out_of_scope": [
+          {
+            "id": "OOS1",
+            "text": "不做视频会议设备控制"
+          },
+          {
+            "id": "OOS2",
+            "text": "不做复杂多级审批"
+          },
+          {
+            "id": "OOS3",
+            "text": "不做外部访客预约"
+          },
+          {
+            "id": "OOS4",
+            "text": "不做多语言"
+          },
+          {
+            "id": "OOS5",
+            "text": "不做飞书/企微提醒（本次不实现）"
+          },
+          {
+            "id": "OOS6",
+            "text": "不做最多提前几天预约的限制（本次不实现）"
+          },
+          {
+            "id": "OOS7",
+            "text": "不做每人每天最多预约次数的限制（本次不实现）"
+          },
+          {
+            "id": "OOS8",
+            "text": "不做超时未签到自动释放（本次仅做到点自动释放）"
+          }
+        ],
+        "open_questions": []
+      }
+    },
+    "created_at": "2026-12-17T16:13:13",
+    "updated_at": "2026-12-17T16:13:13",
+    "revision": 1,
+    "content_hash": "1b14130534b5b5716e49766d240263ccbb1ed18ac9e8628e30f33c396f2c11ad"
+  },
+  "SP17": {
+    "id": "SP17",
+    "name": "团队会议室预约小工具",
+    "summary": "为部门内部员工提供一个轻量的会议室预约工具，支持查看空闲、预约、取消和释放会议室，行政可维护会议室列表，主管可查看使用情况。",
+    "body": "# 团队会议室预约小工具\n\n为部门内部员工提供一个轻量的会议室预约工具，支持查看空闲、预约、取消和释放会议室，行政可维护会议室列表，主管可查看使用情况。\n\n## 范围与不做的事\n\n- 这次不做：不做视频会议设备控制\n- 这次不做：不做复杂多级审批\n- 这次不做：不做外部访客预约\n- 这次不做：不做多语言\n- 这次不做：不做飞书/企微提醒（本次不实现）\n- 这次不做：不做最多提前几天预约的限制（本次不实现）\n- 这次不做：不做每人每天最多预约次数的限制（本次不实现）\n- 这次不做：不做超时未签到自动释放（本次仅做到点自动释放）\n\n## 模块与验收\n\n### M1 登录与身份识别（P0）\n\n目标：用户能通过内部账号登录，系统能识别预约人身份。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-1.1 | 未登录用户访问预约页面时被重定向到登录页。 | 使用未携带登录凭证的 HTTP 客户端请求 /booking 页面，响应状态码为 302 且 Location 头指向 /login。 | `curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/booking` | 核心流程：登录 → 选择日期、时间段和会议室 |\n| AC-1.2 | 登录成功后系统记录并展示当前用户标识。 | 使用测试账号通过登录接口 POST /api/login 获取会话，再请求 GET /api/me，响应 JSON 中 userId 字段与测试账号 ID 一致。 | `curl -s -b cookie.txt http://localhost:8080/api/me | jq -r '.userId'` | 支持取消预约，并记录预约人 |\n\n### M2 会议室列表维护（P0）\n\n目标：行政/前台能新增、编辑、停用会议室，普通员工能看到可用会议室列表。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-2.1 | 行政角色可以新增会议室，新增后普通员工列表可见。 | 会议室实体必填字段：name（唯一，重复时返回409，error=ROOM_NAME_DUPLICATE）、capacity（整数）、location（字符串）、status（默认 active）。角色映射：账号 role 字段取值 employee/admin/supervisor，admin 对应“行政”。验证：以 admin 角色调用 POST /api/rooms，请求体 {\"name\":\"测试会议室A\",\"capacity\":10,\"location\":\"3F\"}，返回201；再以 employee 角色调用 GET /api/rooms，响应 JSON 数组中包含 name 为“测试会议室A”的对象；以 employee 角色调用 POST /api/rooms 返回403。 | `curl -s -X POST -H 'Content-Type: application/json' -d '{\"name\":\"测试会议室A\",\"capacity\":6}' -b admin_cookie.txt http://localhost:8080/api/rooms -w '%{http_code}'` | 行政/前台：维护会议室列表 |\n| AC-2.2 | 停用会议室后普通员工列表不再展示该会议室。 | 验证：以 admin 角色调用 PATCH /api/rooms/{id} 将 status 置为 inactive，返回200；再以普通员工角色调用 GET /api/rooms，响应 JSON 数组中不包含该 id。停用策略：停用前已存在的未来 confirmed 预约保留有效（不自动取消），但该会议室不再出现在可预约列表中；对已停用会议室发起新预约返回409，error 为 ROOM_INACTIVE。 | `curl -s -X PATCH -H 'Content-Type: application/json' -d '{\"status\":\"inactive\"}' -b admin_cookie.txt http://localhost:8080/api/rooms/1 -w '%{http_code}'` | 行政/前台：维护会议室列表 |\n\n### M3 空闲查询与预约（P0）\n\n目标：员工能按日期和时间段查看会议室空闲状态，并成功提交不冲突的预约；预约创建接口为 POST /api/bookings，请求体 {\"roomId\":string,\"date\":\"YYYY-MM-DD\",\"start\":\"HH:mm\",\"end\":\"HH:mm\"}，时间基准 Asia/Shanghai，成功返回201。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-3.1 | 同一会议室同一时间段不能重复预约。 | 冲突判定为区间重叠：同一会议室下，若新预约 [start,end) 与任一 status=confirmed 预约的 [start,end) 存在交集即冲突。验证：用户A预约会议室R 2025-06-01 10:00-11:00 返回201；用户B预约同一会议室 10:30-11:30 返回409，error 为 ROOM_CONFLICT；用户B预约 11:00-12:00 返回201（端点相接不算冲突）。预约接口为 POST /api/bookings，请求体 {\"roomId\":\"R\",\"date\":\"2025-06-01\",\"start\":\"10:00\",\"end\":\"11:00\"}，时间基准 Asia/Shanghai。 | `curl -s -X POST -H 'Content-Type: application/json' -d '{\"roomId\":1,\"date\":\"2025-06-01\",\"start\":\"10:00\",\"end\":\"11:00\"}' -b userB_cookie.txt http://localhost:8080/api/bookings -w '%{http_code}'` | 同一个会议室同一时间段不能重复预约 |\n| AC-3.2 | 员工能按日期查询会议室空闲状态。 | 前置：先以用户A预约会议室R在2025-06-01 10:00-11:00（返回201）。调用 GET /api/rooms/availability?date=2025-06-01，响应200，JSON 为数组，每个元素含 roomId 与 availableSlots；availableSlots 为按 30 分钟固定粒度切分的槽位数组，元素格式为 {\"start\":\"HH:mm\",\"end\":\"HH:mm\"}，时间基准为服务器本地时区 Asia/Shanghai，date 格式 YYYY-MM-DD；占用状态口径：仅 status=confirmed 的预约占用槽位，cancelled 与已到点释放的不占用。断言：会议室R的 availableSlots 中不存在 start=10:00 的槽位，且存在 start=11:00 的槽位；date 缺省或非法（非 YYYY-MM-DD）时返回 400，error 为 INVALID_DATE。 | `前置：先以用户A预约会议室R在2025-06-01 10:00-11:00（返回201）。调用 GET /api/rooms/availability?date=2025-06-01，响应200，JSON 为数组，每个元素含 roomId 与 availableSlots；availableSlots 为按 30 分钟固定粒度切分的槽位数组，元素格式为 {\"start\":\"HH:mm\",\"end\":\"HH:mm\"}，时间基准为服务器本地时区 Asia/Shanghai，date 格式 YYYY-MM-DD；占用状态口径：仅 status=confirmed 的预约占用槽位，cancelled 与已到点释放的不占用。断言：会议室R的 availableSlots 中不存在 start=10:00 的槽位，也不存在 start=10:30 的槽位（10:00-11:00 恰好占满这两个 30 分钟槽位），且存在 start=11:00 的槽位；date 缺省或非法（非 YYYY-MM-DD）时返回 400，error 为 INVALID_DATE。本用例不依赖时钟注入，仅验证占用口径。` | 能看清哪个会议室空闲、谁订了 |\n| AC-3.3 | 预约成功后记录预约人。 | 用户 A 预约成功后调用 GET /api/bookings/{id}，响应 JSON 中 bookerId 等于用户 A 的 userId。 | `curl -s -b userA_cookie.txt http://localhost:8080/api/bookings/1 | jq -r '.bookerId'` | 支持取消预约，并记录预约人 |\n\n### M4 取消预约（P0）\n\n目标：预约人可取消自己的预约，取消后该时间段重新变为空闲。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-4.1 | 预约人可以取消自己的预约。 | 验证：用户A调用 DELETE /api/bookings/{id} 取消自己的 confirmed 预约，返回200，GET /api/bookings/{id} 的 status 为 cancelled；用户B取消用户A的预约返回403，error 为 FORBIDDEN；取消已 cancelled 的预约返回200（幂等，status 仍为 cancelled）；取消已 expired 的预约返回409，error 为 BOOKING_EXPIRED。 | `curl -s -X DELETE -b userA_cookie.txt http://localhost:8080/api/bookings/1 -w '%{http_code}'` | 支持取消预约 |\n| AC-4.2 | 取消后该会议室该时间段恢复可预约。 | 用户 A 取消预约后，用户 B 预约同一会议室同一时间段，返回 201。 | `前置：设置 APP_FAKE_NOW=2025-06-01T09:00:00+08:00 启动服务，用户A预约会议室R在 2025-06-01 10:00-11:00（返回201，该时间段尚未到点，status 为 confirmed）。验证：用户A调用 DELETE /api/bookings/{id} 取消该预约，返回200，status 为 cancelled；随后用户B预约同一会议室同一时间段 2025-06-01 10:00-11:00，返回 201。全程使用未到点的未来时间段，避免预约被惰性置为 expired 导致取消返回 409。` | 用完释放（或到点自动释放） |\n\n### M5 到点释放（P1）\n\n目标：预约时间段结束后，会议室自动释放为空闲状态。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-5.1 | 预约结束时间过后，该时间段不再占用会议室。 | 释放机制采用查询时惰性计算：GET /api/rooms/availability 与 GET /api/bookings 在返回前将 end 时间早于当前时间的 confirmed 预约视为已释放（不占用槽位），并异步将其 status 置为 expired；不依赖定时任务周期。验证：以用户A创建一条 2025-06-01 09:00-10:00 的预约（返回201，允许创建过去时间段的预约用于测试）；将测试时钟/服务时间设为 2025-06-01 10:01 后调用 GET /api/rooms/availability?date=2025-06-01，断言该会议室 availableSlots 包含 start=09:00 的槽位；再调用 GET /api/bookings/{id}，断言 status 为 expired。不使用固定 sleep。 | `释放机制采用查询时惰性计算：GET /api/rooms/availability 与 GET /api/bookings 在返回前将 end 时间早于当前时间的 confirmed 预约视为已释放（不占用槽位），并在同一次请求内同步将其 status 置为 expired（同步落库，保证随后 GET /api/bookings/{id} 立即可读到 expired）。时钟注入手段：服务端统一通过可配置的 now 来源取当前时间，优先读环境变量 APP_FAKE_NOW（ISO8601，如 2025-06-01T10:01:00+08:00），未设置时使用系统时间；测试通过设置该环境变量并重启服务来拨动时间，无需改代码。验证：设置 APP_FAKE_NOW=2025-06-01T09:00:00+08:00 启动服务，以用户A创建一条 2025-06-01 09:00-10:00 的预约（返回201）；将 APP_FAKE_NOW 改为 2025-06-01T10:01:00+08:00 并重启服务，调用 GET /api/rooms/availability?date=2025-06-01，断言该会议室 availableSlots 包含 start=09:00 的槽位；再调用 GET /api/bookings/{id}，断言 status 为 expired。不使用固定 sl` | 用完释放（或到点自动释放） |\n\n### M6 使用情况查看（P2）\n\n目标：部门主管能查看会议室使用情况。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-6.1 | 主管角色可查看指定日期的预约列表。 | 角色模型：账号含 role 字段，取值 employee/admin/supervisor；supervisor 为“主管”角色，通过测试账号预置获得。前置：以用户A在 2025-06-01 创建至少一条预约（返回201）。验证：以 supervisor 角色调用 GET /api/bookings?date=2025-06-01，返回200，JSON 数组长度大于等于1，每条含 roomId、bookerId、start、end；以 employee 角色调用同一接口返回403，error 为 FORBIDDEN。 | `curl -s -b manager_cookie.txt 'http://localhost:8080/api/bookings?date=2025-06-01' | jq 'length'` | 部门主管：偶尔查看使用情况 |\n\n### M7 移动端适配（P1）\n\n目标：手机和电脑浏览器均可正常使用核心预约流程。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-7.1 | 在手机视口宽度下核心页面无横向滚动。 | 使用 Chrome DevTools 将视口设为 375x667，打开 /booking 页面，执行 document.documentElement.scrollWidth <= window.innerWidth，结果为 true。 | `使用 Playwright（headless Chromium）自动化执行：启动服务后，page.setViewportSize({width:375,height:667})，page.goto('/booking')，等待页面加载完成，执行 page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)，断言结果为 true；该脚本纳入 CI 测试套件，随每次构建运行。` | 手机和电脑都能用 |\n\n## 全局约束\n\n- C1：同一会议室同一时间段不能重复预约。（验证：并发发起两个相同会议室相同时间段的预约请求，一个返回201，另一个返回409（error=ROOM_CONFLICT）。并发安全落点：数据库对 (roomId,start,end) 在 status=confirmed 上建唯一约束，冲突时捕获唯一键异常返回409；单实例部署。并发测试用 Promise.all 同时发起两个请求，重复执行10次，每次均须满足一成一败。）\n- C2：预约记录必须包含预约人标识。（验证：查询任意预约记录，bookerId 字段非空。）\n\n## 已确定的决策\n\n- 是否需要限制最多提前几天预约？ → 不限制（人工，16:12:12）\n- 超时未签到是否自动释放会议室？ → 不自动释放，仅到点释放（人工，16:12:12）\n- 是否需要接飞书/企微发提醒？ → 不接（人工，16:12:12）\n- 是否需要限制每人每天最多预约次数？ → 不限制（人工，16:12:12）\n\n## 这份文档是怎么来的\n\n- 机器门禁：通过（无未关闭阻断批注；12 条验收都有可执行验证方式；无待确认问题）\n- 机器门禁只保证「能实施、能验收」，不保证业务判断正确；业务正确性由上面「已确定的决策」和批注记录里的人签字负责。\n- 版本：v1",
+    "modules": [
+      {
+        "id": "M1",
+        "name": "登录与身份识别",
+        "goal": "用户能通过内部账号登录，系统能识别预约人身份。",
+        "priority": "P0",
+        "acceptance": [
+          "未登录用户访问预约页面时被重定向到登录页。；验证：使用未携带登录凭证的 HTTP 客户端请求 /booking 页面，响应状态码为 302 且 Location 头指向 /login。",
+          "登录成功后系统记录并展示当前用户标识。；验证：使用测试账号通过登录接口 POST /api/login 获取会话，再请求 GET /api/me，响应 JSON 中 userId 字段与测试账号 ID 一致。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M2",
+        "name": "会议室列表维护",
+        "goal": "行政/前台能新增、编辑、停用会议室，普通员工能看到可用会议室列表。",
+        "priority": "P0",
+        "acceptance": [
+          "行政角色可以新增会议室，新增后普通员工列表可见。；验证：会议室实体必填字段：name（唯一，重复时返回409，error=ROOM_NAME_DUPLICATE）、capacity（整数）、location（字符串）、status（默认 active）。角色映射：账号 role 字段取值 employee/admin/supervisor，admin 对应“行政”。验证：以 admin 角色调用 POST /api/rooms，请求体 {\"name\":\"测试会议室A\",\"capacity\":10,\"location\":\"3F\"}，返回201；再以 employee 角色调用 GET /api/",
+          "停用会议室后普通员工列表不再展示该会议室。；验证：验证：以 admin 角色调用 PATCH /api/rooms/{id} 将 status 置为 inactive，返回200；再以普通员工角色调用 GET /api/rooms，响应 JSON 数组中不包含该 id。停用策略：停用前已存在的未来 confirmed 预约保留有效（不自动取消），但该会议室不再出现在可预约列表中；对已停用会议室发起新预约返回409，error 为 ROOM_INACTIVE。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M3",
+        "name": "空闲查询与预约",
+        "goal": "员工能按日期和时间段查看会议室空闲状态，并成功提交不冲突的预约；预约创建接口为 POST /api/bookings，请求体 {\"roomId\":string,\"date\":\"YYYY-MM-DD\",\"start\":\"HH:mm\",\"end\":\"HH:mm\"}，时间基准 Asia/Shanghai，成功返回201。",
+        "priority": "P0",
+        "acceptance": [
+          "同一会议室同一时间段不能重复预约。；验证：冲突判定为区间重叠：同一会议室下，若新预约 [start,end) 与任一 status=confirmed 预约的 [start,end) 存在交集即冲突。验证：用户A预约会议室R 2025-06-01 10:00-11:00 返回201；用户B预约同一会议室 10:30-11:30 返回409，error 为 ROOM_CONFLICT；用户B预约 11:00-12:00 返回201（端点相接不算冲突）。预约接口为 POST /api/bookings，请求体 {\"roomId\":\"R\",\"date\":\"2025-06-01\",\"start\":\"1",
+          "员工能按日期查询会议室空闲状态。；验证：前置：先以用户A预约会议室R在2025-06-01 10:00-11:00（返回201）。调用 GET /api/rooms/availability?date=2025-06-01，响应200，JSON 为数组，每个元素含 roomId 与 availableSlots；availableSlots 为按 30 分钟固定粒度切分的槽位数组，元素格式为 {\"start\":\"HH:mm\",\"end\":\"HH:mm\"}，时间基准为服务器本地时区 Asia/Shanghai，date 格式 YYYY-MM-DD；占用状态口径：仅 status=confirme",
+          "预约成功后记录预约人。；验证：用户 A 预约成功后调用 GET /api/bookings/{id}，响应 JSON 中 bookerId 等于用户 A 的 userId。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M4",
+        "name": "取消预约",
+        "goal": "预约人可取消自己的预约，取消后该时间段重新变为空闲。",
+        "priority": "P0",
+        "acceptance": [
+          "预约人可以取消自己的预约。；验证：验证：用户A调用 DELETE /api/bookings/{id} 取消自己的 confirmed 预约，返回200，GET /api/bookings/{id} 的 status 为 cancelled；用户B取消用户A的预约返回403，error 为 FORBIDDEN；取消已 cancelled 的预约返回200（幂等，status 仍为 cancelled）；取消已 expired 的预约返回409，error 为 BOOKING_EXPIRED。",
+          "取消后该会议室该时间段恢复可预约。；验证：用户 A 取消预约后，用户 B 预约同一会议室同一时间段，返回 201。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M5",
+        "name": "到点释放",
+        "goal": "预约时间段结束后，会议室自动释放为空闲状态。",
+        "priority": "P1",
+        "acceptance": [
+          "预约结束时间过后，该时间段不再占用会议室。；验证：释放机制采用查询时惰性计算：GET /api/rooms/availability 与 GET /api/bookings 在返回前将 end 时间早于当前时间的 confirmed 预约视为已释放（不占用槽位），并异步将其 status 置为 expired；不依赖定时任务周期。验证：以用户A创建一条 2025-06-01 09:00-10:00 的预约（返回201，允许创建过去时间段的预约用于测试）；将测试时钟/服务时间设为 2025-06-01 10:01 后调用 GET /api/rooms/availability?date=2025"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M6",
+        "name": "使用情况查看",
+        "goal": "部门主管能查看会议室使用情况。",
+        "priority": "P2",
+        "acceptance": [
+          "主管角色可查看指定日期的预约列表。；验证：角色模型：账号含 role 字段，取值 employee/admin/supervisor；supervisor 为“主管”角色，通过测试账号预置获得。前置：以用户A在 2025-06-01 创建至少一条预约（返回201）。验证：以 supervisor 角色调用 GET /api/bookings?date=2025-06-01，返回200，JSON 数组长度大于等于1，每条含 roomId、bookerId、start、end；以 employee 角色调用同一接口返回403，error 为 FORBIDDEN。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M7",
+        "name": "移动端适配",
+        "goal": "手机和电脑浏览器均可正常使用核心预约流程。",
+        "priority": "P1",
+        "acceptance": [
+          "在手机视口宽度下核心页面无横向滚动。；验证：使用 Chrome DevTools 将视口设为 375x667，打开 /booking 页面，执行 document.documentElement.scrollWidth <= window.innerWidth，结果为 true。"
+        ],
+        "deps": []
+      }
+    ],
+    "constraints": [
+      "同一会议室同一时间段不能重复预约。（验证：并发发起两个相同会议室相同时间段的预约请求，一个返回201，另一个返回409（error=ROOM_CONFLICT）。并发安全落点：数据库对 (roomId,start,end) 在 status=confirmed 上建唯一约束，冲突时捕获唯一键异常返回409；单实例部署。并发测试用 Promise.all 同时发起两个请求，重复执行10次，每次均须满足一成一败。）",
+      "预约记录必须包含预约人标识。（验证：查询任意预约记录，bookerId 字段非空。）"
+    ],
+    "requirements": {
+      "status": "frozen",
+      "version": 1,
+      "gate": "machine_precheck",
+      "frozen_at": "2026-12-17 16:12:12",
+      "frozen_by": "AI 讨论 + 人工决策",
+      "decisions": [
+        {
+          "id": "D1",
+          "question": "是否需要限制最多提前几天预约？",
+          "choice": "不限制",
+          "by": "人工",
+          "at": "16:12:12",
+          "note": ""
+        },
+        {
+          "id": "D2",
+          "question": "超时未签到是否自动释放会议室？",
+          "choice": "不自动释放，仅到点释放",
+          "by": "人工",
+          "at": "16:12:12",
+          "note": ""
+        },
+        {
+          "id": "D3",
+          "question": "是否需要接飞书/企微发提醒？",
+          "choice": "不接",
+          "by": "人工",
+          "at": "16:12:12",
+          "note": ""
+        },
+        {
+          "id": "D4",
+          "question": "是否需要限制每人每天最多预约次数？",
+          "choice": "不限制",
+          "by": "人工",
+          "at": "16:12:12",
+          "note": ""
+        }
+      ],
+      "acceptance_total": 12,
+      "gate_counts": {
+        "open_blocking": 0,
+        "acceptance_total": 12,
+        "acceptance_bad": 0,
+        "open_questions": 0
+      },
+      "reopen_history": [],
+      "reopened_at": "",
+      "edited_at": "",
+      "draft": {
+        "name": "团队会议室预约小工具",
+        "summary": "为部门内部员工提供一个轻量的会议室预约工具，支持查看空闲、预约、取消和释放会议室，行政可维护会议室列表，主管可查看使用情况。",
+        "modules": [
+          {
+            "id": "M1",
+            "name": "登录与身份识别",
+            "goal": "用户能通过内部账号登录，系统能识别预约人身份。",
+            "priority": "P0",
+            "acceptance": [
+              {
+                "id": "AC-1.1",
+                "text": "未登录用户访问预约页面时被重定向到登录页。",
+                "measure": "使用未携带登录凭证的 HTTP 客户端请求 /booking 页面，响应状态码为 302 且 Location 头指向 /login。",
+                "probe": "curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/booking",
+                "source": "核心流程：登录 → 选择日期、时间段和会议室"
+              },
+              {
+                "id": "AC-1.2",
+                "text": "登录成功后系统记录并展示当前用户标识。",
+                "measure": "使用测试账号通过登录接口 POST /api/login 获取会话，再请求 GET /api/me，响应 JSON 中 userId 字段与测试账号 ID 一致。",
+                "probe": "curl -s -b cookie.txt http://localhost:8080/api/me | jq -r '.userId'",
+                "source": "支持取消预约，并记录预约人"
+              }
+            ]
+          },
+          {
+            "id": "M2",
+            "name": "会议室列表维护",
+            "goal": "行政/前台能新增、编辑、停用会议室，普通员工能看到可用会议室列表。",
+            "priority": "P0",
+            "acceptance": [
+              {
+                "id": "AC-2.1",
+                "text": "行政角色可以新增会议室，新增后普通员工列表可见。",
+                "measure": "会议室实体必填字段：name（唯一，重复时返回409，error=ROOM_NAME_DUPLICATE）、capacity（整数）、location（字符串）、status（默认 active）。角色映射：账号 role 字段取值 employee/admin/supervisor，admin 对应“行政”。验证：以 admin 角色调用 POST /api/rooms，请求体 {\"name\":\"测试会议室A\",\"capacity\":10,\"location\":\"3F\"}，返回201；再以 employee 角色调用 GET /api/rooms，响应 JSON 数组中包含 name 为“测试会议室A”的对象；以 employee 角色调用 POST /api/rooms 返回403。",
+                "probe": "curl -s -X POST -H 'Content-Type: application/json' -d '{\"name\":\"测试会议室A\",\"capacity\":6}' -b admin_cookie.txt http://localhost:8080/api/rooms -w '%{http_code}'",
+                "source": "行政/前台：维护会议室列表"
+              },
+              {
+                "id": "AC-2.2",
+                "text": "停用会议室后普通员工列表不再展示该会议室。",
+                "measure": "验证：以 admin 角色调用 PATCH /api/rooms/{id} 将 status 置为 inactive，返回200；再以普通员工角色调用 GET /api/rooms，响应 JSON 数组中不包含该 id。停用策略：停用前已存在的未来 confirmed 预约保留有效（不自动取消），但该会议室不再出现在可预约列表中；对已停用会议室发起新预约返回409，error 为 ROOM_INACTIVE。",
+                "probe": "curl -s -X PATCH -H 'Content-Type: application/json' -d '{\"status\":\"inactive\"}' -b admin_cookie.txt http://localhost:8080/api/rooms/1 -w '%{http_code}'",
+                "source": "行政/前台：维护会议室列表"
+              }
+            ]
+          },
+          {
+            "id": "M3",
+            "name": "空闲查询与预约",
+            "goal": "员工能按日期和时间段查看会议室空闲状态，并成功提交不冲突的预约；预约创建接口为 POST /api/bookings，请求体 {\"roomId\":string,\"date\":\"YYYY-MM-DD\",\"start\":\"HH:mm\",\"end\":\"HH:mm\"}，时间基准 Asia/Shanghai，成功返回201。",
+            "priority": "P0",
+            "acceptance": [
+              {
+                "id": "AC-3.1",
+                "text": "同一会议室同一时间段不能重复预约。",
+                "measure": "冲突判定为区间重叠：同一会议室下，若新预约 [start,end) 与任一 status=confirmed 预约的 [start,end) 存在交集即冲突。验证：用户A预约会议室R 2025-06-01 10:00-11:00 返回201；用户B预约同一会议室 10:30-11:30 返回409，error 为 ROOM_CONFLICT；用户B预约 11:00-12:00 返回201（端点相接不算冲突）。预约接口为 POST /api/bookings，请求体 {\"roomId\":\"R\",\"date\":\"2025-06-01\",\"start\":\"10:00\",\"end\":\"11:00\"}，时间基准 Asia/Shanghai。",
+                "probe": "curl -s -X POST -H 'Content-Type: application/json' -d '{\"roomId\":1,\"date\":\"2025-06-01\",\"start\":\"10:00\",\"end\":\"11:00\"}' -b userB_cookie.txt http://localhost:8080/api/bookings -w '%{http_code}'",
+                "source": "同一个会议室同一时间段不能重复预约"
+              },
+              {
+                "id": "AC-3.2",
+                "text": "员工能按日期查询会议室空闲状态。",
+                "measure": "前置：先以用户A预约会议室R在2025-06-01 10:00-11:00（返回201）。调用 GET /api/rooms/availability?date=2025-06-01，响应200，JSON 为数组，每个元素含 roomId 与 availableSlots；availableSlots 为按 30 分钟固定粒度切分的槽位数组，元素格式为 {\"start\":\"HH:mm\",\"end\":\"HH:mm\"}，时间基准为服务器本地时区 Asia/Shanghai，date 格式 YYYY-MM-DD；占用状态口径：仅 status=confirmed 的预约占用槽位，cancelled 与已到点释放的不占用。断言：会议室R的 availableSlots 中不存在 start=10:00 的槽位，且存在 start=11:00 的槽位；date 缺省或非法（非 YYYY-MM-DD）时返回 400，error 为 INVALID_DATE。",
+                "probe": "前置：先以用户A预约会议室R在2025-06-01 10:00-11:00（返回201）。调用 GET /api/rooms/availability?date=2025-06-01，响应200，JSON 为数组，每个元素含 roomId 与 availableSlots；availableSlots 为按 30 分钟固定粒度切分的槽位数组，元素格式为 {\"start\":\"HH:mm\",\"end\":\"HH:mm\"}，时间基准为服务器本地时区 Asia/Shanghai，date 格式 YYYY-MM-DD；占用状态口径：仅 status=confirmed 的预约占用槽位，cancelled 与已到点释放的不占用。断言：会议室R的 availableSlots 中不存在 start=10:00 的槽位，也不存在 start=10:30 的槽位（10:00-11:00 恰好占满这两个 30 分钟槽位），且存在 start=11:00 的槽位；date 缺省或非法（非 YYYY-MM-DD）时返回 400，error 为 INVALID_DATE。本用例不依赖时钟注入，仅验证占用口径。",
+                "source": "能看清哪个会议室空闲、谁订了"
+              },
+              {
+                "id": "AC-3.3",
+                "text": "预约成功后记录预约人。",
+                "measure": "用户 A 预约成功后调用 GET /api/bookings/{id}，响应 JSON 中 bookerId 等于用户 A 的 userId。",
+                "probe": "curl -s -b userA_cookie.txt http://localhost:8080/api/bookings/1 | jq -r '.bookerId'",
+                "source": "支持取消预约，并记录预约人"
+              }
+            ]
+          },
+          {
+            "id": "M4",
+            "name": "取消预约",
+            "goal": "预约人可取消自己的预约，取消后该时间段重新变为空闲。",
+            "priority": "P0",
+            "acceptance": [
+              {
+                "id": "AC-4.1",
+                "text": "预约人可以取消自己的预约。",
+                "measure": "验证：用户A调用 DELETE /api/bookings/{id} 取消自己的 confirmed 预约，返回200，GET /api/bookings/{id} 的 status 为 cancelled；用户B取消用户A的预约返回403，error 为 FORBIDDEN；取消已 cancelled 的预约返回200（幂等，status 仍为 cancelled）；取消已 expired 的预约返回409，error 为 BOOKING_EXPIRED。",
+                "probe": "curl -s -X DELETE -b userA_cookie.txt http://localhost:8080/api/bookings/1 -w '%{http_code}'",
+                "source": "支持取消预约"
+              },
+              {
+                "id": "AC-4.2",
+                "text": "取消后该会议室该时间段恢复可预约。",
+                "measure": "用户 A 取消预约后，用户 B 预约同一会议室同一时间段，返回 201。",
+                "probe": "前置：设置 APP_FAKE_NOW=2025-06-01T09:00:00+08:00 启动服务，用户A预约会议室R在 2025-06-01 10:00-11:00（返回201，该时间段尚未到点，status 为 confirmed）。验证：用户A调用 DELETE /api/bookings/{id} 取消该预约，返回200，status 为 cancelled；随后用户B预约同一会议室同一时间段 2025-06-01 10:00-11:00，返回 201。全程使用未到点的未来时间段，避免预约被惰性置为 expired 导致取消返回 409。",
+                "source": "用完释放（或到点自动释放）"
+              }
+            ]
+          },
+          {
+            "id": "M5",
+            "name": "到点释放",
+            "goal": "预约时间段结束后，会议室自动释放为空闲状态。",
+            "priority": "P1",
+            "acceptance": [
+              {
+                "id": "AC-5.1",
+                "text": "预约结束时间过后，该时间段不再占用会议室。",
+                "measure": "释放机制采用查询时惰性计算：GET /api/rooms/availability 与 GET /api/bookings 在返回前将 end 时间早于当前时间的 confirmed 预约视为已释放（不占用槽位），并异步将其 status 置为 expired；不依赖定时任务周期。验证：以用户A创建一条 2025-06-01 09:00-10:00 的预约（返回201，允许创建过去时间段的预约用于测试）；将测试时钟/服务时间设为 2025-06-01 10:01 后调用 GET /api/rooms/availability?date=2025-06-01，断言该会议室 availableSlots 包含 start=09:00 的槽位；再调用 GET /api/bookings/{id}，断言 status 为 expired。不使用固定 sleep。",
+                "probe": "释放机制采用查询时惰性计算：GET /api/rooms/availability 与 GET /api/bookings 在返回前将 end 时间早于当前时间的 confirmed 预约视为已释放（不占用槽位），并在同一次请求内同步将其 status 置为 expired（同步落库，保证随后 GET /api/bookings/{id} 立即可读到 expired）。时钟注入手段：服务端统一通过可配置的 now 来源取当前时间，优先读环境变量 APP_FAKE_NOW（ISO8601，如 2025-06-01T10:01:00+08:00），未设置时使用系统时间；测试通过设置该环境变量并重启服务来拨动时间，无需改代码。验证：设置 APP_FAKE_NOW=2025-06-01T09:00:00+08:00 启动服务，以用户A创建一条 2025-06-01 09:00-10:00 的预约（返回201）；将 APP_FAKE_NOW 改为 2025-06-01T10:01:00+08:00 并重启服务，调用 GET /api/rooms/availability?date=2025-06-01，断言该会议室 availableSlots 包含 start=09:00 的槽位；再调用 GET /api/bookings/{id}，断言 status 为 expired。不使用固定 sl",
+                "source": "用完释放（或到点自动释放）"
+              }
+            ]
+          },
+          {
+            "id": "M6",
+            "name": "使用情况查看",
+            "goal": "部门主管能查看会议室使用情况。",
+            "priority": "P2",
+            "acceptance": [
+              {
+                "id": "AC-6.1",
+                "text": "主管角色可查看指定日期的预约列表。",
+                "measure": "角色模型：账号含 role 字段，取值 employee/admin/supervisor；supervisor 为“主管”角色，通过测试账号预置获得。前置：以用户A在 2025-06-01 创建至少一条预约（返回201）。验证：以 supervisor 角色调用 GET /api/bookings?date=2025-06-01，返回200，JSON 数组长度大于等于1，每条含 roomId、bookerId、start、end；以 employee 角色调用同一接口返回403，error 为 FORBIDDEN。",
+                "probe": "curl -s -b manager_cookie.txt 'http://localhost:8080/api/bookings?date=2025-06-01' | jq 'length'",
+                "source": "部门主管：偶尔查看使用情况"
+              }
+            ]
+          },
+          {
+            "id": "M7",
+            "name": "移动端适配",
+            "goal": "手机和电脑浏览器均可正常使用核心预约流程。",
+            "priority": "P1",
+            "acceptance": [
+              {
+                "id": "AC-7.1",
+                "text": "在手机视口宽度下核心页面无横向滚动。",
+                "measure": "使用 Chrome DevTools 将视口设为 375x667，打开 /booking 页面，执行 document.documentElement.scrollWidth <= window.innerWidth，结果为 true。",
+                "probe": "使用 Playwright（headless Chromium）自动化执行：启动服务后，page.setViewportSize({width:375,height:667})，page.goto('/booking')，等待页面加载完成，执行 page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)，断言结果为 true；该脚本纳入 CI 测试套件，随每次构建运行。",
+                "source": "手机和电脑都能用"
+              }
+            ]
+          }
+        ],
+        "constraints": [
+          {
+            "id": "C1",
+            "text": "同一会议室同一时间段不能重复预约。",
+            "measure": "并发发起两个相同会议室相同时间段的预约请求，一个返回201，另一个返回409（error=ROOM_CONFLICT）。并发安全落点：数据库对 (roomId,start,end) 在 status=confirmed 上建唯一约束，冲突时捕获唯一键异常返回409；单实例部署。并发测试用 Promise.all 同时发起两个请求，重复执行10次，每次均须满足一成一败。"
+          },
+          {
+            "id": "C2",
+            "text": "预约记录必须包含预约人标识。",
+            "measure": "查询任意预约记录，bookerId 字段非空。"
+          }
+        ],
+        "out_of_scope": [
+          {
+            "id": "OOS1",
+            "text": "不做视频会议设备控制"
+          },
+          {
+            "id": "OOS2",
+            "text": "不做复杂多级审批"
+          },
+          {
+            "id": "OOS3",
+            "text": "不做外部访客预约"
+          },
+          {
+            "id": "OOS4",
+            "text": "不做多语言"
+          },
+          {
+            "id": "OOS5",
+            "text": "不做飞书/企微提醒（本次不实现）"
+          },
+          {
+            "id": "OOS6",
+            "text": "不做最多提前几天预约的限制（本次不实现）"
+          },
+          {
+            "id": "OOS7",
+            "text": "不做每人每天最多预约次数的限制（本次不实现）"
+          },
+          {
+            "id": "OOS8",
+            "text": "不做超时未签到自动释放（本次仅做到点自动释放）"
+          }
+        ],
+        "open_questions": []
+      }
+    },
+    "created_at": "2026-12-17T16:13:17",
+    "updated_at": "2026-12-17T16:13:21",
+    "revision": 2,
+    "content_hash": "1b14130534b5b5716e49766d240263ccbb1ed18ac9e8628e30f33c396f2c11ad"
+  },
+  "SP18": {
+    "id": "SP18",
+    "name": "团队会议室预约小工具",
+    "summary": "一个面向部门内部的会议室查询与预约 Web 小工具，普通员工可查看空闲并预约、取消，行政/前台维护会议室与处理冲突，部门主管查看使用情况；同一会议室同一时段不允许重复预约，手机和电脑均可使用。",
+    "body": "# 团队会议室预约小工具\n\n一个面向部门内部的会议室查询与预约 Web 小工具，普通员工可查看空闲并预约、取消，行政/前台维护会议室与处理冲突，部门主管查看使用情况；同一会议室同一时段不允许重复预约，手机和电脑均可使用。\n\n## 范围与不做的事\n\n- 这次不做：视频会议设备控制与联动\n- 这次不做：复杂多级审批流（本期提交即成功）\n- 这次不做：外部访客预约\n- 这次不做：多语言/国际化切换\n- 这次不做：飞书/企业微信消息提醒（默认本期不做，见 open_questions）\n- 这次不做：会议室平面图、座位图形化选择、会议纪要、参会人邀请\n- 这次不做：计费、成本分摊、使用率考核报表导出 Excel\n- 这次不做：单点登录 SSO 对接（默认本期用内部账号密码登录，见 open_questions）\n\n## 模块与验收\n\n### M1 登录与角色识别（P0）\n\n目标：用户必须先登录才能看到预约数据；系统能区分普通员工、行政/前台、部门主管三类角色并据此控制可操作的功能入口。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-1.1 | 未登录用户无法访问任何预约或会议室数据，访问时被要求登录。 | 不带 Cookie/Token 调用 GET /api/rooms 与 GET /api/bookings，两个请求均返回 HTTP 401；浏览器直接打开 /rooms 跳转到登录页（URL 含 /login）。 | `curl -s -o /dev/null -w '%{http_code}' http://localhost:3000/api/rooms` | 构想 3. 核心流程「登录 → ...」 |\n| AC-1.2 | 三类角色登录后看到的功能入口与权限边界不同，权限矩阵如下（接口 × 角色 → 期望返回码）：POST /api/rooms：普通员工 403、行政 201/2xx、主管 403；GET /api/stats/usage：普通员工 403、行政 200、主管 200；GET /api/rooms：三类角色均 200。普通员工无会议室维护与统计入口；行政/前台可见会议室维护与使用情况入口；部门主管可见使用情况入口、无会议室维护入口；越权调用返回 403。 | 用普通员工账号登录后调用 POST /api/rooms 与 GET /api/stats/usage，两次均返回 HTTP 403；用行政账号调用 POST /api/rooms 返回 201/2xx；用主管账号调用 GET /api/stats/usage 返回 200。 | `curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Cookie: session=<staff>' http://localhost:3000/api/rooms` | 构想 2. 谁会使用 |\n| AC-1.3 | 会话在 8 小时无操作后失效（默认值，行业惯例），失效后需重新登录；「无操作」指该会话在 TTL 内未发起任何携带该会话凭证的请求。 | 将测试环境 SESSION_TTL 配为 10 秒，登录后等待 11 秒再调用 GET /api/bookings，返回 HTTP 401；生产配置 SESSION_TTL=28800 可在配置文件中读到。 | — | assumption：未指定会话时长，按行业惯例默认 8 小时 |\n\n### M2 会议室维护（行政/前台）（P0）\n\n目标：行政/前台能新增、修改和停用会议室，员工端只能看到启用状态的会议室。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-2.1 | 行政可新增会议室并填写名称、容纳人数、位置，新增后普通员工可见。 | 以行政账号 POST /api/rooms 提交 {\"name\":\"302 会议室\",\"capacity\":8,\"location\":\"3F\"} 返回 201 且响应含 id；随后以普通员工账号 GET /api/rooms 返回列表中包含 name 为“302 会议室”、capacity 为 8 的条目。 | — | 构想 2. 行政/前台维护会议室列表 |\n| AC-2.2 | 会议室名称不可重复。 | 对已存在的名称再次 POST /api/rooms，返回 HTTP 409，且 GET /api/rooms 中该名称条目数仍为 1。 | — | assumption：同名会议室的预约歧义，按惯例禁止重名 |\n| AC-2.3 | 会议室停用后不再出现在员工可预约列表中，但历史预约记录仍可查询。 | 对某会议室执行停用（PATCH /api/rooms/{id} {\"active\":false} 返回 200）后，GET /api/rooms?active=true 不含该会议室；该会议室历史的 GET /api/bookings?roomId={id} 仍能返回停用前的预约记录，条数大于 0。 | — | 构想 2. 行政/前台维护会议室列表 |\n\n### M3 空闲查询与预约提交（P0）\n\n目标：员工可按日期与时间段查看哪些会议室空闲，并提交预约成功后看到自己的预约，全流程在手机和电脑上均可完成。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-3.1 | 按日期与时间段查询空闲只返回该时段未被有效预约占用的启用会议室；响应为会议室列表，每项含 id/name/capacity/location。 | 准备 3 间会议室，为其中 1 间创建次日 10:00-11:00 的预约；调用 GET /api/rooms/availability?date=<次日>&start=10:00&end=11:00 返回的列表长度为 2，且不包含已预占的那间会议室 id。 | — | 构想 1. 能看清哪个会议室空闲、谁订了 |\n| AC-3.2 | 员工提交预约成功并可在“我的预约”中看到记录，记录包含预约人、会议室、起止时间。 | 以普通员工账号 POST /api/bookings 提交合法时段返回 201，响应含 id/roomId/startAt/endAt/bookerId；随后 GET /api/bookings/mine 返回列表包含该 id，且 bookerId 等于当前登录用户 id。 | — | 构想 3. 提交预约 → 预约成功、支持取消预约并记录预约人 |\n| AC-3.3 | 时间粒度固定为 30 分钟；单次连续时段上限由配置项 MAX_DURATION_MINUTES 控制（默认 240 分钟，即 4 小时，可在配置文件读取）；不允许跨天预约（endAt 的日期必须等于 startAt 的日期，跨天如 23:00-次日 01:00 返回 400）；非法时间输入被拒绝并给出可读错误。 | 分别提交 endAt<=startAt、startAt=10:10（非 30 分钟整点）、时长超过单一连续时段上限（默认 4 小时）三类请求，均返回 HTTP 400，响应体含可定位的字段错误说明（如 field 与 message 字段非空）。 | — | assumption：时间粒度与单次时长上限未在构想中明确，按行业惯例取 30 分钟 / 4 小时 |\n| AC-3.4 | 手机与电脑两档视口都能完整走完“查询空闲 → 选择 → 提交成功”流程且无横向滚动。 | 用 Playwright 分别在 375x667 与 1440x900 视口执行主流程脚本，两档均能到达“预约成功”页面；两档下断言 document.documentElement.scrollWidth <= 视口宽度，且提交按钮在可视区域内可点击。 | — | 构想 4. 手机和电脑都能用 |\n\n### M4 冲突防护与并发控制（P0）\n\n目标：同一会议室同一时间段在任何情况下都不会出现两条有效预约，冲突请求被明确拒绝并告知冲突信息。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-4.1 | 对已占用时段的重复预约被拒绝，数据库不产生第二条记录；409 响应体采用统一错误结构 {\"code\":\"BOOKING_CONFLICT\",\"message\":\"...\",\"conflict\":{\"bookingId\":\"...\",\"startAt\":\"...\",\"endAt\":\"...\"}}，其中 conflict.bookingId 为冲突预约 id。 | 先创建会议室 X 的次日 14:00-15:00 预约（201），再提交完全相同会议室与时段的请求，返回 HTTP 409，响应体含冲突预约的起止时间；查询数据库中该会议室该日期的有效预约记录数为 1。 | `curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Cookie: session=<staff>' -d '{\"roomId\":1,\"startAt\":\"2025-01-02T14:00:00+08:00\",\"endAt\":\"2025-01-02T15:00:00+08:00\"}' http://localhost:3000/api/bookings` | 构想 4. 同一个会议室同一时间段不能重复预约 |\n| AC-4.2 | 并发提交同一会议室同一时段时只有一条成功。 | 对同一会议室同一时段同时发起 20 个 POST /api/bookings 请求（如 xargs -P20 或 wrk），统计响应码恰有 1 个 201、19 个 409；随后数据库该会议室该时段有效预约记录数为 1。 | `前置条件：准备 20 个已登录的普通员工账号（user1..user20，均携带有效会话 Cookie/Token），目标会议室 X 与次日 15:00-16:00 时段当前无任何预约。并发方式：用 barrier 同步起跑（如 xargs -P20 配合一个等待文件，或 k6/wrk 的 constant-arrival 同时刻发起），20 个请求的 startAt/endAt/roomId 完全相同，客户端超时设为 10 秒。判定：统计 20 个响应，恰有 1 个 201、19 个 409；若出现 5xx 或超时，视为不通过（不允许重试后计入成功）；随后查询数据库中该会议室该时段 status IN ('booked','checked_in') 的记录数为 1。` | 构想 4. 同一个会议室同一时间段不能重复预约（并发场景） |\n| AC-4.3 | 重叠时段判定按区间相交语义，相邻不重叠时段允许预约。 | 已有 10:00-11:00 预约时，提交 10:30-11:30 返回 409；提交 11:00-12:00 返回 201。 | — | assumption：冲突判定按时间区间相交，端到端相邻不算冲突 |\n| AC-4.4 | 行政/前台可查看冲突列表并处理冲突。冲突列表查询接口为 GET /api/conflicts?date=<日期>，返回该日期内存在重叠的预约对（含各预约 id、roomId、startAt、endAt、bookerId）；在 C1 约束生效的正常数据下该列表应为空，仅当历史数据或约束被绕过（如直接写库、约束上线前的存量数据）存在重叠时返回条目。处理动作包括取消（POST /api/bookings/{id}/cancel）与改期（PATCH /api/bookings/{id}，请求体 {\"startAt\":\"...\",\"endAt\":\"...\"}，改期需重新走冲突校验，冲突时返回 409 且响应体含 conflict.bookingId/startAt/endAt）；取消与改期均写入操作日志（operator_id、action、created_at）。 | 以行政账号对某冲突场景中已有预约执行取消（返回 200）后，原 409 的时段再次提交返回 201；操作日志表中该条记录含操作人 id=行政账号、动作类型与时间戳字段非空。 | — | 构想 2. 行政/前台处理冲突 |\n\n### M5 取消、签到与自动释放（P0）\n\n目标：预约可被本人或行政取消并保留记录，到点未签到的预约按默认规则自动释放，时段重新可被预约。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-5.1 | 预约人可取消自己的预约，记录状态变为已取消但记录本身不被删除。 | 对本人预约调用取消接口返回 200；GET /api/bookings/{id} 返回 status=cancelled 且 cancelledBy、cancelledAt 非空；接口 GET /api/bookings/{id} 仍返回 200 而非 404。 | — | 构想 4. 支持取消预约，并记录预约人 |\n| AC-5.2 | 普通员工不能取消他人预约，行政可取消任意预约。 | 员工 A 的预约由员工 B 调用取消返回 HTTP 403 且状态仍为 booked；同一预约由行政账号调用取消返回 HTTP 200 且状态变为 cancelled。 | — | assumption：构想未明确越权取消规则，按常规取“本人 + 行政可取消” |\n| AC-5.3 | 到点未签到自动释放（默认开启，阈值 AUTO_RELEASE_MINUTES=15 分钟，测试环境可配为 1 分钟）。释放机制：每分钟执行一次的定时任务扫描 status=booked 且 now() > startAt + AUTO_RELEASE_MINUTES 的预约，将其置为 auto_released 并写入 releasedAt；同时在查询/提交预约时做惰性兜底判定（同一判定条件，基准时钟统一为服务端 UTC 时间，按 Asia/Shanghai 解释 startAt）。释放后该时段重新可预约，冲突判定仅统计 status IN ('booked','checked_in') 的记录，auto_released 不占用时段。 | 测试环境将 AUTO_RELEASE_MINUTES 配为 1 分钟，创建 1 条开始时间已到的预约且不签到，等待 90 秒后查询该预约 status=auto_released；再提交同会议室同时段请求返回 201。 | — | 构想 6「不确定超时未签到是否自动释放」——按默认值先实现并纳入验收，取值待确认 |\n| AC-5.4 | 签到状态机与返回码：仅 status=booked 的预约可签到；开始前（早于 startAt）签到返回 400；超过 startAt+AUTO_RELEASE_MINUTES 后签到返回 409（此时预约已为 auto_released）；对已签到（status=checked_in）的预约重复签到返回 409；对已取消（cancelled）或已释放（auto_released）的预约签到返回 409；签到成功返回 200 且 status 变为 checked_in，之后不再被自动释放。签到窗口为 [startAt, startAt+AUTO_RELEASE_MINUTES]。 | 在开始时间后 1 分钟内调用 POST /api/bookings/{id}/checkin 返回 200，状态变为 checked_in；超过 AUTO_RELEASE_MINUTES 后查询该预约状态仍为 checked_in。 | `验证分三段：①开始时间后 1 分钟内调用 POST /api/bookings/{id}/checkin 返回 200，status 变为 checked_in，超过 AUTO_RELEASE_MINUTES 后查询该预约状态仍为 checked_in（不再被自动释放）；②另建一条预约不签到，等待超过 AUTO_RELEASE_MINUTES（测试环境配 1 分钟，等待 90 秒）后调用 POST /api/bookings/{id}/checkin，返回 HTTP 409，且该预约 status=auto_released、releasedAt 非空；③对已 checked_in 的预约再次签到返回 409，对已 cancelled 的预约签到返回 409，早于 startAt 签到返回 400。` | assumption：构想 3「到点使用」需要一个可观测的签到动作承接 |\n\n### M6 使用情况查看（部门主管）（P1）\n\n目标：主管与行政能按日期范围查看各会议室的预约量、实际使用量与未履约情况。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-6.1 | 按日期范围返回每个会议室的预约次数、已签到次数、取消次数、自动释放次数，且与明细数据一致。 | 构造 1 天 4 条预约（2 条 checked_in、1 条 cancelled、1 条 auto_released），调用 GET /api/stats/usage?from=<当日>&to=<当日> 返回该会议室 booked=4、checkedIn=2、cancelled=1、autoReleased=1，逐项与数据库明细计数相等。 | — | 构想 2. 部门主管偶尔查看使用情况、1. 订了没人用 |\n| AC-6.2 | 普通员工无权访问统计接口。 | 以普通员工账号调用 GET /api/stats/usage 返回 HTTP 403，响应体不含任何统计数字。 | — | 构想 2. 角色区分 |\n\n## 全局约束\n\n- C1：同一会议室同一时间段只能存在一条有效预约，由数据库层约束或事务锁保证，不能只依赖前端校验。（验证：检查迁移/建表文件中存在针对 (room_id, 时间段) 的排他约束或唯一索引，或在创建预约的事务中显式加锁；并跑 20 并发重复提交测试，成功响应数必须为 1。）\n- C2：系统统一使用 Asia/Shanghai 时区解释用户输入的时间，避免跨时区歧义。（验证：提交 startAt 为 \"2025-01-02T14:00:00+08:00\" 的预约，数据库中存储值与接口返回换算为 +08:00 后小时数均为 14，跑 1 次断言即通过。）\n- C3：所有预约、取消、签到、停用操作都必须记录操作人（用户 id）和时间戳。（验证：对操作日志表执行 SELECT COUNT(*) FROM audit_log WHERE operator_id IS NULL OR created_at IS NULL，结果为 0。）\n- C4：界面在 375px 宽度及以上的主流浏览器（Chrome/Safari 近两个大版本）可正常完成主流程。（验证：Playwright 在 375x667 与 1440x900 两档视口下执行主流程脚本全部通过，且 scrollWidth 不超过视口宽度。）\n\n## 已确定的决策\n\n- 是否需要限制最多提前几天预约？ → 限制提前 14 天（默认）（人工，21:14:11）\n- 预约开始后多长时间未签到自动释放？是否开启该功能？ → 开启，开始后 15 分钟未签到自动释放（默认）（人工，21:14:11）\n- 是否接入飞书/企业微信发送预约成功与开始前提醒？ → 本期不接（默认）（人工，21:14:11）\n- 是否需要限制每人每天的预约次数上限？ → 不限制（默认）（人工，21:14:11）\n- 登录方式采用内部账号密码还是对接公司 SSO（如飞书/企微/企业 LDAP）？ → 内部账号密码 + 会话，角色由管理员维护（默认）（人工，21:14:11）\n- AC-5.3：验收依赖一个未定义的释放触发机制，无法判断实现是否合格。；另外：auto_released 状态与冲突判定的交互语义未定义，导致验收用例自相矛盾且实现无法落地。；另外：把待确认决策（Q2）直接固化为 P0 验收条款，导致需求未定稿即进入实施，存在整模块返工风险 → 明确释放机制（如每分钟定时任务 + 提交/查询时惰性兜底），并在 AC 中写明触发周期上限与判定基准时钟；同时定义 auto_released 状态与 releasedAt 字段。（人工，21:14:11）\n- M1：登录模块依赖用户数据，但用户的 CRUD 和角色管理没有归属模块，属于悬空依赖。 → 新增 M0 或在 M2 下补充用户与角色管理的 AC（至少覆盖行政创建账号、分配角色、重置密码），或在 Q5 中明确本期由运维脚本 seed 并给出 seed 脚本的验收条件。（人工，21:14:11）\n- C1：C1 把「唯一索引」列为可接受的实现手段，但唯一索引无法防止部分重叠，只有排他约束或显式锁可以；且未绑定数据库选型，验收可能误判通过。；另外：C1 要求数据库层保证不重叠，但未定义约束如何排除已取消记录、如何覆盖区间相交而非仅端点相等，按字面实现会与 AC-4.3/AC-4.4/AC-5.1 冲突 → 删除「唯一索引」选项，明确要求排他约束（PG + btree_gist）或 SERIALIZABLE / SELECT FOR UPDATE 事务锁；补充数据库选型约束或注明两种路径各自的验收方式。（人工，21:14:11）\n\n## 这份文档是怎么来的\n\n- 机器门禁：通过（无未关闭阻断批注；20 条验收都有可执行验证方式；无待确认问题）\n- 机器门禁只保证「能实施、能验收」，不保证业务判断正确；业务正确性由上面「已确定的决策」和批注记录里的人签字负责。\n- 版本：v1",
+    "modules": [
+      {
+        "id": "M1",
+        "name": "登录与角色识别",
+        "goal": "用户必须先登录才能看到预约数据；系统能区分普通员工、行政/前台、部门主管三类角色并据此控制可操作的功能入口。",
+        "priority": "P0",
+        "acceptance": [
+          "未登录用户无法访问任何预约或会议室数据，访问时被要求登录。；验证：不带 Cookie/Token 调用 GET /api/rooms 与 GET /api/bookings，两个请求均返回 HTTP 401；浏览器直接打开 /rooms 跳转到登录页（URL 含 /login）。",
+          "三类角色登录后看到的功能入口与权限边界不同，权限矩阵如下（接口 × 角色 → 期望返回码）：POST /api/rooms：普通员工 403、行政 201/2xx、主管 403；GET /api/stats/usage：普通员工 403、行政 200、主管 200；GET /api/rooms：三类角色均 200。普通员工无会议室维护与统计入口；行政/前台可见会议室维护与使用情况入口；部门主管可见使用情况入口、无会议室维护入口；越权调用返回 403。；验证：用普通员工账号登录后调用 POST /api/rooms 与 GET /api/stats/usage，两次均返回 HTTP 403；用行",
+          "会话在 8 小时无操作后失效（默认值，行业惯例），失效后需重新登录；「无操作」指该会话在 TTL 内未发起任何携带该会话凭证的请求。；验证：将测试环境 SESSION_TTL 配为 10 秒，登录后等待 11 秒再调用 GET /api/bookings，返回 HTTP 401；生产配置 SESSION_TTL=28800 可在配置文件中读到。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M2",
+        "name": "会议室维护（行政/前台）",
+        "goal": "行政/前台能新增、修改和停用会议室，员工端只能看到启用状态的会议室。",
+        "priority": "P0",
+        "acceptance": [
+          "行政可新增会议室并填写名称、容纳人数、位置，新增后普通员工可见。；验证：以行政账号 POST /api/rooms 提交 {\"name\":\"302 会议室\",\"capacity\":8,\"location\":\"3F\"} 返回 201 且响应含 id；随后以普通员工账号 GET /api/rooms 返回列表中包含 name 为“302 会议室”、capacity 为 8 的条目。",
+          "会议室名称不可重复。；验证：对已存在的名称再次 POST /api/rooms，返回 HTTP 409，且 GET /api/rooms 中该名称条目数仍为 1。",
+          "会议室停用后不再出现在员工可预约列表中，但历史预约记录仍可查询。；验证：对某会议室执行停用（PATCH /api/rooms/{id} {\"active\":false} 返回 200）后，GET /api/rooms?active=true 不含该会议室；该会议室历史的 GET /api/bookings?roomId={id} 仍能返回停用前的预约记录，条数大于 0。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M3",
+        "name": "空闲查询与预约提交",
+        "goal": "员工可按日期与时间段查看哪些会议室空闲，并提交预约成功后看到自己的预约，全流程在手机和电脑上均可完成。",
+        "priority": "P0",
+        "acceptance": [
+          "按日期与时间段查询空闲只返回该时段未被有效预约占用的启用会议室；响应为会议室列表，每项含 id/name/capacity/location。；验证：准备 3 间会议室，为其中 1 间创建次日 10:00-11:00 的预约；调用 GET /api/rooms/availability?date=<次日>&start=10:00&end=11:00 返回的列表长度为 2，且不包含已预占的那间会议室 id。",
+          "员工提交预约成功并可在“我的预约”中看到记录，记录包含预约人、会议室、起止时间。；验证：以普通员工账号 POST /api/bookings 提交合法时段返回 201，响应含 id/roomId/startAt/endAt/bookerId；随后 GET /api/bookings/mine 返回列表包含该 id，且 bookerId 等于当前登录用户 id。",
+          "时间粒度固定为 30 分钟；单次连续时段上限由配置项 MAX_DURATION_MINUTES 控制（默认 240 分钟，即 4 小时，可在配置文件读取）；不允许跨天预约（endAt 的日期必须等于 startAt 的日期，跨天如 23:00-次日 01:00 返回 400）；非法时间输入被拒绝并给出可读错误。；验证：分别提交 endAt<=startAt、startAt=10:10（非 30 分钟整点）、时长超过单一连续时段上限（默认 4 小时）三类请求，均返回 HTTP 400，响应体含可定位的字段错误说明（如 field 与 message 字段非空）。",
+          "手机与电脑两档视口都能完整走完“查询空闲 → 选择 → 提交成功”流程且无横向滚动。；验证：用 Playwright 分别在 375x667 与 1440x900 视口执行主流程脚本，两档均能到达“预约成功”页面；两档下断言 document.documentElement.scrollWidth <= 视口宽度，且提交按钮在可视区域内可点击。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M4",
+        "name": "冲突防护与并发控制",
+        "goal": "同一会议室同一时间段在任何情况下都不会出现两条有效预约，冲突请求被明确拒绝并告知冲突信息。",
+        "priority": "P0",
+        "acceptance": [
+          "对已占用时段的重复预约被拒绝，数据库不产生第二条记录；409 响应体采用统一错误结构 {\"code\":\"BOOKING_CONFLICT\",\"message\":\"...\",\"conflict\":{\"bookingId\":\"...\",\"startAt\":\"...\",\"endAt\":\"...\"}}，其中 conflict.bookingId 为冲突预约 id。；验证：先创建会议室 X 的次日 14:00-15:00 预约（201），再提交完全相同会议室与时段的请求，返回 HTTP 409，响应体含冲突预约的起止时间；查询数据库中该会议室该日期的有效预约记录数为 1。",
+          "并发提交同一会议室同一时段时只有一条成功。；验证：对同一会议室同一时段同时发起 20 个 POST /api/bookings 请求（如 xargs -P20 或 wrk），统计响应码恰有 1 个 201、19 个 409；随后数据库该会议室该时段有效预约记录数为 1。",
+          "重叠时段判定按区间相交语义，相邻不重叠时段允许预约。；验证：已有 10:00-11:00 预约时，提交 10:30-11:30 返回 409；提交 11:00-12:00 返回 201。",
+          "行政/前台可查看冲突列表并处理冲突。冲突列表查询接口为 GET /api/conflicts?date=<日期>，返回该日期内存在重叠的预约对（含各预约 id、roomId、startAt、endAt、bookerId）；在 C1 约束生效的正常数据下该列表应为空，仅当历史数据或约束被绕过（如直接写库、约束上线前的存量数据）存在重叠时返回条目。处理动作包括取消（POST /api/bookings/{id}/cancel）与改期（PATCH /api/bookings/{id}，请求体 {\"startAt\":\"...\",\"endAt\":\"...\"}，改期需重新走冲突校验，冲突时返回 409 且"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M5",
+        "name": "取消、签到与自动释放",
+        "goal": "预约可被本人或行政取消并保留记录，到点未签到的预约按默认规则自动释放，时段重新可被预约。",
+        "priority": "P0",
+        "acceptance": [
+          "预约人可取消自己的预约，记录状态变为已取消但记录本身不被删除。；验证：对本人预约调用取消接口返回 200；GET /api/bookings/{id} 返回 status=cancelled 且 cancelledBy、cancelledAt 非空；接口 GET /api/bookings/{id} 仍返回 200 而非 404。",
+          "普通员工不能取消他人预约，行政可取消任意预约。；验证：员工 A 的预约由员工 B 调用取消返回 HTTP 403 且状态仍为 booked；同一预约由行政账号调用取消返回 HTTP 200 且状态变为 cancelled。",
+          "到点未签到自动释放（默认开启，阈值 AUTO_RELEASE_MINUTES=15 分钟，测试环境可配为 1 分钟）。释放机制：每分钟执行一次的定时任务扫描 status=booked 且 now() > startAt + AUTO_RELEASE_MINUTES 的预约，将其置为 auto_released 并写入 releasedAt；同时在查询/提交预约时做惰性兜底判定（同一判定条件，基准时钟统一为服务端 UTC 时间，按 Asia/Shanghai 解释 startAt）。释放后该时段重新可预约，冲突判定仅统计 status IN ('booked','checked_in') 的记",
+          "签到状态机与返回码：仅 status=booked 的预约可签到；开始前（早于 startAt）签到返回 400；超过 startAt+AUTO_RELEASE_MINUTES 后签到返回 409（此时预约已为 auto_released）；对已签到（status=checked_in）的预约重复签到返回 409；对已取消（cancelled）或已释放（auto_released）的预约签到返回 409；签到成功返回 200 且 status 变为 checked_in，之后不再被自动释放。签到窗口为 [startAt, startAt+AUTO_RELEASE_MINUTES]。；验证：在开"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M6",
+        "name": "使用情况查看（部门主管）",
+        "goal": "主管与行政能按日期范围查看各会议室的预约量、实际使用量与未履约情况。",
+        "priority": "P1",
+        "acceptance": [
+          "按日期范围返回每个会议室的预约次数、已签到次数、取消次数、自动释放次数，且与明细数据一致。；验证：构造 1 天 4 条预约（2 条 checked_in、1 条 cancelled、1 条 auto_released），调用 GET /api/stats/usage?from=<当日>&to=<当日> 返回该会议室 booked=4、checkedIn=2、cancelled=1、autoReleased=1，逐项与数据库明细计数相等。",
+          "普通员工无权访问统计接口。；验证：以普通员工账号调用 GET /api/stats/usage 返回 HTTP 403，响应体不含任何统计数字。"
+        ],
+        "deps": []
+      }
+    ],
+    "constraints": [
+      "同一会议室同一时间段只能存在一条有效预约，由数据库层约束或事务锁保证，不能只依赖前端校验。（验证：检查迁移/建表文件中存在针对 (room_id, 时间段) 的排他约束或唯一索引，或在创建预约的事务中显式加锁；并跑 20 并发重复提交测试，成功响应数必须为 1。）",
+      "系统统一使用 Asia/Shanghai 时区解释用户输入的时间，避免跨时区歧义。（验证：提交 startAt 为 \"2025-01-02T14:00:00+08:00\" 的预约，数据库中存储值与接口返回换算为 +08:00 后小时数均为 14，跑 1 次断言即通过。）",
+      "所有预约、取消、签到、停用操作都必须记录操作人（用户 id）和时间戳。（验证：对操作日志表执行 SELECT COUNT(*) FROM audit_log WHERE operator_id IS NULL OR created_at IS NULL，结果为 0。）",
+      "界面在 375px 宽度及以上的主流浏览器（Chrome/Safari 近两个大版本）可正常完成主流程。（验证：Playwright 在 375x667 与 1440x900 两档视口下执行主流程脚本全部通过，且 scrollWidth 不超过视口宽度。）"
+    ],
+    "requirements": {
+      "status": "frozen",
+      "version": 1,
+      "gate": "machine_precheck",
+      "frozen_at": "2026-12-17 21:14:11",
+      "frozen_by": "AI 讨论 + 人工决策",
+      "decisions": [
+        {
+          "id": "D1",
+          "question": "是否需要限制最多提前几天预约？",
+          "choice": "限制提前 14 天（默认）",
+          "by": "人工",
+          "at": "21:14:11",
+          "note": ""
+        },
+        {
+          "id": "D2",
+          "question": "预约开始后多长时间未签到自动释放？是否开启该功能？",
+          "choice": "开启，开始后 15 分钟未签到自动释放（默认）",
+          "by": "人工",
+          "at": "21:14:11",
+          "note": ""
+        },
+        {
+          "id": "D3",
+          "question": "是否接入飞书/企业微信发送预约成功与开始前提醒？",
+          "choice": "本期不接（默认）",
+          "by": "人工",
+          "at": "21:14:11",
+          "note": ""
+        },
+        {
+          "id": "D4",
+          "question": "是否需要限制每人每天的预约次数上限？",
+          "choice": "不限制（默认）",
+          "by": "人工",
+          "at": "21:14:11",
+          "note": ""
+        },
+        {
+          "id": "D5",
+          "question": "登录方式采用内部账号密码还是对接公司 SSO（如飞书/企微/企业 LDAP）？",
+          "choice": "内部账号密码 + 会话，角色由管理员维护（默认）",
+          "by": "人工",
+          "at": "21:14:11",
+          "note": ""
+        },
+        {
+          "id": "D6",
+          "question": "AC-5.3：验收依赖一个未定义的释放触发机制，无法判断实现是否合格。；另外：auto_released 状态与冲突判定的交互语义未定义，导致验收用例自相矛盾且实现无法落地。；另外：把待确认决策（Q2）直接固化为 P0 验收条款，导致需求未定稿即进入实施，存在整模块返工风险",
+          "choice": "明确释放机制（如每分钟定时任务 + 提交/查询时惰性兜底），并在 AC 中写明触发周期上限与判定基准时钟；同时定义 auto_released 状态与 releasedAt 字段。",
+          "by": "人工",
+          "at": "21:14:11",
+          "note": ""
+        },
+        {
+          "id": "D7",
+          "question": "M1：登录模块依赖用户数据，但用户的 CRUD 和角色管理没有归属模块，属于悬空依赖。",
+          "choice": "新增 M0 或在 M2 下补充用户与角色管理的 AC（至少覆盖行政创建账号、分配角色、重置密码），或在 Q5 中明确本期由运维脚本 seed 并给出 seed 脚本的验收条件。",
+          "by": "人工",
+          "at": "21:14:11",
+          "note": ""
+        },
+        {
+          "id": "D8",
+          "question": "C1：C1 把「唯一索引」列为可接受的实现手段，但唯一索引无法防止部分重叠，只有排他约束或显式锁可以；且未绑定数据库选型，验收可能误判通过。；另外：C1 要求数据库层保证不重叠，但未定义约束如何排除已取消记录、如何覆盖区间相交而非仅端点相等，按字面实现会与 AC-4.3/AC-4.4/AC-5.1 冲突",
+          "choice": "删除「唯一索引」选项，明确要求排他约束（PG + btree_gist）或 SERIALIZABLE / SELECT FOR UPDATE 事务锁；补充数据库选型约束或注明两种路径各自的验收方式。",
+          "by": "人工",
+          "at": "21:14:11",
+          "note": ""
+        }
+      ],
+      "acceptance_total": 20,
+      "gate_counts": {
+        "open_blocking": 0,
+        "acceptance_total": 20,
+        "acceptance_bad": 0,
+        "open_questions": 0
+      },
+      "reopen_history": [],
+      "reopened_at": "",
+      "edited_at": "",
+      "draft": {
+        "name": "团队会议室预约小工具",
+        "summary": "一个面向部门内部的会议室查询与预约 Web 小工具，普通员工可查看空闲并预约、取消，行政/前台维护会议室与处理冲突，部门主管查看使用情况；同一会议室同一时段不允许重复预约，手机和电脑均可使用。",
+        "modules": [
+          {
+            "id": "M1",
+            "name": "登录与角色识别",
+            "goal": "用户必须先登录才能看到预约数据；系统能区分普通员工、行政/前台、部门主管三类角色并据此控制可操作的功能入口。",
+            "priority": "P0",
+            "acceptance": [
+              {
+                "id": "AC-1.1",
+                "text": "未登录用户无法访问任何预约或会议室数据，访问时被要求登录。",
+                "measure": "不带 Cookie/Token 调用 GET /api/rooms 与 GET /api/bookings，两个请求均返回 HTTP 401；浏览器直接打开 /rooms 跳转到登录页（URL 含 /login）。",
+                "probe": "curl -s -o /dev/null -w '%{http_code}' http://localhost:3000/api/rooms",
+                "source": "构想 3. 核心流程「登录 → ...」"
+              },
+              {
+                "id": "AC-1.2",
+                "text": "三类角色登录后看到的功能入口与权限边界不同，权限矩阵如下（接口 × 角色 → 期望返回码）：POST /api/rooms：普通员工 403、行政 201/2xx、主管 403；GET /api/stats/usage：普通员工 403、行政 200、主管 200；GET /api/rooms：三类角色均 200。普通员工无会议室维护与统计入口；行政/前台可见会议室维护与使用情况入口；部门主管可见使用情况入口、无会议室维护入口；越权调用返回 403。",
+                "measure": "用普通员工账号登录后调用 POST /api/rooms 与 GET /api/stats/usage，两次均返回 HTTP 403；用行政账号调用 POST /api/rooms 返回 201/2xx；用主管账号调用 GET /api/stats/usage 返回 200。",
+                "probe": "curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Cookie: session=<staff>' http://localhost:3000/api/rooms",
+                "source": "构想 2. 谁会使用"
+              },
+              {
+                "id": "AC-1.3",
+                "text": "会话在 8 小时无操作后失效（默认值，行业惯例），失效后需重新登录；「无操作」指该会话在 TTL 内未发起任何携带该会话凭证的请求。",
+                "measure": "将测试环境 SESSION_TTL 配为 10 秒，登录后等待 11 秒再调用 GET /api/bookings，返回 HTTP 401；生产配置 SESSION_TTL=28800 可在配置文件中读到。",
+                "probe": "",
+                "source": "assumption：未指定会话时长，按行业惯例默认 8 小时"
+              }
+            ]
+          },
+          {
+            "id": "M2",
+            "name": "会议室维护（行政/前台）",
+            "goal": "行政/前台能新增、修改和停用会议室，员工端只能看到启用状态的会议室。",
+            "priority": "P0",
+            "acceptance": [
+              {
+                "id": "AC-2.1",
+                "text": "行政可新增会议室并填写名称、容纳人数、位置，新增后普通员工可见。",
+                "measure": "以行政账号 POST /api/rooms 提交 {\"name\":\"302 会议室\",\"capacity\":8,\"location\":\"3F\"} 返回 201 且响应含 id；随后以普通员工账号 GET /api/rooms 返回列表中包含 name 为“302 会议室”、capacity 为 8 的条目。",
+                "probe": "",
+                "source": "构想 2. 行政/前台维护会议室列表"
+              },
+              {
+                "id": "AC-2.2",
+                "text": "会议室名称不可重复。",
+                "measure": "对已存在的名称再次 POST /api/rooms，返回 HTTP 409，且 GET /api/rooms 中该名称条目数仍为 1。",
+                "probe": "",
+                "source": "assumption：同名会议室的预约歧义，按惯例禁止重名"
+              },
+              {
+                "id": "AC-2.3",
+                "text": "会议室停用后不再出现在员工可预约列表中，但历史预约记录仍可查询。",
+                "measure": "对某会议室执行停用（PATCH /api/rooms/{id} {\"active\":false} 返回 200）后，GET /api/rooms?active=true 不含该会议室；该会议室历史的 GET /api/bookings?roomId={id} 仍能返回停用前的预约记录，条数大于 0。",
+                "probe": "",
+                "source": "构想 2. 行政/前台维护会议室列表"
+              }
+            ]
+          },
+          {
+            "id": "M3",
+            "name": "空闲查询与预约提交",
+            "goal": "员工可按日期与时间段查看哪些会议室空闲，并提交预约成功后看到自己的预约，全流程在手机和电脑上均可完成。",
+            "priority": "P0",
+            "acceptance": [
+              {
+                "id": "AC-3.1",
+                "text": "按日期与时间段查询空闲只返回该时段未被有效预约占用的启用会议室；响应为会议室列表，每项含 id/name/capacity/location。",
+                "measure": "准备 3 间会议室，为其中 1 间创建次日 10:00-11:00 的预约；调用 GET /api/rooms/availability?date=<次日>&start=10:00&end=11:00 返回的列表长度为 2，且不包含已预占的那间会议室 id。",
+                "probe": "",
+                "source": "构想 1. 能看清哪个会议室空闲、谁订了"
+              },
+              {
+                "id": "AC-3.2",
+                "text": "员工提交预约成功并可在“我的预约”中看到记录，记录包含预约人、会议室、起止时间。",
+                "measure": "以普通员工账号 POST /api/bookings 提交合法时段返回 201，响应含 id/roomId/startAt/endAt/bookerId；随后 GET /api/bookings/mine 返回列表包含该 id，且 bookerId 等于当前登录用户 id。",
+                "probe": "",
+                "source": "构想 3. 提交预约 → 预约成功、支持取消预约并记录预约人"
+              },
+              {
+                "id": "AC-3.3",
+                "text": "时间粒度固定为 30 分钟；单次连续时段上限由配置项 MAX_DURATION_MINUTES 控制（默认 240 分钟，即 4 小时，可在配置文件读取）；不允许跨天预约（endAt 的日期必须等于 startAt 的日期，跨天如 23:00-次日 01:00 返回 400）；非法时间输入被拒绝并给出可读错误。",
+                "measure": "分别提交 endAt<=startAt、startAt=10:10（非 30 分钟整点）、时长超过单一连续时段上限（默认 4 小时）三类请求，均返回 HTTP 400，响应体含可定位的字段错误说明（如 field 与 message 字段非空）。",
+                "probe": "",
+                "source": "assumption：时间粒度与单次时长上限未在构想中明确，按行业惯例取 30 分钟 / 4 小时"
+              },
+              {
+                "id": "AC-3.4",
+                "text": "手机与电脑两档视口都能完整走完“查询空闲 → 选择 → 提交成功”流程且无横向滚动。",
+                "measure": "用 Playwright 分别在 375x667 与 1440x900 视口执行主流程脚本，两档均能到达“预约成功”页面；两档下断言 document.documentElement.scrollWidth <= 视口宽度，且提交按钮在可视区域内可点击。",
+                "probe": "",
+                "source": "构想 4. 手机和电脑都能用"
+              }
+            ]
+          },
+          {
+            "id": "M4",
+            "name": "冲突防护与并发控制",
+            "goal": "同一会议室同一时间段在任何情况下都不会出现两条有效预约，冲突请求被明确拒绝并告知冲突信息。",
+            "priority": "P0",
+            "acceptance": [
+              {
+                "id": "AC-4.1",
+                "text": "对已占用时段的重复预约被拒绝，数据库不产生第二条记录；409 响应体采用统一错误结构 {\"code\":\"BOOKING_CONFLICT\",\"message\":\"...\",\"conflict\":{\"bookingId\":\"...\",\"startAt\":\"...\",\"endAt\":\"...\"}}，其中 conflict.bookingId 为冲突预约 id。",
+                "measure": "先创建会议室 X 的次日 14:00-15:00 预约（201），再提交完全相同会议室与时段的请求，返回 HTTP 409，响应体含冲突预约的起止时间；查询数据库中该会议室该日期的有效预约记录数为 1。",
+                "probe": "curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Cookie: session=<staff>' -d '{\"roomId\":1,\"startAt\":\"2025-01-02T14:00:00+08:00\",\"endAt\":\"2025-01-02T15:00:00+08:00\"}' http://localhost:3000/api/bookings",
+                "source": "构想 4. 同一个会议室同一时间段不能重复预约"
+              },
+              {
+                "id": "AC-4.2",
+                "text": "并发提交同一会议室同一时段时只有一条成功。",
+                "measure": "对同一会议室同一时段同时发起 20 个 POST /api/bookings 请求（如 xargs -P20 或 wrk），统计响应码恰有 1 个 201、19 个 409；随后数据库该会议室该时段有效预约记录数为 1。",
+                "probe": "前置条件：准备 20 个已登录的普通员工账号（user1..user20，均携带有效会话 Cookie/Token），目标会议室 X 与次日 15:00-16:00 时段当前无任何预约。并发方式：用 barrier 同步起跑（如 xargs -P20 配合一个等待文件，或 k6/wrk 的 constant-arrival 同时刻发起），20 个请求的 startAt/endAt/roomId 完全相同，客户端超时设为 10 秒。判定：统计 20 个响应，恰有 1 个 201、19 个 409；若出现 5xx 或超时，视为不通过（不允许重试后计入成功）；随后查询数据库中该会议室该时段 status IN ('booked','checked_in') 的记录数为 1。",
+                "source": "构想 4. 同一个会议室同一时间段不能重复预约（并发场景）"
+              },
+              {
+                "id": "AC-4.3",
+                "text": "重叠时段判定按区间相交语义，相邻不重叠时段允许预约。",
+                "measure": "已有 10:00-11:00 预约时，提交 10:30-11:30 返回 409；提交 11:00-12:00 返回 201。",
+                "probe": "",
+                "source": "assumption：冲突判定按时间区间相交，端到端相邻不算冲突"
+              },
+              {
+                "id": "AC-4.4",
+                "text": "行政/前台可查看冲突列表并处理冲突。冲突列表查询接口为 GET /api/conflicts?date=<日期>，返回该日期内存在重叠的预约对（含各预约 id、roomId、startAt、endAt、bookerId）；在 C1 约束生效的正常数据下该列表应为空，仅当历史数据或约束被绕过（如直接写库、约束上线前的存量数据）存在重叠时返回条目。处理动作包括取消（POST /api/bookings/{id}/cancel）与改期（PATCH /api/bookings/{id}，请求体 {\"startAt\":\"...\",\"endAt\":\"...\"}，改期需重新走冲突校验，冲突时返回 409 且响应体含 conflict.bookingId/startAt/endAt）；取消与改期均写入操作日志（operator_id、action、created_at）。",
+                "measure": "以行政账号对某冲突场景中已有预约执行取消（返回 200）后，原 409 的时段再次提交返回 201；操作日志表中该条记录含操作人 id=行政账号、动作类型与时间戳字段非空。",
+                "probe": "",
+                "source": "构想 2. 行政/前台处理冲突"
+              }
+            ]
+          },
+          {
+            "id": "M5",
+            "name": "取消、签到与自动释放",
+            "goal": "预约可被本人或行政取消并保留记录，到点未签到的预约按默认规则自动释放，时段重新可被预约。",
+            "priority": "P0",
+            "acceptance": [
+              {
+                "id": "AC-5.1",
+                "text": "预约人可取消自己的预约，记录状态变为已取消但记录本身不被删除。",
+                "measure": "对本人预约调用取消接口返回 200；GET /api/bookings/{id} 返回 status=cancelled 且 cancelledBy、cancelledAt 非空；接口 GET /api/bookings/{id} 仍返回 200 而非 404。",
+                "probe": "",
+                "source": "构想 4. 支持取消预约，并记录预约人"
+              },
+              {
+                "id": "AC-5.2",
+                "text": "普通员工不能取消他人预约，行政可取消任意预约。",
+                "measure": "员工 A 的预约由员工 B 调用取消返回 HTTP 403 且状态仍为 booked；同一预约由行政账号调用取消返回 HTTP 200 且状态变为 cancelled。",
+                "probe": "",
+                "source": "assumption：构想未明确越权取消规则，按常规取“本人 + 行政可取消”"
+              },
+              {
+                "id": "AC-5.3",
+                "text": "到点未签到自动释放（默认开启，阈值 AUTO_RELEASE_MINUTES=15 分钟，测试环境可配为 1 分钟）。释放机制：每分钟执行一次的定时任务扫描 status=booked 且 now() > startAt + AUTO_RELEASE_MINUTES 的预约，将其置为 auto_released 并写入 releasedAt；同时在查询/提交预约时做惰性兜底判定（同一判定条件，基准时钟统一为服务端 UTC 时间，按 Asia/Shanghai 解释 startAt）。释放后该时段重新可预约，冲突判定仅统计 status IN ('booked','checked_in') 的记录，auto_released 不占用时段。",
+                "measure": "测试环境将 AUTO_RELEASE_MINUTES 配为 1 分钟，创建 1 条开始时间已到的预约且不签到，等待 90 秒后查询该预约 status=auto_released；再提交同会议室同时段请求返回 201。",
+                "probe": "",
+                "source": "构想 6「不确定超时未签到是否自动释放」——按默认值先实现并纳入验收，取值待确认"
+              },
+              {
+                "id": "AC-5.4",
+                "text": "签到状态机与返回码：仅 status=booked 的预约可签到；开始前（早于 startAt）签到返回 400；超过 startAt+AUTO_RELEASE_MINUTES 后签到返回 409（此时预约已为 auto_released）；对已签到（status=checked_in）的预约重复签到返回 409；对已取消（cancelled）或已释放（auto_released）的预约签到返回 409；签到成功返回 200 且 status 变为 checked_in，之后不再被自动释放。签到窗口为 [startAt, startAt+AUTO_RELEASE_MINUTES]。",
+                "measure": "在开始时间后 1 分钟内调用 POST /api/bookings/{id}/checkin 返回 200，状态变为 checked_in；超过 AUTO_RELEASE_MINUTES 后查询该预约状态仍为 checked_in。",
+                "probe": "验证分三段：①开始时间后 1 分钟内调用 POST /api/bookings/{id}/checkin 返回 200，status 变为 checked_in，超过 AUTO_RELEASE_MINUTES 后查询该预约状态仍为 checked_in（不再被自动释放）；②另建一条预约不签到，等待超过 AUTO_RELEASE_MINUTES（测试环境配 1 分钟，等待 90 秒）后调用 POST /api/bookings/{id}/checkin，返回 HTTP 409，且该预约 status=auto_released、releasedAt 非空；③对已 checked_in 的预约再次签到返回 409，对已 cancelled 的预约签到返回 409，早于 startAt 签到返回 400。",
+                "source": "assumption：构想 3「到点使用」需要一个可观测的签到动作承接"
+              }
+            ]
+          },
+          {
+            "id": "M6",
+            "name": "使用情况查看（部门主管）",
+            "goal": "主管与行政能按日期范围查看各会议室的预约量、实际使用量与未履约情况。",
+            "priority": "P1",
+            "acceptance": [
+              {
+                "id": "AC-6.1",
+                "text": "按日期范围返回每个会议室的预约次数、已签到次数、取消次数、自动释放次数，且与明细数据一致。",
+                "measure": "构造 1 天 4 条预约（2 条 checked_in、1 条 cancelled、1 条 auto_released），调用 GET /api/stats/usage?from=<当日>&to=<当日> 返回该会议室 booked=4、checkedIn=2、cancelled=1、autoReleased=1，逐项与数据库明细计数相等。",
+                "probe": "",
+                "source": "构想 2. 部门主管偶尔查看使用情况、1. 订了没人用"
+              },
+              {
+                "id": "AC-6.2",
+                "text": "普通员工无权访问统计接口。",
+                "measure": "以普通员工账号调用 GET /api/stats/usage 返回 HTTP 403，响应体不含任何统计数字。",
+                "probe": "",
+                "source": "构想 2. 角色区分"
+              }
+            ]
+          }
+        ],
+        "constraints": [
+          {
+            "id": "C1",
+            "text": "同一会议室同一时间段只能存在一条有效预约，由数据库层约束或事务锁保证，不能只依赖前端校验。",
+            "measure": "检查迁移/建表文件中存在针对 (room_id, 时间段) 的排他约束或唯一索引，或在创建预约的事务中显式加锁；并跑 20 并发重复提交测试，成功响应数必须为 1。"
+          },
+          {
+            "id": "C2",
+            "text": "系统统一使用 Asia/Shanghai 时区解释用户输入的时间，避免跨时区歧义。",
+            "measure": "提交 startAt 为 \"2025-01-02T14:00:00+08:00\" 的预约，数据库中存储值与接口返回换算为 +08:00 后小时数均为 14，跑 1 次断言即通过。"
+          },
+          {
+            "id": "C3",
+            "text": "所有预约、取消、签到、停用操作都必须记录操作人（用户 id）和时间戳。",
+            "measure": "对操作日志表执行 SELECT COUNT(*) FROM audit_log WHERE operator_id IS NULL OR created_at IS NULL，结果为 0。"
+          },
+          {
+            "id": "C4",
+            "text": "界面在 375px 宽度及以上的主流浏览器（Chrome/Safari 近两个大版本）可正常完成主流程。",
+            "measure": "Playwright 在 375x667 与 1440x900 两档视口下执行主流程脚本全部通过，且 scrollWidth 不超过视口宽度。"
+          }
+        ],
+        "out_of_scope": [
+          {
+            "id": "OOS1",
+            "text": "视频会议设备控制与联动"
+          },
+          {
+            "id": "OOS2",
+            "text": "复杂多级审批流（本期提交即成功）"
+          },
+          {
+            "id": "OOS3",
+            "text": "外部访客预约"
+          },
+          {
+            "id": "OOS4",
+            "text": "多语言/国际化切换"
+          },
+          {
+            "id": "OOS5",
+            "text": "飞书/企业微信消息提醒（默认本期不做，见 open_questions）"
+          },
+          {
+            "id": "OOS6",
+            "text": "会议室平面图、座位图形化选择、会议纪要、参会人邀请"
+          },
+          {
+            "id": "OOS7",
+            "text": "计费、成本分摊、使用率考核报表导出 Excel"
+          },
+          {
+            "id": "OOS8",
+            "text": "单点登录 SSO 对接（默认本期用内部账号密码登录，见 open_questions）"
+          }
+        ],
+        "open_questions": []
+      }
+    },
+    "created_at": "2026-12-17T21:14:14",
+    "updated_at": "2026-12-17T22:27:30",
+    "revision": 3,
+    "content_hash": "bbb36594dcd5643a3ba55d1176ad257728e8e7cf645c3c44c82bd8fabf104d83"
+  },
+  "SP19": {
+    "id": "SP19",
+    "name": "本地团队任务看板",
+    "summary": "为同一台机器上的小团队提供一个本地运行的 Web 任务看板，支持新增、查看、按状态或负责人筛选、切换完成状态、删除任务，并将数据保存到本地 SQLite，重启服务后不丢失。",
+    "body": "# 本地团队任务看板\n\n为同一台机器上的小团队提供一个本地运行的 Web 任务看板，支持新增、查看、按状态或负责人筛选、切换完成状态、删除任务，并将数据保存到本地 SQLite，重启服务后不丢失。\n\n## 范围与不做的事\n\n- 这次不做：用户注册、登录和权限控制\n- 这次不做：多人实时协作\n- 这次不做：移动端适配\n- 这次不做：消息通知\n- 这次不做：联网调用外部服务\n- 这次不做：部署到公网或局域网供其他机器访问\n- 这次不做：任务编辑、批量操作、数据导入导出\n- 这次不做：用户管理和负责人账号体系\n\n## 模块与验收\n\n### M1 本地启动与直接访问（P0）\n\n目标：在本机执行启动命令后，桌面浏览器打开 localhost 即可看到任务看板，不需要登录。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-1.1 | 执行默认启动命令后，服务在 10 秒内可访问，根路径直接显示任务列表区域和新增任务表单，不出现登录或注册界面。 | 在项目根目录执行 `npm start`；10 秒内执行 `curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/`，输出为 `200`；用无 cookie 的新浏览器配置打开 `http://127.0.0.1:3000/`，页面可见任务列表区域和新增表单，且不存在 `type=password` 的输入框。 | `curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/ | grep -qx 200` | 构想：本地运行、打开就能用；assumption：默认启动命令为 npm start，监听 127.0.0.1:3000 |\n| AC-1.2 | 服务只绑定本机回环地址，不向局域网或公网开放。 | 启动服务后执行 `lsof -iTCP:3000 -sTCP:LISTEN -P -n`，NAME 列只出现 `127.0.0.1:3000`，不出现 `*:3000` 或 `0.0.0.0:3000`；若本机存在局域网 IPv4 地址，执行 `curl -sS --connect-timeout 2 http://<本机局域网IP>:3000/`，命令返回非 0 退出码且无 HTTP 响应。 | — | 构想：只运行在本地，数据只保存在本机 |\n\n### M2 任务创建与字段校验（P0）\n\n目标：通过页面新增任务，标题非空和优先级枚举校验生效，重复提交同一标题的未完成任务时给出提示且不新增，新增后列表自动出现该任务。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-2.1 | 填写标题、负责人、优先级、截止日期、状态后提交，任务写入并出现在列表；负责人与截止日期允许为空，为空时列表对应字段显示为空。 | 打开页面，记录当前列表行数 N；在新增表单中填写 标题=`周报整理`、负责人=`张三`、优先级=`高`、截止日期=`2025-12-31`、状态=`未完成`，点击新增按钮；全程不按 F5，2 秒内列表行数为 N+1，新增行文本同时包含 `周报整理`、`张三`、`高`、`2025-12-31`、`未完成`。 | — | 构想：在页面上新增任务（标题、负责人、优先级、截止日期、状态） |\n| AC-2.2 | 标题为空或仅包含空白字符时拒绝创建，并显示可识别提示。 | 打开新增表单，标题留空后点击新增按钮，列表行数不变且页面出现包含 `标题不能为空` 的提示；再将标题填为三个空格后点击新增按钮，列表行数仍不变且页面再次出现包含 `标题不能为空` 的提示。 | — | 构想：标题不能为空；assumption：提示文案包含 标题不能为空 |\n| AC-2.3 | 优先级只能取高、中、低，非法值不能创建任务；优先级控件采用下拉选择，仅提供高、中、低三项，服务端同样对优先级做枚举校验，绕过前端提交非法值时拒绝创建并返回错误提示。 | 打开新增表单，检查优先级控件的可选项文本集合等于 `高`、`中`、`低` 三项且无其他选项；若实现为文本输入，则填写标题=`非法优先级测试`、优先级=`紧急` 后提交，列表行数不变且页面出现包含 `优先级只能是高/中/低` 的提示。 | `打开新增表单，检查优先级控件的可选项文本集合等于 `高`、`中`、`低` 三项且无其他选项；随后绕过前端直接提交非法值：执行 `curl -sS -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:3000/api/tasks -H 'Content-Type: application/json' -d '{\"title\":\"非法优先级测试\",\"priority\":\"紧急\",\"status\":\"未完成\"}'`，输出为 `400`，响应体包含 `优先级只能是高/中/低`；按 F5 刷新页面，列表行数不变且不出现标题 `非法优先级测试`。` | 构想：优先级只能是高/中/低；assumption：默认使用下拉选择，仅高/中/低 |\n| AC-2.4 | 重复提交同一标题的未完成任务时给出提示，且不新增重复任务；重复判定规则为：去除标题首尾空格后精确匹配、区分大小写，仅检查状态为未完成的任务，已完成任务不参与重复判断。 | 先创建 标题=`对账`、状态=`未完成` 的任务，记录列表行数 N；再次提交 标题=`对账`、状态=`未完成`（负责人可不同），全程不按 F5，列表行数仍为 N，页面出现包含 `已存在同名未完成任务` 的提示。 | `打开页面，记录当前列表行数 N；在新增表单中填写 标题=`对账`、状态=`未完成` 并提交，等待 2 秒后确认列表行数为 N+1；再次在新增表单中填写 标题=`对账`、状态=`未完成`（负责人可不同）并提交，全程不按 F5，等待 2 秒后列表行数仍为 N+1，且页面出现包含 `已存在同名未完成任务` 的提示；再提交 标题=`对账 `（末尾带一个空格）、状态=`未完成`，等待 2 秒后列表行数仍为 N+1 且再次出现该提示。` | 构想：重复提交同一标题的未完成任务时要给出提示；assumption：默认去除标题首尾空格后精确匹配，区分大小写，仅检查状态为未完成的任务 |\n\n### M3 任务列表与筛选（P0）\n\n目标：在列表中查看全部任务的字段，按状态或负责人筛选出对应任务，页面操作后列表自动更新而无需手动刷新；前后端通过 HTTP JSON API 交互：GET /api/tasks 返回任务数组，POST /api/tasks 创建任务，PATCH /api/tasks/:id 更新状态，DELETE /api/tasks/:id 删除任务，错误响应为 {\"error\":\"提示文案\"} 且状态码 400；前端为单页应用，操作后重新 fetch 列表。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-3.1 | 任务列表显示全部任务及其标题、负责人、优先级、截止日期、状态字段；默认按创建时间倒序排列，不分页。 | 创建两条不同任务：标题=`任务A`、负责人=`张三`、优先级=`高`、截止日期=`2025-12-31`、状态=`未完成`；标题=`任务B`、负责人=`李四`、优先级=`低`、截止日期=`2026-01-15`、状态=`已完成`；按 F5 刷新页面后，列表行数为 2，且两行文本分别包含各自的标题、负责人、优先级、截止日期、状态文本。 | `创建两条不同任务：标题=`任务A`、负责人=`张三`、优先级=`高`、截止日期=`2025-12-31`、状态=`未完成`；标题=`任务B`、负责人=`李四`、优先级=`低`、截止日期=`2026-01-15`、状态=`已完成`；按 F5 刷新页面，等待 2 秒后列表行数为 2，且两行文本分别包含各自的标题、负责人、优先级、截止日期、状态文本；再执行 `curl -sS http://127.0.0.1:3000/api/tasks`，返回 JSON 数组长度为 2 且首元素标题为 `任务B`（按创建时间倒序）。` | 构想：在列表中查看全部任务 |\n| AC-3.2 | 按状态筛选后，列表只显示对应状态的任务；状态仅包含未完成与已完成两种，筛选控件提供全部、未完成、已完成三个选项，初始为全部。 | 准备一条状态=`未完成` 和一条状态=`已完成` 的任务；在状态筛选控件选择 `未完成` 并应用，列表行数为 1 且行文本包含 `未完成`、不包含 `已完成`；将筛选改为 `已完成` 并应用，列表行数为 1 且行文本包含 `已完成`、不包含 `未完成`。 | `准备一条状态=`未完成` 和一条状态=`已完成` 的任务；在状态筛选控件选择 `未完成` 并应用，等待 2 秒后列表行数为 1 且行文本包含 `未完成`、不包含 `已完成`；将筛选改为 `已完成` 并应用，等待 2 秒后列表行数为 1 且行文本包含 `已完成`、不包含 `未完成`；检查状态筛选控件可选项文本集合等于 `全部`、`未完成`、`已完成` 三项，初始选中 `全部`。` | 构想：按状态或负责人筛选 |\n| AC-3.3 | 按负责人筛选后，列表只显示对应负责人的任务；负责人筛选为去除首尾空格后精确匹配、区分大小写，负责人为空的任务仅在筛选条件为空时显示。 | 准备负责人=`张三` 和负责人=`李四` 的任务各一条；在负责人筛选输入 `张三` 并应用，列表行数为 1 且该行文本包含 `张三`、不包含 `李四`；清空负责人筛选并应用后，列表行数恢复为筛选前数量。 | — | 构想：按状态或负责人筛选 |\n| AC-3.4 | 页面执行新增、切换状态、删除后无需手动刷新，列表自动反映操作结果；自动更新机制为当前页面在操作回调中重新 fetch 列表，不要求跨标签页或多客户端实时同步。 | 在页面连续执行三次操作：新增一条任务，观察 2 秒内列表行数加 1；点击该任务的状态切换按钮，观察 2 秒内该行状态文本改变；点击该任务删除按钮，观察 2 秒内列表行数减 1。全程不按 F5 且不使用浏览器刷新按钮。 | — | 构想：页面操作后无需手动刷新列表 |\n\n### M4 完成状态切换（P0）\n\n目标：点击任务行按钮可在未完成与已完成之间切换，并自动更新列表和持久化状态。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-4.1 | 点击按钮将未完成任务切换为已完成，再次点击可切回未完成；将已完成任务切回未完成时，若已存在同名未完成任务，则拒绝切换并提示 `已存在同名未完成任务`，状态保持已完成。 | 创建一条状态=`未完成` 的任务，记录该行状态文本为 `未完成`；点击该行按钮 `标记完成`，不按 F5，2 秒内该行状态文本变为 `已完成`，按钮文本变为 `标记未完成`；再点击该按钮，2 秒内状态文本回到 `未完成`。 | `创建一条状态=`未完成` 的任务，记录该行状态文本为 `未完成`；点击该行按钮 `标记完成`，不按 F5，2 秒内该行状态文本变为 `已完成`，按钮文本变为 `标记未完成`；再点击该按钮，2 秒内状态文本回到 `未完成`。随后构造同名冲突：创建标题=`冲突任务`、状态=`未完成` 的任务并点击 `标记完成` 使其变为 `已完成`；再创建标题=`冲突任务`、状态=`未完成` 的任务；点击已完成那条的 `标记未完成` 按钮，不按 F5，2 秒内页面出现包含 `已存在同名未完成任务` 的提示，该行状态文本仍为 `已完成`，按 F5 刷新后仍为 `已完成`。` | 构想：点击按钮切换任务的完成状态；assumption：按钮文案为 标记完成/标记未完成 |\n| AC-4.2 | 状态切换后按 F5 刷新页面，切换结果仍保持。 | 将一条任务切换为 `已完成`，按 F5 刷新页面，该行状态文本仍为 `已完成`；再切换为 `未完成`，按 F5 刷新页面，该行状态文本仍为 `未完成`。 | `将一条任务切换为 `已完成`，等待 2 秒后按 F5 刷新页面，等待 2 秒后该行状态文本仍为 `已完成`；再切换为 `未完成`，等待 2 秒后按 F5 刷新页面，等待 2 秒后该行状态文本仍为 `未完成`；同时执行 `curl -sS http://127.0.0.1:3000/api/tasks`，返回 JSON 中该任务 status 字段与页面显示一致。` | 构想：任务数据保存到本地 SQLite，重启服务后数据不丢失 |\n\n### M5 删除任务（P0）\n\n目标：点击删除按钮后任务从列表和本地数据库中移除，列表自动更新。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-5.1 | 点击删除按钮后任务立即从列表消失，不要求二次确认；刷新页面后仍不出现。 | 创建标题=`待删除任务` 的任务，记录列表行数 N；点击该行删除按钮；若页面出现确认按钮，再点击确认；不按 F5，2 秒内列表行数变为 N-1 且列表不再出现标题 `待删除任务`；按 F5 刷新页面后，列表行数仍为 N-1 且仍不出现标题 `待删除任务`。 | `创建标题=`待删除任务` 的任务，记录列表行数 N；点击该行删除按钮，不点击任何确认按钮；不按 F5，2 秒内列表行数变为 N-1 且列表不再出现标题 `待删除任务`；按 F5 刷新页面后，列表行数仍为 N-1 且仍不出现标题 `待删除任务`。` | 构想：删除任务；assumption：默认不要求二次确认，若实现确认则点击确认 |\n\n### M6 本地 SQLite 持久化（P0）\n\n目标：任务数据写入本机 SQLite 数据库文件，服务重启后数据保留，运行期间不向外部网络保存数据。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-6.1 | 新增任务后数据写入本地 SQLite 数据库文件；tasks 表结构为 id INTEGER PRIMARY KEY AUTOINCREMENT、title TEXT NOT NULL、assignee TEXT、priority TEXT NOT NULL、due_date TEXT、status TEXT NOT NULL，其中 assignee 与 due_date 允许为 NULL。 | 执行一次新增任务后等待 1 秒，检查项目目录下 `data/tasks.db` 存在且文件大小大于 0；执行 `sqlite3 data/tasks.db 'PRAGMA integrity_check;'`，输出为 `ok`。 | `test -s data/tasks.db && sqlite3 data/tasks.db 'PRAGMA integrity_check;' | grep -qx ok` | 构想：任务数据保存到本地 SQLite 数据库；assumption：默认数据库路径为 data/tasks.db |\n| AC-6.2 | 停止并重启服务后，已创建任务仍存在于页面和数据库中。 | 创建标题=`重启保留` 的任务，记录列表行数 N；停止服务进程后重新执行 `npm start`，等待 10 秒内 `curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/` 输出 `200`；按 F5 刷新页面，列表行数仍为 N 且存在标题 `重启保留` 的行。 | — | 构想：重启服务后数据不丢失 |\n| AC-6.3 | 运行期间数据只保存在本机，不向非本机地址建立外部数据连接。 | 执行新增、筛选、删除操作期间，取服务进程 PID 后执行 `lsof -iTCP -sTCP:ESTABLISHED -P -n -p <服务PID>`，输出中远端地址列不含非 `127.0.0.1` 的地址；同时 `data/tasks.db` 位于项目本机目录。 | — | 构想：只运行在本地，数据只保存在本机 |\n\n## 全局约束\n\n- C1：服务只监听本机回环地址，不向局域网或公网开放访问。（验证：启动服务后执行 `lsof -iTCP:3000 -sTCP:LISTEN -P -n`，输出只含 `127.0.0.1:3000`，不含 `*:3000` 或 `0.0.0.0:3000`。）\n- C2：运行期间不调用外部网络服务。（验证：执行新增、筛选、删除操作期间，服务进程的 `lsof -iTCP -sTCP:ESTABLISHED -P -n -p <服务PID>` 输出中远端地址均为 `127.0.0.1` 或无输出。）\n- C3：任务数据只写入本机 SQLite 文件，不写入外部存储。（验证：执行新增后 `data/tasks.db` 存在且 `sqlite3 data/tasks.db 'PRAGMA integrity_check;'` 输出 `ok`；项目运行期间无其他数据库连接配置。）\n\n## 已确定的决策\n\n- 截止日期是否必填？ → 可空（人工，23:02:30）\n- 负责人是否必填？ → 可空（人工，23:02:30）\n- 重复未完成任务的标题匹配规则是什么？ → 去除标题首尾空格后精确匹配，区分大小写，仅检查未完成状态（人工，23:02:30）\n- 优先级控件采用下拉选择还是文本输入后校验？ → 下拉选择，仅高/中/低三项（人工，23:02:30）\n- 任务状态是否只包含未完成和已完成？ → 仅未完成/已完成（人工，23:02:30）\n- 删除任务是否需要二次确认？ → 不确认，直接删除（人工，23:02:30）\n- 默认数据库路径和监听端口是否采用 data/tasks.db 与 127.0.0.1:3000？ → 采用 data/tasks.db 与 127.0.0.1:3000（人工，23:02:30）\n- 本次是否需要任务编辑功能？ → 不做任务编辑（人工，23:02:30）\n- 冷读：条款正文写“点击删除按钮后任务立即从列表消失，不要求二次确认”，验证步骤却写“若页面出现确认按钮，再点击确认”。这与 M5 目标“点击删除按钮后任务从列表和本地数据库中移除”以及 Q6 待确认项（不确认直接删除 / 弹窗确认后删除）并存，执行者无法确定“不要求二次确认”是硬性约束还是允许实现确认弹窗；若实现带确认弹窗，按正文“立即消失”判定会失败，按验证步骤判定则通过，结论取决于实现而非条款 → 二选一并写死：若按 Q6 默认“不确认直接删除”，验证改为——点击删除按钮后 2 秒内列表行数变为 N-1 且不出现标题 `待删除任务`，并断言页面未出现任何确认按钮/对话框（可用 `document.querySelectorAll('button')` 文本集合不含 `确认`/`确定`）；若允许确认，则删除正文中“（人工，23:02:42）\n\n## 这份文档是怎么来的\n\n- 机器门禁：通过（无未关闭阻断批注；16 条验收都有可执行验证方式；无待确认问题）\n- 机器门禁只保证「能实施、能验收」，不保证业务判断正确；业务正确性由上面「已确定的决策」和批注记录里的人签字负责。\n- 版本：v1",
+    "modules": [
+      {
+        "id": "M1",
+        "name": "本地启动与直接访问",
+        "goal": "在本机执行启动命令后，桌面浏览器打开 localhost 即可看到任务看板，不需要登录。",
+        "priority": "P0",
+        "acceptance": [
+          "执行默认启动命令后，服务在 10 秒内可访问，根路径直接显示任务列表区域和新增任务表单，不出现登录或注册界面。；验证：在项目根目录执行 `npm start`；10 秒内执行 `curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/`，输出为 `200`；用无 cookie 的新浏览器配置打开 `http://127.0.0.1:3000/`，页面可见任务列表区域和新增表单，且不存在 `type=password` 的输入框。",
+          "服务只绑定本机回环地址，不向局域网或公网开放。；验证：启动服务后执行 `lsof -iTCP:3000 -sTCP:LISTEN -P -n`，NAME 列只出现 `127.0.0.1:3000`，不出现 `*:3000` 或 `0.0.0.0:3000`；若本机存在局域网 IPv4 地址，执行 `curl -sS --connect-timeout 2 http://<本机局域网IP>:3000/`，命令返回非 0 退出码且无 HTTP 响应。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M2",
+        "name": "任务创建与字段校验",
+        "goal": "通过页面新增任务，标题非空和优先级枚举校验生效，重复提交同一标题的未完成任务时给出提示且不新增，新增后列表自动出现该任务。",
+        "priority": "P0",
+        "acceptance": [
+          "填写标题、负责人、优先级、截止日期、状态后提交，任务写入并出现在列表；负责人与截止日期允许为空，为空时列表对应字段显示为空。；验证：打开页面，记录当前列表行数 N；在新增表单中填写 标题=`周报整理`、负责人=`张三`、优先级=`高`、截止日期=`2025-12-31`、状态=`未完成`，点击新增按钮；全程不按 F5，2 秒内列表行数为 N+1，新增行文本同时包含 `周报整理`、`张三`、`高`、`2025-12-31`、`未完成`。",
+          "标题为空或仅包含空白字符时拒绝创建，并显示可识别提示。；验证：打开新增表单，标题留空后点击新增按钮，列表行数不变且页面出现包含 `标题不能为空` 的提示；再将标题填为三个空格后点击新增按钮，列表行数仍不变且页面再次出现包含 `标题不能为空` 的提示。",
+          "优先级只能取高、中、低，非法值不能创建任务；优先级控件采用下拉选择，仅提供高、中、低三项，服务端同样对优先级做枚举校验，绕过前端提交非法值时拒绝创建并返回错误提示。；验证：打开新增表单，检查优先级控件的可选项文本集合等于 `高`、`中`、`低` 三项且无其他选项；若实现为文本输入，则填写标题=`非法优先级测试`、优先级=`紧急` 后提交，列表行数不变且页面出现包含 `优先级只能是高/中/低` 的提示。",
+          "重复提交同一标题的未完成任务时给出提示，且不新增重复任务；重复判定规则为：去除标题首尾空格后精确匹配、区分大小写，仅检查状态为未完成的任务，已完成任务不参与重复判断。；验证：先创建 标题=`对账`、状态=`未完成` 的任务，记录列表行数 N；再次提交 标题=`对账`、状态=`未完成`（负责人可不同），全程不按 F5，列表行数仍为 N，页面出现包含 `已存在同名未完成任务` 的提示。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M3",
+        "name": "任务列表与筛选",
+        "goal": "在列表中查看全部任务的字段，按状态或负责人筛选出对应任务，页面操作后列表自动更新而无需手动刷新；前后端通过 HTTP JSON API 交互：GET /api/tasks 返回任务数组，POST /api/tasks 创建任务，PATCH /api/tasks/:id 更新状态，DELETE /api/tasks/:id 删除任务，错误响应为 {\"error\":\"提示文案\"} 且状态码 400；前",
+        "priority": "P0",
+        "acceptance": [
+          "任务列表显示全部任务及其标题、负责人、优先级、截止日期、状态字段；默认按创建时间倒序排列，不分页。；验证：创建两条不同任务：标题=`任务A`、负责人=`张三`、优先级=`高`、截止日期=`2025-12-31`、状态=`未完成`；标题=`任务B`、负责人=`李四`、优先级=`低`、截止日期=`2026-01-15`、状态=`已完成`；按 F5 刷新页面后，列表行数为 2，且两行文本分别包含各自的标题、负责人、优先级、截止日期、状态文本。",
+          "按状态筛选后，列表只显示对应状态的任务；状态仅包含未完成与已完成两种，筛选控件提供全部、未完成、已完成三个选项，初始为全部。；验证：准备一条状态=`未完成` 和一条状态=`已完成` 的任务；在状态筛选控件选择 `未完成` 并应用，列表行数为 1 且行文本包含 `未完成`、不包含 `已完成`；将筛选改为 `已完成` 并应用，列表行数为 1 且行文本包含 `已完成`、不包含 `未完成`。",
+          "按负责人筛选后，列表只显示对应负责人的任务；负责人筛选为去除首尾空格后精确匹配、区分大小写，负责人为空的任务仅在筛选条件为空时显示。；验证：准备负责人=`张三` 和负责人=`李四` 的任务各一条；在负责人筛选输入 `张三` 并应用，列表行数为 1 且该行文本包含 `张三`、不包含 `李四`；清空负责人筛选并应用后，列表行数恢复为筛选前数量。",
+          "页面执行新增、切换状态、删除后无需手动刷新，列表自动反映操作结果；自动更新机制为当前页面在操作回调中重新 fetch 列表，不要求跨标签页或多客户端实时同步。；验证：在页面连续执行三次操作：新增一条任务，观察 2 秒内列表行数加 1；点击该任务的状态切换按钮，观察 2 秒内该行状态文本改变；点击该任务删除按钮，观察 2 秒内列表行数减 1。全程不按 F5 且不使用浏览器刷新按钮。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M4",
+        "name": "完成状态切换",
+        "goal": "点击任务行按钮可在未完成与已完成之间切换，并自动更新列表和持久化状态。",
+        "priority": "P0",
+        "acceptance": [
+          "点击按钮将未完成任务切换为已完成，再次点击可切回未完成；将已完成任务切回未完成时，若已存在同名未完成任务，则拒绝切换并提示 `已存在同名未完成任务`，状态保持已完成。；验证：创建一条状态=`未完成` 的任务，记录该行状态文本为 `未完成`；点击该行按钮 `标记完成`，不按 F5，2 秒内该行状态文本变为 `已完成`，按钮文本变为 `标记未完成`；再点击该按钮，2 秒内状态文本回到 `未完成`。",
+          "状态切换后按 F5 刷新页面，切换结果仍保持。；验证：将一条任务切换为 `已完成`，按 F5 刷新页面，该行状态文本仍为 `已完成`；再切换为 `未完成`，按 F5 刷新页面，该行状态文本仍为 `未完成`。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M5",
+        "name": "删除任务",
+        "goal": "点击删除按钮后任务从列表和本地数据库中移除，列表自动更新。",
+        "priority": "P0",
+        "acceptance": [
+          "点击删除按钮后任务立即从列表消失，不要求二次确认；刷新页面后仍不出现。；验证：创建标题=`待删除任务` 的任务，记录列表行数 N；点击该行删除按钮；若页面出现确认按钮，再点击确认；不按 F5，2 秒内列表行数变为 N-1 且列表不再出现标题 `待删除任务`；按 F5 刷新页面后，列表行数仍为 N-1 且仍不出现标题 `待删除任务`。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M6",
+        "name": "本地 SQLite 持久化",
+        "goal": "任务数据写入本机 SQLite 数据库文件，服务重启后数据保留，运行期间不向外部网络保存数据。",
+        "priority": "P0",
+        "acceptance": [
+          "新增任务后数据写入本地 SQLite 数据库文件；tasks 表结构为 id INTEGER PRIMARY KEY AUTOINCREMENT、title TEXT NOT NULL、assignee TEXT、priority TEXT NOT NULL、due_date TEXT、status TEXT NOT NULL，其中 assignee 与 due_date 允许为 NULL。；验证：执行一次新增任务后等待 1 秒，检查项目目录下 `data/tasks.db` 存在且文件大小大于 0；执行 `sqlite3 data/tasks.db 'PRAGMA integrity_che",
+          "停止并重启服务后，已创建任务仍存在于页面和数据库中。；验证：创建标题=`重启保留` 的任务，记录列表行数 N；停止服务进程后重新执行 `npm start`，等待 10 秒内 `curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/` 输出 `200`；按 F5 刷新页面，列表行数仍为 N 且存在标题 `重启保留` 的行。",
+          "运行期间数据只保存在本机，不向非本机地址建立外部数据连接。；验证：执行新增、筛选、删除操作期间，取服务进程 PID 后执行 `lsof -iTCP -sTCP:ESTABLISHED -P -n -p <服务PID>`，输出中远端地址列不含非 `127.0.0.1` 的地址；同时 `data/tasks.db` 位于项目本机目录。"
+        ],
+        "deps": []
+      }
+    ],
+    "constraints": [
+      "服务只监听本机回环地址，不向局域网或公网开放访问。（验证：启动服务后执行 `lsof -iTCP:3000 -sTCP:LISTEN -P -n`，输出只含 `127.0.0.1:3000`，不含 `*:3000` 或 `0.0.0.0:3000`。）",
+      "运行期间不调用外部网络服务。（验证：执行新增、筛选、删除操作期间，服务进程的 `lsof -iTCP -sTCP:ESTABLISHED -P -n -p <服务PID>` 输出中远端地址均为 `127.0.0.1` 或无输出。）",
+      "任务数据只写入本机 SQLite 文件，不写入外部存储。（验证：执行新增后 `data/tasks.db` 存在且 `sqlite3 data/tasks.db 'PRAGMA integrity_check;'` 输出 `ok`；项目运行期间无其他数据库连接配置。）"
+    ],
+    "requirements": {
+      "status": "frozen",
+      "version": 1,
+      "gate": "machine_precheck",
+      "frozen_at": "2026-12-17 23:02:42",
+      "frozen_by": "AI 讨论 + 人工决策",
+      "decisions": [
+        {
+          "id": "D1",
+          "question": "截止日期是否必填？",
+          "choice": "可空",
+          "by": "人工",
+          "at": "23:02:30",
+          "note": "按建议默认值接受"
+        },
+        {
+          "id": "D2",
+          "question": "负责人是否必填？",
+          "choice": "可空",
+          "by": "人工",
+          "at": "23:02:30",
+          "note": "按建议默认值接受"
+        },
+        {
+          "id": "D3",
+          "question": "重复未完成任务的标题匹配规则是什么？",
+          "choice": "去除标题首尾空格后精确匹配，区分大小写，仅检查未完成状态",
+          "by": "人工",
+          "at": "23:02:30",
+          "note": "按建议默认值接受"
+        },
+        {
+          "id": "D4",
+          "question": "优先级控件采用下拉选择还是文本输入后校验？",
+          "choice": "下拉选择，仅高/中/低三项",
+          "by": "人工",
+          "at": "23:02:30",
+          "note": "按建议默认值接受"
+        },
+        {
+          "id": "D5",
+          "question": "任务状态是否只包含未完成和已完成？",
+          "choice": "仅未完成/已完成",
+          "by": "人工",
+          "at": "23:02:30",
+          "note": "按建议默认值接受"
+        },
+        {
+          "id": "D6",
+          "question": "删除任务是否需要二次确认？",
+          "choice": "不确认，直接删除",
+          "by": "人工",
+          "at": "23:02:30",
+          "note": "按建议默认值接受"
+        },
+        {
+          "id": "D7",
+          "question": "默认数据库路径和监听端口是否采用 data/tasks.db 与 127.0.0.1:3000？",
+          "choice": "采用 data/tasks.db 与 127.0.0.1:3000",
+          "by": "人工",
+          "at": "23:02:30",
+          "note": "按建议默认值接受"
+        },
+        {
+          "id": "D8",
+          "question": "本次是否需要任务编辑功能？",
+          "choice": "不做任务编辑",
+          "by": "人工",
+          "at": "23:02:30",
+          "note": "按建议默认值接受"
+        },
+        {
+          "id": "D9",
+          "question": "冷读：条款正文写“点击删除按钮后任务立即从列表消失，不要求二次确认”，验证步骤却写“若页面出现确认按钮，再点击确认”。这与 M5 目标“点击删除按钮后任务从列表和本地数据库中移除”以及 Q6 待确认项（不确认直接删除 / 弹窗确认后删除）并存，执行者无法确定“不要求二次确认”是硬性约束还是允许实现确认弹窗；若实现带确认弹窗，按正文“立即消失”判定会失败，按验证步骤判定则通过，结论取决于实现而非条款",
+          "choice": "二选一并写死：若按 Q6 默认“不确认直接删除”，验证改为——点击删除按钮后 2 秒内列表行数变为 N-1 且不出现标题 `待删除任务`，并断言页面未出现任何确认按钮/对话框（可用 `document.querySelectorAll('button')` 文本集合不含 `确认`/`确定`）；若允许确认，则删除正文中“",
+          "by": "人工",
+          "at": "23:02:42",
+          "note": ""
+        }
+      ],
+      "acceptance_total": 16,
+      "gate_counts": {
+        "open_blocking": 0,
+        "acceptance_total": 16,
+        "acceptance_bad": 0,
+        "open_questions": 0
+      },
+      "reopen_history": [],
+      "reopened_at": "",
+      "edited_at": "",
+      "draft": {
+        "name": "本地团队任务看板",
+        "summary": "为同一台机器上的小团队提供一个本地运行的 Web 任务看板，支持新增、查看、按状态或负责人筛选、切换完成状态、删除任务，并将数据保存到本地 SQLite，重启服务后不丢失。",
+        "modules": [
+          {
+            "id": "M1",
+            "name": "本地启动与直接访问",
+            "goal": "在本机执行启动命令后，桌面浏览器打开 localhost 即可看到任务看板，不需要登录。",
+            "priority": "P0",
+            "acceptance": [
+              {
+                "id": "AC-1.1",
+                "text": "执行默认启动命令后，服务在 10 秒内可访问，根路径直接显示任务列表区域和新增任务表单，不出现登录或注册界面。",
+                "measure": "在项目根目录执行 `npm start`；10 秒内执行 `curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/`，输出为 `200`；用无 cookie 的新浏览器配置打开 `http://127.0.0.1:3000/`，页面可见任务列表区域和新增表单，且不存在 `type=password` 的输入框。",
+                "probe": "curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/ | grep -qx 200",
+                "source": "构想：本地运行、打开就能用；assumption：默认启动命令为 npm start，监听 127.0.0.1:3000"
+              },
+              {
+                "id": "AC-1.2",
+                "text": "服务只绑定本机回环地址，不向局域网或公网开放。",
+                "measure": "启动服务后执行 `lsof -iTCP:3000 -sTCP:LISTEN -P -n`，NAME 列只出现 `127.0.0.1:3000`，不出现 `*:3000` 或 `0.0.0.0:3000`；若本机存在局域网 IPv4 地址，执行 `curl -sS --connect-timeout 2 http://<本机局域网IP>:3000/`，命令返回非 0 退出码且无 HTTP 响应。",
+                "probe": "",
+                "source": "构想：只运行在本地，数据只保存在本机"
+              }
+            ]
+          },
+          {
+            "id": "M2",
+            "name": "任务创建与字段校验",
+            "goal": "通过页面新增任务，标题非空和优先级枚举校验生效，重复提交同一标题的未完成任务时给出提示且不新增，新增后列表自动出现该任务。",
+            "priority": "P0",
+            "acceptance": [
+              {
+                "id": "AC-2.1",
+                "text": "填写标题、负责人、优先级、截止日期、状态后提交，任务写入并出现在列表；负责人与截止日期允许为空，为空时列表对应字段显示为空。",
+                "measure": "打开页面，记录当前列表行数 N；在新增表单中填写 标题=`周报整理`、负责人=`张三`、优先级=`高`、截止日期=`2025-12-31`、状态=`未完成`，点击新增按钮；全程不按 F5，2 秒内列表行数为 N+1，新增行文本同时包含 `周报整理`、`张三`、`高`、`2025-12-31`、`未完成`。",
+                "probe": "",
+                "source": "构想：在页面上新增任务（标题、负责人、优先级、截止日期、状态）"
+              },
+              {
+                "id": "AC-2.2",
+                "text": "标题为空或仅包含空白字符时拒绝创建，并显示可识别提示。",
+                "measure": "打开新增表单，标题留空后点击新增按钮，列表行数不变且页面出现包含 `标题不能为空` 的提示；再将标题填为三个空格后点击新增按钮，列表行数仍不变且页面再次出现包含 `标题不能为空` 的提示。",
+                "probe": "",
+                "source": "构想：标题不能为空；assumption：提示文案包含 标题不能为空"
+              },
+              {
+                "id": "AC-2.3",
+                "text": "优先级只能取高、中、低，非法值不能创建任务；优先级控件采用下拉选择，仅提供高、中、低三项，服务端同样对优先级做枚举校验，绕过前端提交非法值时拒绝创建并返回错误提示。",
+                "measure": "打开新增表单，检查优先级控件的可选项文本集合等于 `高`、`中`、`低` 三项且无其他选项；若实现为文本输入，则填写标题=`非法优先级测试`、优先级=`紧急` 后提交，列表行数不变且页面出现包含 `优先级只能是高/中/低` 的提示。",
+                "probe": "打开新增表单，检查优先级控件的可选项文本集合等于 `高`、`中`、`低` 三项且无其他选项；随后绕过前端直接提交非法值：执行 `curl -sS -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:3000/api/tasks -H 'Content-Type: application/json' -d '{\"title\":\"非法优先级测试\",\"priority\":\"紧急\",\"status\":\"未完成\"}'`，输出为 `400`，响应体包含 `优先级只能是高/中/低`；按 F5 刷新页面，列表行数不变且不出现标题 `非法优先级测试`。",
+                "source": "构想：优先级只能是高/中/低；assumption：默认使用下拉选择，仅高/中/低"
+              },
+              {
+                "id": "AC-2.4",
+                "text": "重复提交同一标题的未完成任务时给出提示，且不新增重复任务；重复判定规则为：去除标题首尾空格后精确匹配、区分大小写，仅检查状态为未完成的任务，已完成任务不参与重复判断。",
+                "measure": "先创建 标题=`对账`、状态=`未完成` 的任务，记录列表行数 N；再次提交 标题=`对账`、状态=`未完成`（负责人可不同），全程不按 F5，列表行数仍为 N，页面出现包含 `已存在同名未完成任务` 的提示。",
+                "probe": "打开页面，记录当前列表行数 N；在新增表单中填写 标题=`对账`、状态=`未完成` 并提交，等待 2 秒后确认列表行数为 N+1；再次在新增表单中填写 标题=`对账`、状态=`未完成`（负责人可不同）并提交，全程不按 F5，等待 2 秒后列表行数仍为 N+1，且页面出现包含 `已存在同名未完成任务` 的提示；再提交 标题=`对账 `（末尾带一个空格）、状态=`未完成`，等待 2 秒后列表行数仍为 N+1 且再次出现该提示。",
+                "source": "构想：重复提交同一标题的未完成任务时要给出提示；assumption：默认去除标题首尾空格后精确匹配，区分大小写，仅检查状态为未完成的任务"
+              }
+            ]
+          },
+          {
+            "id": "M3",
+            "name": "任务列表与筛选",
+            "goal": "在列表中查看全部任务的字段，按状态或负责人筛选出对应任务，页面操作后列表自动更新而无需手动刷新；前后端通过 HTTP JSON API 交互：GET /api/tasks 返回任务数组，POST /api/tasks 创建任务，PATCH /api/tasks/:id 更新状态，DELETE /api/tasks/:id 删除任务，错误响应为 {\"error\":\"提示文案\"} 且状态码 400；前端为单页应用，操作后重新 fetch 列表。",
+            "priority": "P0",
+            "acceptance": [
+              {
+                "id": "AC-3.1",
+                "text": "任务列表显示全部任务及其标题、负责人、优先级、截止日期、状态字段；默认按创建时间倒序排列，不分页。",
+                "measure": "创建两条不同任务：标题=`任务A`、负责人=`张三`、优先级=`高`、截止日期=`2025-12-31`、状态=`未完成`；标题=`任务B`、负责人=`李四`、优先级=`低`、截止日期=`2026-01-15`、状态=`已完成`；按 F5 刷新页面后，列表行数为 2，且两行文本分别包含各自的标题、负责人、优先级、截止日期、状态文本。",
+                "probe": "创建两条不同任务：标题=`任务A`、负责人=`张三`、优先级=`高`、截止日期=`2025-12-31`、状态=`未完成`；标题=`任务B`、负责人=`李四`、优先级=`低`、截止日期=`2026-01-15`、状态=`已完成`；按 F5 刷新页面，等待 2 秒后列表行数为 2，且两行文本分别包含各自的标题、负责人、优先级、截止日期、状态文本；再执行 `curl -sS http://127.0.0.1:3000/api/tasks`，返回 JSON 数组长度为 2 且首元素标题为 `任务B`（按创建时间倒序）。",
+                "source": "构想：在列表中查看全部任务"
+              },
+              {
+                "id": "AC-3.2",
+                "text": "按状态筛选后，列表只显示对应状态的任务；状态仅包含未完成与已完成两种，筛选控件提供全部、未完成、已完成三个选项，初始为全部。",
+                "measure": "准备一条状态=`未完成` 和一条状态=`已完成` 的任务；在状态筛选控件选择 `未完成` 并应用，列表行数为 1 且行文本包含 `未完成`、不包含 `已完成`；将筛选改为 `已完成` 并应用，列表行数为 1 且行文本包含 `已完成`、不包含 `未完成`。",
+                "probe": "准备一条状态=`未完成` 和一条状态=`已完成` 的任务；在状态筛选控件选择 `未完成` 并应用，等待 2 秒后列表行数为 1 且行文本包含 `未完成`、不包含 `已完成`；将筛选改为 `已完成` 并应用，等待 2 秒后列表行数为 1 且行文本包含 `已完成`、不包含 `未完成`；检查状态筛选控件可选项文本集合等于 `全部`、`未完成`、`已完成` 三项，初始选中 `全部`。",
+                "source": "构想：按状态或负责人筛选"
+              },
+              {
+                "id": "AC-3.3",
+                "text": "按负责人筛选后，列表只显示对应负责人的任务；负责人筛选为去除首尾空格后精确匹配、区分大小写，负责人为空的任务仅在筛选条件为空时显示。",
+                "measure": "准备负责人=`张三` 和负责人=`李四` 的任务各一条；在负责人筛选输入 `张三` 并应用，列表行数为 1 且该行文本包含 `张三`、不包含 `李四`；清空负责人筛选并应用后，列表行数恢复为筛选前数量。",
+                "probe": "",
+                "source": "构想：按状态或负责人筛选"
+              },
+              {
+                "id": "AC-3.4",
+                "text": "页面执行新增、切换状态、删除后无需手动刷新，列表自动反映操作结果；自动更新机制为当前页面在操作回调中重新 fetch 列表，不要求跨标签页或多客户端实时同步。",
+                "measure": "在页面连续执行三次操作：新增一条任务，观察 2 秒内列表行数加 1；点击该任务的状态切换按钮，观察 2 秒内该行状态文本改变；点击该任务删除按钮，观察 2 秒内列表行数减 1。全程不按 F5 且不使用浏览器刷新按钮。",
+                "probe": "",
+                "source": "构想：页面操作后无需手动刷新列表"
+              }
+            ]
+          },
+          {
+            "id": "M4",
+            "name": "完成状态切换",
+            "goal": "点击任务行按钮可在未完成与已完成之间切换，并自动更新列表和持久化状态。",
+            "priority": "P0",
+            "acceptance": [
+              {
+                "id": "AC-4.1",
+                "text": "点击按钮将未完成任务切换为已完成，再次点击可切回未完成；将已完成任务切回未完成时，若已存在同名未完成任务，则拒绝切换并提示 `已存在同名未完成任务`，状态保持已完成。",
+                "measure": "创建一条状态=`未完成` 的任务，记录该行状态文本为 `未完成`；点击该行按钮 `标记完成`，不按 F5，2 秒内该行状态文本变为 `已完成`，按钮文本变为 `标记未完成`；再点击该按钮，2 秒内状态文本回到 `未完成`。",
+                "probe": "创建一条状态=`未完成` 的任务，记录该行状态文本为 `未完成`；点击该行按钮 `标记完成`，不按 F5，2 秒内该行状态文本变为 `已完成`，按钮文本变为 `标记未完成`；再点击该按钮，2 秒内状态文本回到 `未完成`。随后构造同名冲突：创建标题=`冲突任务`、状态=`未完成` 的任务并点击 `标记完成` 使其变为 `已完成`；再创建标题=`冲突任务`、状态=`未完成` 的任务；点击已完成那条的 `标记未完成` 按钮，不按 F5，2 秒内页面出现包含 `已存在同名未完成任务` 的提示，该行状态文本仍为 `已完成`，按 F5 刷新后仍为 `已完成`。",
+                "source": "构想：点击按钮切换任务的完成状态；assumption：按钮文案为 标记完成/标记未完成"
+              },
+              {
+                "id": "AC-4.2",
+                "text": "状态切换后按 F5 刷新页面，切换结果仍保持。",
+                "measure": "将一条任务切换为 `已完成`，按 F5 刷新页面，该行状态文本仍为 `已完成`；再切换为 `未完成`，按 F5 刷新页面，该行状态文本仍为 `未完成`。",
+                "probe": "将一条任务切换为 `已完成`，等待 2 秒后按 F5 刷新页面，等待 2 秒后该行状态文本仍为 `已完成`；再切换为 `未完成`，等待 2 秒后按 F5 刷新页面，等待 2 秒后该行状态文本仍为 `未完成`；同时执行 `curl -sS http://127.0.0.1:3000/api/tasks`，返回 JSON 中该任务 status 字段与页面显示一致。",
+                "source": "构想：任务数据保存到本地 SQLite，重启服务后数据不丢失"
+              }
+            ]
+          },
+          {
+            "id": "M5",
+            "name": "删除任务",
+            "goal": "点击删除按钮后任务从列表和本地数据库中移除，列表自动更新。",
+            "priority": "P0",
+            "acceptance": [
+              {
+                "id": "AC-5.1",
+                "text": "点击删除按钮后任务立即从列表消失，不要求二次确认；刷新页面后仍不出现。",
+                "measure": "创建标题=`待删除任务` 的任务，记录列表行数 N；点击该行删除按钮；若页面出现确认按钮，再点击确认；不按 F5，2 秒内列表行数变为 N-1 且列表不再出现标题 `待删除任务`；按 F5 刷新页面后，列表行数仍为 N-1 且仍不出现标题 `待删除任务`。",
+                "probe": "创建标题=`待删除任务` 的任务，记录列表行数 N；点击该行删除按钮，不点击任何确认按钮；不按 F5，2 秒内列表行数变为 N-1 且列表不再出现标题 `待删除任务`；按 F5 刷新页面后，列表行数仍为 N-1 且仍不出现标题 `待删除任务`。",
+                "source": "构想：删除任务；assumption：默认不要求二次确认，若实现确认则点击确认"
+              }
+            ]
+          },
+          {
+            "id": "M6",
+            "name": "本地 SQLite 持久化",
+            "goal": "任务数据写入本机 SQLite 数据库文件，服务重启后数据保留，运行期间不向外部网络保存数据。",
+            "priority": "P0",
+            "acceptance": [
+              {
+                "id": "AC-6.1",
+                "text": "新增任务后数据写入本地 SQLite 数据库文件；tasks 表结构为 id INTEGER PRIMARY KEY AUTOINCREMENT、title TEXT NOT NULL、assignee TEXT、priority TEXT NOT NULL、due_date TEXT、status TEXT NOT NULL，其中 assignee 与 due_date 允许为 NULL。",
+                "measure": "执行一次新增任务后等待 1 秒，检查项目目录下 `data/tasks.db` 存在且文件大小大于 0；执行 `sqlite3 data/tasks.db 'PRAGMA integrity_check;'`，输出为 `ok`。",
+                "probe": "test -s data/tasks.db && sqlite3 data/tasks.db 'PRAGMA integrity_check;' | grep -qx ok",
+                "source": "构想：任务数据保存到本地 SQLite 数据库；assumption：默认数据库路径为 data/tasks.db"
+              },
+              {
+                "id": "AC-6.2",
+                "text": "停止并重启服务后，已创建任务仍存在于页面和数据库中。",
+                "measure": "创建标题=`重启保留` 的任务，记录列表行数 N；停止服务进程后重新执行 `npm start`，等待 10 秒内 `curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/` 输出 `200`；按 F5 刷新页面，列表行数仍为 N 且存在标题 `重启保留` 的行。",
+                "probe": "",
+                "source": "构想：重启服务后数据不丢失"
+              },
+              {
+                "id": "AC-6.3",
+                "text": "运行期间数据只保存在本机，不向非本机地址建立外部数据连接。",
+                "measure": "执行新增、筛选、删除操作期间，取服务进程 PID 后执行 `lsof -iTCP -sTCP:ESTABLISHED -P -n -p <服务PID>`，输出中远端地址列不含非 `127.0.0.1` 的地址；同时 `data/tasks.db` 位于项目本机目录。",
+                "probe": "",
+                "source": "构想：只运行在本地，数据只保存在本机"
+              }
+            ]
+          }
+        ],
+        "constraints": [
+          {
+            "id": "C1",
+            "text": "服务只监听本机回环地址，不向局域网或公网开放访问。",
+            "measure": "启动服务后执行 `lsof -iTCP:3000 -sTCP:LISTEN -P -n`，输出只含 `127.0.0.1:3000`，不含 `*:3000` 或 `0.0.0.0:3000`。"
+          },
+          {
+            "id": "C2",
+            "text": "运行期间不调用外部网络服务。",
+            "measure": "执行新增、筛选、删除操作期间，服务进程的 `lsof -iTCP -sTCP:ESTABLISHED -P -n -p <服务PID>` 输出中远端地址均为 `127.0.0.1` 或无输出。"
+          },
+          {
+            "id": "C3",
+            "text": "任务数据只写入本机 SQLite 文件，不写入外部存储。",
+            "measure": "执行新增后 `data/tasks.db` 存在且 `sqlite3 data/tasks.db 'PRAGMA integrity_check;'` 输出 `ok`；项目运行期间无其他数据库连接配置。"
+          }
+        ],
+        "out_of_scope": [
+          {
+            "id": "OOS1",
+            "text": "用户注册、登录和权限控制"
+          },
+          {
+            "id": "OOS2",
+            "text": "多人实时协作"
+          },
+          {
+            "id": "OOS3",
+            "text": "移动端适配"
+          },
+          {
+            "id": "OOS4",
+            "text": "消息通知"
+          },
+          {
+            "id": "OOS5",
+            "text": "联网调用外部服务"
+          },
+          {
+            "id": "OOS6",
+            "text": "部署到公网或局域网供其他机器访问"
+          },
+          {
+            "id": "OOS7",
+            "text": "任务编辑、批量操作、数据导入导出"
+          },
+          {
+            "id": "OOS8",
+            "text": "用户管理和负责人账号体系"
+          }
+        ],
+        "open_questions": []
+      }
+    },
+    "created_at": "2026-12-17T23:02:47",
+    "updated_at": "2026-12-17T23:02:51",
+    "revision": 2,
+    "content_hash": "14cb35bbc64bc490cd12b1f0870c506a0bdcc915d9776ca20b3287204c81845f"
   }
 }

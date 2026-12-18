@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python
+#!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """设计规格、PM 任务分解与任务图一致性回归测试。"""
 import json
@@ -136,6 +136,23 @@ def main():
     check(all(t.get("max_rollbacks") == 3 for t in audit_tasks
               if t.get("kind") == "verification"),
           "测试节点默认允许两轮实现修复，第三次失败才熔断")
+    audit_assembly = next((t for t in audit_tasks
+                           if t.get("title") == "应用装配与运行入口"), None)
+    audit_integ = next(t for t in audit_tasks if t.get("kind") == "integration")
+    check(audit_assembly is not None
+          and "app/server.py" in (audit_assembly.get("files") or [])
+          and "requirements.txt" in (audit_assembly.get("files") or []),
+          "非纯前端规格在集成测试前生成「应用装配与运行入口」，含可执行入口与依赖清单")
+    check(audit_assembly is not None
+          and audit_assembly.get("id") in (audit_integ.get("depends_on") or []),
+          "集成联调节点依赖装配任务，而不是直接装配")
+    audit_skeleton = next(t for t in audit_tasks if t.get("kind") == "foundation")
+    check("src/app.py" in (audit_skeleton.get("files") or [])
+          and "requirements.txt" in (audit_skeleton.get("files") or []),
+          "Python 骨架任务允许写 requirements.txt 与 src/app.py，避免 import 不存在的入口模块")
+    check(any(s.get("file") == "src/app.py"
+              for s in (audit_skeleton.get("steps") or [])),
+          "骨架任务子步骤声明 src/app.py 运行入口")
 
     pm_node = {"id": "N2", "role": "pm", "name": "需求分析与拆分", "out_schema": "prd-v1"}
     pm_output = server._mock_output(pm_node, {

@@ -407,7 +407,7 @@ class TestUnitAcceptance(unittest.TestCase):
                             "name": "write_file",
                             "arguments": {
                                 "path": "tests/test_demo.py",
-                                "content": "def test_login_errors():\n    assert True\n",
+                                "content": "def test_login_errors():\n    assert 2 + 2 == 4\n",
                             },
                         }],
                         "usage": {"in": 1, "out": 1},
@@ -577,7 +577,7 @@ class TestUnitAcceptance(unittest.TestCase):
         result = test_unit.execute_test_unit(
             self.workspace, stage, node, task, timeout=10)
         self.assertFalse(result["ok"])
-        # 纯断言失败、不涉及 src 符号：归属不明，先按测试缺陷重写（同签名第二次会升级为一次实现回退）。
+        # 纯断言失败、不涉及 src 符号：归属不明，先按测试缺陷重写。
         self.assertEqual(result["error"]["code"], "FAILED_TEST")
         self.assertIn("intentional assertion",
                       result["report"]["output_tail"])
@@ -589,12 +589,24 @@ class TestUnitAcceptance(unittest.TestCase):
             "    import package_that_does_not_exist_98765\n"
             "    assert package_that_does_not_exist_98765\n"
         )
-        with mock.patch.object(test_unit, "_run_process") as run:
+        failed_install = {
+            "ok": False,
+            "error": "No matching distribution found for "
+                     "package_that_does_not_exist_98765",
+            "output": "",
+            "installed": [],
+            "skipped": [],
+        }
+        with mock.patch.object(test_unit, "pip_install",
+                               return_value=failed_install) as install, \
+                mock.patch.object(test_unit, "_run_process") as run:
             result = test_unit.execute_test_unit(
                 self.workspace, stage, node, task, timeout=10)
         self.assertEqual(result["error"]["code"], "FAILED_ENV")
         self.assertIn("package_that_does_not_exist_98765",
                       result["error"]["reason"])
+        self.assertTrue(install.called)
+        self.assertIn("package_that_does_not_exist_98765", install.call_args[0][1])
         run.assert_not_called()
 
     def test_runtime_missing_package_is_env_not_test(self):
@@ -846,6 +858,24 @@ class TestUnitAcceptance(unittest.TestCase):
         self.assertIn("detectBrowser", prompt)
         self.assertIn("不得猜测不存在的导出函数", prompt)
 
+    def test_test_gen_prompt_injects_design_contract_and_anti_guess_rules(self):
+        """测试生成 prompt 必须附上模块设计文档，并禁止臆造错误码/字段名。"""
+        docs = os.path.join(self.workspace, "docs")
+        os.makedirs(docs, exist_ok=True)
+        with open(os.path.join(docs, "design-m3.md"), "w", encoding="utf-8") as stream:
+            stream.write("- 结束时间不晚于开始时间：reason=END_BEFORE_START\n"
+                         "- 状态：RESERVED / CANCELLED\n")
+        agent = test_unit.TestGenAgent(None, {}, self.workspace)
+        prompt = agent._prompt(
+            {"id": "N1", "name": "测试"},
+            {"id": "T1", "files": ["tests/test_x.py", "src/m3/service.py"],
+             "acceptance": ["AC-1：非法时间段被拒绝"]})
+        self.assertIn("【设计文档契约", prompt)
+        self.assertIn("END_BEFORE_START", prompt)
+        self.assertIn("不得臆造", prompt)
+        self.assertIn("datetime.fromisoformat", prompt)
+        self.assertIn("NO_SHOW_RELEASED 必须带 released_at", prompt)
+
     def test_missing_acceptance_case_is_reported(self):
         stage, node, task = self.stage(
             "def test_ac1_add():\n"
@@ -1081,7 +1111,7 @@ class ToolAgentOutputGuardTest(unittest.TestCase):
     def test_required_target_file_allows_normal_completion(self):
         result = self.run_agent([
             self.write_reply("src/service.py", "def login():\n    return True\n"),
-            self.write_reply("tests/test_service.py", "def test_login():\n    assert True\n"),
+            self.write_reply("tests/test_service.py", "def test_login():\n    assert login() is True\n"),
             self.finish_reply(),
         ])
         self.assertTrue(result["ok"], result.get("error"))
@@ -1155,7 +1185,7 @@ class ToolAgentOutputGuardTest(unittest.TestCase):
                 elif self.calls == 3:
                     reply = ToolAgentOutputGuardTest.write_reply(
                         "tests/test_service.py",
-                        "def test_login():\n    assert True\n")
+                        "def test_login():\n    assert login() is True\n")
                 else:
                     reply = ToolAgentOutputGuardTest.finish_reply()
                 return dict(reply, usage={"in": 1, "out": 1})
@@ -1195,7 +1225,7 @@ class ToolAgentOutputGuardTest(unittest.TestCase):
                                 "name": "write_file",
                                 "arguments": {
                                     "path": "tests/test_service.py",
-                                    "content": "def test_login():\n    assert True\n",
+                                    "content": "def test_login():\n    assert login() is True\n",
                                 },
                             },
                         ],
@@ -1241,7 +1271,7 @@ class ToolAgentOutputGuardTest(unittest.TestCase):
                             "name": "write_file",
                             "arguments": {
                                 "path": "tests/test_service.py",
-                                "content": "def test_login():\n    assert True\n",
+                                "content": "def test_login():\n    assert login() is True\n",
                             },
                         },
                         {
@@ -1271,9 +1301,80 @@ class ToolAgentOutputGuardTest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(
             self.workspace.root, "src", "foundation", "errors.py")))
 
+    def test_out_of_scope_writes_do_not_abort_before_target_is_written(self):
+        self.task = {"id": "T3", "files": ["src/service.py"]}
+
+        class FakeClient:
+            def __init__(self):
+                self.calls = 0
+
+            def chat(self, messages, tools=None, timeout=60, ai_id=None,
+                     tool_choice=None, max_tokens=None):
+                self.calls += 1
+                if self.calls <= 3:
+                    return dict(ToolAgentOutputGuardTest.write_reply(
+                        "docs/_tmp_note.md", "临时笔记"), usage={"in": 1, "out": 1})
+                if self.calls == 4:
+                    return dict(ToolAgentOutputGuardTest.write_reply(
+                        "src/service.py", "def login():\n    return True\n"),
+                        usage={"in": 1, "out": 1})
+                return dict(ToolAgentOutputGuardTest.finish_reply(),
+                            usage={"in": 1, "out": 1})
+
+        client = FakeClient()
+        result = ToolAgent(
+            client, {"max_steps": 6, "model": "fake"},
+            self.workspace, run_tests=False, allowed_files=["src/service.py"],
+        ).run(self.node, {"task": self.task, "attempt": 1})
+        self.assertTrue(result["ok"], result.get("error"))
+        self.assertIn("src/service.py", result["output"]["files"])
+        self.assertFalse(os.path.exists(os.path.join(
+            self.workspace.root, "docs", "_tmp_note.md")))
+
+    def test_truncated_write_failure_does_not_count_toward_invalid_budget(self):
+        self.task = {"id": "T3", "files": ["src/service.py"]}
+        truncated = {
+            "content": "",
+            "tool_calls": [{
+                "id": "write",
+                "name": "write_file",
+                "arguments": {
+                    "path": "src/service.py",
+                    "content": 'def login():\n    """未闭合的文档字符串',
+                },
+            }],
+            "finish": "length",
+        }
+
+        class FakeClient:
+            def __init__(self):
+                self.calls = 0
+                self.budgets = []
+
+            def chat(self, messages, tools=None, timeout=60, ai_id=None,
+                     tool_choice=None, max_tokens=None):
+                self.calls += 1
+                self.budgets.append(max_tokens)
+                if self.calls <= 2:
+                    return dict(truncated, usage={"in": 1, "out": 1})
+                if self.calls == 3:
+                    return dict(ToolAgentOutputGuardTest.write_reply(
+                        "src/service.py", "def login():\n    return True\n"),
+                        usage={"in": 1, "out": 1})
+                return dict(ToolAgentOutputGuardTest.finish_reply(),
+                            usage={"in": 1, "out": 1})
+
+        client = FakeClient()
+        result = ToolAgent(
+            client, {"max_steps": 6, "model": "fake", "max_tokens": 4096},
+            self.workspace, run_tests=False,
+        ).run(self.node, {"task": self.task, "attempt": 1})
+        self.assertTrue(result["ok"], result.get("error"))
+        self.assertEqual(client.budgets[:2], [4096, 8192])
+
     def test_retry_reports_required_files_written_by_previous_attempt(self):
         self.workspace.write("src/service.py", "def login():\n    return True\n")
-        self.workspace.write("tests/test_service.py", "def test_login():\n    assert True\n")
+        self.workspace.write("tests/test_service.py", "def test_login():\n    assert login() is True\n")
 
         result = self.run_agent([self.finish_reply()])
 
@@ -1285,7 +1386,7 @@ class ToolAgentOutputGuardTest(unittest.TestCase):
 
     def test_concurrent_unrelated_change_is_not_reported_as_task_output(self):
         self.workspace.write("src/service.py", "def login():\n    return True\n")
-        self.workspace.write("tests/test_service.py", "def test_login():\n    assert True\n")
+        self.workspace.write("tests/test_service.py", "def test_login():\n    assert login() is True\n")
 
         class FakeClient:
             def __init__(self, workspace):
@@ -1310,7 +1411,7 @@ class ToolAgentOutputGuardTest(unittest.TestCase):
 
     def test_rework_cannot_finish_without_changing_a_target_file(self):
         self.workspace.write("src/service.py", "def login():\n    return False\n")
-        self.workspace.write("tests/test_service.py", "def test_login():\n    assert True\n")
+        self.workspace.write("tests/test_service.py", "def test_login():\n    assert login() is True\n")
 
         class FakeClient:
             def chat(self, messages, tools=None, timeout=60, ai_id=None,
@@ -1503,7 +1604,9 @@ class ToolAgentOutputGuardTest(unittest.TestCase):
                     return {"content": "", "tool_calls": [{
                         "id": "models", "name": "write_file",
                         "arguments": {"path": "src/m1/models.py",
-                                      "content": "class Task:\n    pass\n"},
+                                      "content": ("class Task:\n"
+                                                  "    def __init__(self, title):\n"
+                                                  "        self.title = title\n")},
                     }], "usage": {"in": 1, "out": 1}}
                 if self.tool_turns == 2:
                     return {"content": "", "tool_calls": [
@@ -1838,14 +1941,18 @@ class EngineTestUnitIntegration(unittest.TestCase):
     def test_manual_retry_resets_test_generation_budget(self):
         _impl, test = self.make_nodes()
         test["status"] = "WAITING_HUMAN"
+        test["message"] = "测试生成重试预算耗尽，等待人工处理"
         test["test_gen_retries"] = 3
         test["rollback_count"] = 5
         test["failure_owner_history"] = [
             {"owner": "test", "signature": "old failure"}
         ]
+        test["retry_signature"] = "old-workspace-signature"
         server.ENGINE.run["status"] = "WAITING_HUMAN"
         with mock.patch.object(server.ENGINE, "_ensure_loop"), \
-                mock.patch.object(server.ENGINE, "persist"):
+                mock.patch.object(server.ENGINE, "persist"), \
+                mock.patch.object(server.ENGINE, "_workspace_signature",
+                                  return_value="new-workspace-signature"):
             with server.ENGINE.lock:
                 ok, reason = server.ENGINE.retry_node("T1")
         self.assertTrue(ok, reason)
@@ -1940,10 +2047,15 @@ class EngineTestUnitIntegration(unittest.TestCase):
                 }
 
         client = FakeClient()
-        result = server.DesignAgent(client).run(
-            {"id": "N3", "name": "架构设计", "out_schema": "design-v1"},
-            {"task": {}, "spec": {}},
-        )
+        previous_tokens = server.SETTINGS.data.get("max_tokens")
+        server.SETTINGS.data["max_tokens"] = 8192
+        try:
+            result = server.DesignAgent(client).run(
+                {"id": "N3", "name": "架构设计", "out_schema": "design-v1"},
+                {"task": {}, "spec": {}},
+            )
+        finally:
+            server.SETTINGS.data["max_tokens"] = previous_tokens
         self.assertTrue(result.ok, result.error)
         self.assertEqual(client.budgets[:2], [8192, 16384])
 
@@ -2729,6 +2841,538 @@ class TestReviewDegradation(unittest.TestCase):
         self.assertTrue(out.get("degraded"))
         self.assertFalse(out.get("runtime_verified"))
         self.assertFalse(out.get("merged"))
+
+
+class CodeStepGuardRegressionTest(unittest.TestCase):
+    """编码子步骤：空壳产物拦截、JSON 目标不被切碎、同任务文件不被写保护误伤。"""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="autflow-code-guard-")
+        self.workspace = Workspace(os.path.join(self.root, "workspace")).ensure()
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def test_code_artifact_error_flags_stubs(self):
+        import tool_agent
+        self.assertIn("为空", tool_agent.code_artifact_error("src/a.py", ""))
+        self.assertIn("语法错误",
+                      tool_agent.code_artifact_error("src/a.py", "def broken(:\n"))
+        self.assertTrue(tool_agent.code_artifact_error(
+            "src/a.py", "def add(a, b):\n    pass\n"))
+        self.assertTrue(tool_agent.code_artifact_error(
+            "src/a.py", "def add(a, b):\n    raise NotImplementedError\n"))
+        self.assertIsNone(tool_agent.code_artifact_error(
+            "src/a.py", "def add(a, b):\n    return a + b\n"))
+        self.assertIsNone(tool_agent.code_artifact_error("src/__init__.py", ""))
+
+    def test_write_tool_rejects_stub_implementation(self):
+        agent = ToolAgent(None, {"max_steps": 2}, self.workspace, run_tests=False)
+        result = agent._exec_tool("write_file", {
+            "path": "src/service.py",
+            "content": "class Service:\n    pass\n"})
+        self.assertFalse(result["ok"])
+        self.assertIn("空壳产物", result["error"])
+        self.assertFalse(os.path.exists(
+            os.path.join(self.workspace.root, "src", "service.py")))
+
+    def test_missing_targets_treats_stub_as_missing(self):
+        self.workspace.write("src/service.py", "class Service:\n    pass\n")
+        agent = ToolAgent(None, {"max_steps": 2}, self.workspace, run_tests=False)
+        self.assertEqual(agent._missing_targets(["src/service.py"]),
+                         ["src/service.py"])
+        self.workspace.write("src/service.py", "def add(a, b):\n    return a + b\n")
+        self.assertEqual(agent._missing_targets(["src/service.py"]), [])
+
+    def test_clauses_keep_json_examples_together(self):
+        import server
+        clauses = server._clauses(
+            '输出 {"result": "ok", "count": 2}，并返回 200，正常退出')
+        self.assertTrue(any('"result": "ok", "count": 2' in c for c in clauses))
+
+    def test_coding_step_task_keeps_sibling_files(self):
+        import server
+        task = {"id": "T1", "files": ["src/a.py", "src/b.py"], "what": "实现模块"}
+        step = {"title": "实现 A", "file": "src/a.py", "how": "写 A"}
+        narrowed, step_file = server.ENGINE._coding_step_task(task, step, 0, 2)
+        self.assertEqual(step_file, "src/a.py")
+        self.assertEqual(narrowed["step_target"], "src/a.py")
+        self.assertEqual(narrowed["files"], ["src/a.py", "src/b.py"])
+        self.assertIn("src/b.py", narrowed["how"])
+
+    def test_verify_step_artifacts_rejects_stub(self):
+        import server
+        self.workspace.write("src/service.py", "class Service:\n    pass\n")
+        error = server.ENGINE._verify_step_artifacts(
+            self.workspace, ["src/service.py"])
+        self.assertIn("src/service.py", error)
+        self.workspace.write("src/service.py", "def add(a, b):\n    return a + b\n")
+        self.assertEqual(server.ENGINE._verify_step_artifacts(
+            self.workspace, ["src/service.py"]), "")
+
+    def test_static_gate_failure_feeds_reason_into_next_retry(self):
+        import server
+        self.workspace.write("src/m3/models.py", "def to_storage():\n    return 1\n")
+        self.workspace.write(
+            "src/m3/service.py",
+            "from src.m3.models import missing_helper\n\n"
+            "def query():\n    return missing_helper()\n")
+        engine = server.Engine.__new__(server.Engine)
+        engine.run = {"workspace": self.workspace.root, "elapsed": 1.0,
+                      "status": "RUNNING", "nodes": {}}
+        engine._agent_log = lambda *_args: None
+        engine._emit = lambda *_args, **_kwargs: None
+        calls = []
+        engine._fail = lambda n, error, output=None: calls.append((n, error)) or "failed"
+        node = {
+            "id": "N15", "role": "coder", "kind": "implementation",
+            "out_schema": "code-result-v1", "logs": [], "attempts": [{}],
+            "retry_count": 0, "max_retries": 2, "rework_context": "",
+        }
+        result = server.AgentResult.success({
+            "files": ["src/m3/models.py", "src/m3/service.py"], "loc": 4,
+            "summary": "完成", "sha256": "x", "steps": 1,
+        })
+        outcome = engine._apply_agent_result(node, result)
+        self.assertEqual(outcome, "failed")
+        self.assertEqual(calls[0][1]["code"], "E-FORMAT")
+        self.assertIn("missing_helper", node["rework_context"])
+
+
+class PublicApiPreservationTest(unittest.TestCase):
+    """返工重写源码时不得删除仍被其它模块引用的公开函数/类/常量。"""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="autflow-api-guard-")
+        self.workspace = Workspace(os.path.join(self.root, "workspace")).ensure()
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def test_rejects_removing_symbol_referenced_by_sibling_module(self):
+        self.workspace.write(
+            "src/m3/models.py",
+            "def create_booking(p):\n    return p\n\n"
+            "class NotFoundError(Exception):\n    pass\n")
+        self.workspace.write(
+            "src/m3/service.py",
+            "from src.m3.models import create_booking, NotFoundError\n\n"
+            "def run(p):\n    return create_booking(p)\n")
+        agent = ToolAgent(None, {"max_steps": 2}, self.workspace, run_tests=False)
+        rejected = agent._exec_tool("write_file", {
+            "path": "src/m3/models.py",
+            "content": "def renamed(p):\n    return p\n",
+        })
+        self.assertFalse(rejected["ok"])
+        self.assertIn("拒绝删除仍被引用的公开接口", rejected["error"])
+        self.assertIn("create_booking", rejected["error"])
+        self.assertIn("create_booking",
+                      self.workspace.read("src/m3/models.py")["content"])
+
+    def test_allows_rewrite_that_keeps_public_symbols(self):
+        self.workspace.write("src/m3/models.py",
+                             "def create_booking(p):\n    return p\n")
+        self.workspace.write(
+            "src/m3/service.py",
+            "from src.m3.models import create_booking\n\n"
+            "def run(p):\n    return create_booking(p)\n")
+        agent = ToolAgent(None, {"max_steps": 2}, self.workspace, run_tests=False)
+        accepted = agent._exec_tool("write_file", {
+            "path": "src/m3/models.py",
+            "content": "def create_booking(p):\n    return dict(p or {})\n",
+        })
+        self.assertTrue(accepted["ok"], accepted.get("error"))
+
+    def test_ignores_symbols_only_referenced_in_hidden_staging(self):
+        self.workspace.write(
+            "src/m3/models.py",
+            "def create_booking(p):\n    return p\n\n"
+            "def old_symbol(p):\n    return p\n")
+        self.workspace.write(
+            "src/m3/service.py",
+            "from src.m3.models import create_booking\n\n"
+            "def run(p):\n    return create_booking(p)\n")
+        self.workspace.write(
+            ".autflow/test_staging/N12/attempt-1/src/api/m3.py",
+            "from src.m3.models import old_symbol\n")
+        agent = ToolAgent(None, {"max_steps": 2}, self.workspace, run_tests=False)
+        accepted = agent._exec_tool("write_file", {
+            "path": "src/m3/models.py",
+            "content": "def create_booking(p):\n    return dict(p or {})\n",
+        })
+        self.assertTrue(accepted["ok"], accepted.get("error"))
+
+
+class EditFileToolTest(unittest.TestCase):
+    """edit_file：局部替换用于避免大文件整段重写被输出上限截断。"""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="autflow-edit-file-")
+        self.workspace = Workspace(os.path.join(self.root, "workspace")).ensure()
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def test_edit_file_replaces_once_and_keeps_other_content(self):
+        self.workspace.write(
+            "src/service.py",
+            "def add(a, b):\n    return a + b\n\n"
+            "def sub(a, b):\n    return a - b\n")
+        agent = ToolAgent(None, {"max_steps": 2}, self.workspace,
+                          allowed_files=["src/service.py"], run_tests=False)
+        result = agent._exec_tool("edit_file", {
+            "path": "src/service.py",
+            "old_text": "    return a + b\n",
+            "new_text": "    return int(a) + int(b)\n",
+        })
+        self.assertTrue(result["ok"], result.get("error"))
+        content = self.workspace.read("src/service.py")["content"]
+        self.assertIn("return int(a) + int(b)", content)
+        self.assertIn("def sub(a, b):", content)
+
+    def test_edit_file_rejects_ambiguous_or_missing_old_text(self):
+        self.workspace.write(
+            "src/service.py",
+            "def add(a, b):\n    return a + b\n\n"
+            "def sub(a, b):\n    return a + b\n")
+        agent = ToolAgent(None, {"max_steps": 2}, self.workspace, run_tests=False)
+        ambiguous = agent._exec_tool("edit_file", {
+            "path": "src/service.py",
+            "old_text": "return a + b",
+            "new_text": "return a - b",
+        })
+        self.assertFalse(ambiguous["ok"])
+        self.assertIn("出现 2 次", ambiguous["error"])
+        missing = agent._exec_tool("edit_file", {
+            "path": "src/service.py",
+            "old_text": "return a * b",
+            "new_text": "return a - b",
+        })
+        self.assertFalse(missing["ok"])
+        self.assertIn("未找到 old_text", missing["error"])
+        self.assertEqual(
+            self.workspace.read("src/service.py")["content"],
+            "def add(a, b):\n    return a + b\n\n"
+            "def sub(a, b):\n    return a + b\n")
+
+    def test_edit_file_respects_allowed_files(self):
+        self.workspace.write("src/other.py", "def x():\n    return 1\n")
+        agent = ToolAgent(None, {"max_steps": 2}, self.workspace,
+                          allowed_files=["src/service.py"], run_tests=False)
+        rejected = agent._exec_tool("edit_file", {
+            "path": "src/other.py",
+            "old_text": "return 1",
+            "new_text": "return 2",
+        })
+        self.assertFalse(rejected["ok"])
+        self.assertIn("只能写入声明的目标文件", rejected["error"])
+        self.assertIn("return 1",
+                      self.workspace.read("src/other.py")["content"])
+
+    def test_rework_first_turn_does_not_force_whole_file_write(self):
+        self.workspace.write(
+            "src/service.py", "def add(a, b):\n    return a + b\n")
+        task = {"id": "T1", "files": ["src/service.py"], "title": "实现服务",
+                "what": "提供加法", "how": ""}
+        node = {"id": "N1", "name": "实现服务", "kind": "implementation",
+                "out_schema": "code-result-v1"}
+        seen = []
+
+        class FakeClient:
+            def __init__(self):
+                self.replies = [
+                    {"content": "", "tool_calls": [{
+                        "id": "e1", "name": "edit_file",
+                        "arguments": {
+                            "path": "src/service.py",
+                            "old_text": "return a + b",
+                            "new_text": "return int(a) + int(b)",
+                        }}]},
+                    {"content": "", "tool_calls": [{
+                        "id": "f1", "name": "finish",
+                        "arguments": {"summary": "修正返回类型",
+                                      "files": ["src/service.py"]}}]},
+                ]
+
+            def chat(self, messages, tools=None, timeout=60, ai_id=None,
+                     tool_choice=None, max_tokens=None):
+                seen.append(tool_choice)
+                reply = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+                return dict(reply, usage={"in": 1, "out": 1})
+
+        result = ToolAgent(
+            FakeClient(), {"max_steps": 4}, self.workspace, run_tests=False
+        ).run(node, {"task": task, "attempt": 2,
+                     "rework_context": "上一轮加法返回了字符串"})
+        self.assertTrue(result["ok"], result.get("error"))
+        self.assertIsNone(seen[0])
+        self.assertIn("return int(a) + int(b)",
+                      self.workspace.read("src/service.py")["content"])
+
+
+class PrematureFinishRefusalTest(unittest.TestCase):
+    """返工还没改目标文件就 finish 时，拒绝结果要回给模型继续工作。"""
+
+    def test_finish_is_refused_until_a_target_changes(self):
+        root = tempfile.mkdtemp(prefix="autflow-finish-")
+        workspace = Workspace(os.path.join(root, "workspace")).ensure()
+        try:
+            workspace.write("src/a.py", "def add(a, b):\n    return a - b\n")
+            seen_messages = []
+            usage = {"in": 1, "out": 1}
+            responses = [
+                {"content": "", "usage": usage,
+                 "tool_calls": [{"id": "f0", "name": "finish",
+                                 "arguments": {"summary": "已修复", "files": []}}]},
+                {"content": "", "usage": usage,
+                 "tool_calls": [{"id": "w1", "name": "edit_file",
+                                 "arguments": {"path": "src/a.py",
+                                               "old_text": "return a - b",
+                                               "new_text": "return a + b"}}]},
+                {"content": "", "usage": usage,
+                 "tool_calls": [{"id": "f1", "name": "finish",
+                                 "arguments": {"summary": "已修复", "files": ["src/a.py"]}}]},
+            ]
+
+            class FakeClient:
+                def chat(self, messages, tools=None, timeout=60, ai_id=None,
+                         tool_choice=None, max_tokens=None, **kwargs):
+                    seen_messages.append(list(messages))
+                    return responses[len(seen_messages) - 1]
+
+            node = {"id": "N1", "name": "实现", "kind": "implementation",
+                    "out_schema": "code-result-v1"}
+            task = {"id": "T1", "files": ["src/a.py"], "title": "修复加法",
+                    "what": "修好", "how": ""}
+            result = ToolAgent(
+                FakeClient(), {"max_steps": 5}, workspace, run_tests=False
+            ).run(node, {"task": task, "attempt": 2, "rework_context": "加法结果不对"})
+            self.assertTrue(result["ok"], result.get("error"))
+            self.assertEqual(len(seen_messages), 3)
+            first_tool_result = seen_messages[1][-1]["content"]
+            self.assertIn("尚未修改任何任务目标文件，不能调用 finish", first_tool_result)
+            self.assertIn("return a + b", workspace.read("src/a.py")["content"])
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+
+class ToolCallThinkingTest(unittest.TestCase):
+    """工具编码阶段对思考型模型关闭思考，避免推理 token 挤占输出预算。"""
+
+    def test_disables_thinking_when_client_supports_it(self):
+        root = tempfile.mkdtemp(prefix="autflow-thinking-")
+        workspace = Workspace(os.path.join(root, "workspace")).ensure()
+        try:
+            seen = []
+
+            class FakeClient:
+                def chat(self, messages, tools=None, timeout=60, ai_id=None,
+                         tool_choice=None, max_tokens=None, thinking=None,
+                         temperature=None):
+                    seen.append(thinking)
+                    if len(seen) == 1:
+                        return {
+                            "content": "",
+                            "tool_calls": [{
+                                "id": "w1", "name": "write_file",
+                                "arguments": {
+                                    "path": "src/a.py",
+                                    "content": "def add(a, b):\n    return a + b\n",
+                                }}],
+                            "usage": {"in": 1, "out": 1},
+                        }
+                    return {
+                        "content": "",
+                        "tool_calls": [{
+                            "id": "f1", "name": "finish",
+                            "arguments": {"summary": "完成", "files": ["src/a.py"]}}],
+                        "usage": {"in": 1, "out": 1},
+                    }
+
+            node = {"id": "N1", "name": "实现", "kind": "implementation",
+                    "out_schema": "code-result-v1"}
+            task = {"id": "T1", "files": ["src/a.py"], "title": "实现",
+                    "what": "加", "how": ""}
+            result = ToolAgent(
+                FakeClient(), {"max_steps": 4}, workspace, run_tests=False
+            ).run(node, {"task": task, "attempt": 1})
+            self.assertTrue(result["ok"], result.get("error"))
+            self.assertEqual(seen[0], False)
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+
+class CapabilityNegationTest(unittest.TestCase):
+    """被否定的能力词不能生成对应实现步骤（如“不需要登录”）。"""
+
+    def test_negated_capability_is_not_matched(self):
+        import server
+        self.assertIsNone(server._cap_of("不需要登录", "本地启动与直接访问"))
+        self.assertIsNone(server._cap_of("无需认证", "安全"))
+        self.assertTrue(server._is_constraint_clause("不需要登录"))
+        self.assertTrue(server._is_constraint_clause("无需登录"))
+        self.assertIsNotNone(server._cap_of("支持登录", "账号"))
+
+    def test_negated_login_does_not_create_login_step(self):
+        import server
+        module = {"id": "M1", "name": "任务管理",
+                  "goal": "在本机执行启动命令后打开看板，不需要登录。",
+                  "priority": "P0"}
+        steps = server._impl_steps(
+            module, "后端", ["打开看板"],
+            has_data=False, has_api=False,
+            profile={"project_type": "python_service"})
+        symbols = [s for st in steps for s in (st.get("symbols") or [])]
+        self.assertFalse(any("login()" in s for s in symbols))
+        self.assertFalse(any(st.get("title") == "不需要登录" for st in steps))
+
+
+class CommandChainTest(unittest.TestCase):
+    """run_command 允许用 ; 串联多条白名单命令，逐条执行遇失败即停；其余连接符仍拒绝。"""
+
+    def test_semicolon_chain_runs_all_and_stops_on_failure(self):
+        root = tempfile.mkdtemp(prefix="autflow-chain-")
+        ws = Workspace(os.path.join(root, "workspace")).ensure()
+        try:
+            py = '"%s"' % sys.executable
+            res = ws.run('%s -c "print(\'first\')"; %s -c "print(\'second\')"'
+                         % (py, py), timeout=30)
+            self.assertTrue(res.get("ok"), res)
+            self.assertEqual(res.get("chained"), 2)
+            self.assertIn("first", res.get("output", ""))
+            self.assertIn("second", res.get("output", ""))
+
+            failed = ws.run('%s -c "raise SystemExit(3)"; %s -c "print(\'never\')"'
+                            % (py, py), timeout=30)
+            self.assertFalse(failed.get("ok"))
+            self.assertEqual(failed.get("code"), 3)
+            self.assertEqual(failed.get("chained"), 1)
+            self.assertNotIn("never", failed.get("output", ""))
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+    def test_quoted_semicolon_inside_single_command_is_allowed(self):
+        root = tempfile.mkdtemp(prefix="autflow-chain-")
+        ws = Workspace(os.path.join(root, "workspace")).ensure()
+        try:
+            py = '"%s"' % sys.executable
+            res = ws.run('%s -c "x = 1; print(x + 1)"' % py, timeout=30)
+            self.assertTrue(res.get("ok"), res)
+            self.assertIn("2", res.get("output", ""))
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+    def test_other_shell_connectors_are_still_rejected(self):
+        root = tempfile.mkdtemp(prefix="autflow-chain-")
+        ws = Workspace(os.path.join(root, "workspace")).ensure()
+        try:
+            with self.assertRaises(ValueError):
+                ws.run('python -c "print(1)" && python -c "print(2)"', timeout=10)
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+
+class SnapshotLargeWorkspaceTest(unittest.TestCase):
+    """工作区文件超过 list() 的 400 条上限时，snapshot 仍须覆盖目标文件。"""
+
+    def test_snapshot_not_truncated_at_400_files(self):
+        root = tempfile.mkdtemp(prefix="autflow-snap-")
+        ws = Workspace(os.path.join(root, "workspace")).ensure()
+        try:
+            ws.write("src/late.py", "def f():\n    return 1\n")
+            for i in range(401):
+                ws.write(".autflow/test_staging/pad/file_%04d.txt" % i, "x")
+            snap = ws.snapshot()
+            self.assertIn("src/late.py", snap)
+            ws.write("src/late.py", "def f():\n    return 2\n")
+            self.assertNotEqual(snap["src/late.py"]["sha256"],
+                                ws.snapshot()["src/late.py"]["sha256"])
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+
+class ReworkNoChangeAllowedTest(unittest.TestCase):
+    """返工时真实跑通测试后，无需改文件也允许 finish。"""
+
+    def test_rework_finish_allowed_after_passing_test_command(self):
+        root = tempfile.mkdtemp(prefix="autflow-rework-")
+        workspace = Workspace(os.path.join(root, "workspace")).ensure()
+        try:
+            workspace.write("src/a.py", "def add(a, b):\n    return a + b\n")
+            workspace.write(
+                "tests/test_a.py",
+                "import unittest\nfrom src.a import add\n\n"
+                "class A(unittest.TestCase):\n"
+                "    def test_add(self):\n"
+                "        self.assertEqual(add(1, 2), 3)\n")
+            usage = {"in": 1, "out": 1}
+            cmd = '"%s" -m unittest discover -s tests -q' % sys.executable
+            responses = [
+                {"content": "", "usage": usage,
+                 "tool_calls": [{"id": "r1", "name": "run_command",
+                                 "arguments": {"command": cmd}}]},
+                {"content": "", "usage": usage,
+                 "tool_calls": [{"id": "f1", "name": "finish",
+                                 "arguments": {"summary": "测试全部通过，原实现已正确，无需修改",
+                                               "files": []}}]},
+            ]
+
+            class FakeClient:
+                def chat(self, messages, tools=None, timeout=60, ai_id=None,
+                         tool_choice=None, max_tokens=None, **kwargs):
+                    return responses.pop(0)
+
+            node = {"id": "N1", "name": "实现", "kind": "implementation",
+                    "out_schema": "code-result-v1"}
+            task = {"id": "T1", "files": ["src/a.py"], "title": "修复加法",
+                    "what": "修好", "how": ""}
+            result = ToolAgent(
+                FakeClient(), {"max_steps": 5}, workspace, run_tests=False
+            ).run(node, {"task": task, "attempt": 2, "rework_context": "加法结果不对"})
+            self.assertTrue(result["ok"], result.get("error"))
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+    def test_rework_accepts_passing_test_even_if_model_hits_step_limit(self):
+        root = tempfile.mkdtemp(prefix="autflow-rework-limit-")
+        workspace = Workspace(os.path.join(root, "workspace")).ensure()
+        try:
+            workspace.write("src/a.py", "def add(a, b):\n    return a + b\n")
+            workspace.write(
+                "tests/test_a.py",
+                "import unittest\nfrom src.a import add\n\n"
+                "class A(unittest.TestCase):\n"
+                "    def test_add(self):\n"
+                "        self.assertEqual(add(1, 2), 3)\n")
+            usage = {"in": 1, "out": 1}
+            cmd = '"%s" -m unittest discover -s tests -q' % sys.executable
+
+            class FakeClient:
+                def __init__(self):
+                    self.calls = 0
+
+                def chat(self, messages, tools=None, timeout=60, ai_id=None,
+                         tool_choice=None, max_tokens=None, **kwargs):
+                    self.calls += 1
+                    if self.calls == 1:
+                        return {"content": "", "usage": usage,
+                                "tool_calls": [{"id": "r1", "name": "run_command",
+                                                "arguments": {"command": cmd}}]}
+                    return {"content": "", "usage": usage,
+                            "tool_calls": [{"id": "x%d" % self.calls, "name": "list_files",
+                                            "arguments": {}}]}
+
+            node = {"id": "N1", "name": "实现", "kind": "implementation",
+                    "out_schema": "code-result-v1"}
+            task = {"id": "T1", "files": ["src/a.py"], "title": "修复加法",
+                    "what": "修好", "how": ""}
+            result = ToolAgent(
+                FakeClient(), {"max_steps": 3}, workspace, run_tests=False
+            ).run(node, {"task": task, "attempt": 2, "rework_context": "加法结果不对"})
+            self.assertTrue(result["ok"], result.get("error"))
+            self.assertIn("返工复测通过", result["output"].get("summary", ""))
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
 
 
 if __name__ == "__main__":
