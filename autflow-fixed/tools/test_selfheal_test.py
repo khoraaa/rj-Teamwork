@@ -51,6 +51,13 @@ class FailureContextTest(unittest.TestCase):
         self.assertEqual(test_unit.failure_context(""), "")
         self.assertEqual(test_unit.error_signature("", "兜底"), "兜底")
 
+    def test_method_not_allowed_is_implementation_failure(self):
+        # 规格要求未知路径/非法 id 返回 404，实际返回 405：不能改测试迁就。
+        text = ("tests/test_m5.py:42: in test_ac2\n"
+                ">       assert response.status == 404\n"
+                "E       assert 405 == 404\n")
+        self.assertEqual(test_unit.failure_owner(text, ""), "implementation")
+
 
 class RepairPromptTest(unittest.TestCase):
     def setUp(self):
@@ -222,7 +229,10 @@ class RetryCounterTest(unittest.TestCase):
         self.assertEqual(self.node["status"], "WAITING_HUMAN")
         self.assertIn("AttributeError", self.node["message"])
         self.assertFalse(self.node.get("rollback_count"))
-        self.assertEqual(len(self.node["test_gen_history"]), 3)
+        # 第三次失败先命中“同一失败签名连续 3 次”熔断，不再进入新一轮测试重写。
+        self.assertEqual(self.node["test_gen_retries"], 2)
+        self.assertEqual(len(self.node["test_gen_history"]), 2)
+        self.assertIn("熔断", self.node["message"])
 
     def test_assertion_failure_rolls_back(self):
         self.engine._handle_test_failure(
@@ -317,6 +327,106 @@ class RepeatedTestFailureTest(unittest.TestCase):
         self.assertEqual(self.node["test_phase"], "generate")
         self.assertEqual(self.engine.run["nodes"]["N6"]["status"], "SUCCESS")
         self.assertIn("created_at", self.node["test_gen_history"][-1]["signature"])
+
+
+class SingleScriptRollbackTest(unittest.TestCase):
+    """单文件项目：测试按规格断言失败时，回退到真正写入口的实现节点并重置下游。"""
+
+    SIGNATURE = (
+        "AssertionError: 实现缺口：工程根目录未找到规格要求的入口脚本 notes.py"
+        "（python notes.py 启动 127.0.0.1:8000）；检测到已废弃的 Flask 入口 src/app.py")
+
+    def setUp(self):
+        self.engine = server.Engine()
+        self.node = {
+            "id": "N8", "kind": "verification", "role": "tester",
+            "name": "单元测试", "status": "RUNNING", "logs": [],
+            "attempts": [{"attempt": 1, "result": "running"}],
+            "deps": ["N7"], "rollback_to": "N7", "max_rollbacks": 2,
+            "task_id": "T4", "elapsed": 0, "test_phase": "run",
+            "test_stage": "", "test_review": {},
+        }
+        self.impl = {
+            "id": "N7", "kind": "implementation", "role": "coder",
+            "name": "单文件实现", "status": "SUCCESS", "logs": [],
+            "deps": ["N5"], "task_id": "T3", "attempts": [],
+        }
+        self.review = {
+            "id": "N9", "kind": "review", "role": "reviewer",
+            "name": "代码评审", "status": "PENDING", "logs": [],
+            "deps": ["N8"], "attempts": [],
+        }
+        self.foundation = {
+            "id": "N5", "kind": "foundation", "role": "coder",
+            "name": "工程骨架", "status": "SUCCESS", "logs": [],
+            "deps": [], "task_id": "T1", "attempts": [],
+        }
+        self.engine.run = {
+            "run_id": "RUN-TEST", "status": "RUNNING", "elapsed": 1.0,
+            "nodes": {"N5": self.foundation, "N7": self.impl,
+                      "N8": self.node, "N9": self.review},
+            "edges": [
+                {"source": "N5", "target": "N7"},
+                {"source": "N7", "target": "N8"},
+                {"source": "N8", "target": "N9"},
+            ],
+            "events": [], "workflow": {},
+            "tasks": [
+                {"id": "T1", "files": ["notes.py", "README.md", "tests/test_smoke.py"]},
+                {"id": "T3", "files": ["notes.py"]},
+            ],
+        }
+
+    def _fail(self, owner="implementation", uncertain=False, signature=None, code="FAILED_TEST"):
+        signature = signature or self.SIGNATURE
+        report = {"failure_owner": owner, "failure_signature": signature}
+        if uncertain:
+            report["owner_uncertain"] = True
+        result = server.AgentResult.failure(
+            server.make_error(code, "测试失败"),
+            output={"test_report": report, "output_tail": signature})
+        self.engine._handle_test_failure(self.node, result)
+
+    def test_semantic_owner_is_implementation(self):
+        self.assertEqual(test_unit.failure_owner(self.SIGNATURE, ""), "implementation")
+
+    def test_missing_entry_rolls_back_to_impl_and_resets_downstream(self):
+        self._fail(owner="implementation")
+        self.assertEqual(self.node["rollback_count"], 1)
+        self.assertEqual(self.node["status"], "PENDING")
+        self.assertFalse(self.node.get("test_gen_retries"))
+        self.assertEqual(self.impl["status"], "READY")
+        self.assertIn("notes.py", self.impl["rework_context"])
+        self.assertEqual(self.review["status"], "PENDING")
+        self.assertEqual(self.foundation["status"], "SUCCESS")
+
+    def test_uncertain_owner_goes_to_human(self):
+        self._fail(owner="test", uncertain=True)
+        self.assertEqual(self.node["status"], "WAITING_HUMAN")
+        self.assertFalse(self.node.get("rollback_count"))
+        self.assertFalse(self.node.get("test_gen_retries"))
+        self.assertEqual(self.impl["status"], "SUCCESS")
+        self.assertIn("无法可靠判定归属", self.node["message"])
+
+    def test_confirmed_test_error_still_rewrites_tests(self):
+        self._fail(
+            owner="test",
+            signature="AttributeError: 'Fake' object has no attribute 'x'")
+        self.assertEqual(self.node["test_gen_retries"], 1)
+        self.assertFalse(self.node.get("rollback_count"))
+        self.assertEqual(self.impl["status"], "SUCCESS")
+
+    def test_rollback_limit_opens_circuit(self):
+        self.engine.run["nodes"]["N8"]["max_rollbacks"] = 1
+        self._fail(owner="implementation")
+        self.assertEqual(self.node["status"], "PENDING")
+        self.impl["status"] = "RUNNING"
+        self.impl["attempts"] = [{"attempt": 2, "result": "running"}]
+        self.node["attempts"].append({"attempt": 2, "result": "running"})
+        self._fail(owner="implementation")
+        self.assertEqual(self.node["status"], "WAITING_HUMAN")
+        self.assertEqual(self.node["rollback_count"], 2)
+        self.assertIn("熔断", self.node["message"])
 
 
 if __name__ == "__main__":

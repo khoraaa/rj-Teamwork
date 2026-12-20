@@ -124,13 +124,19 @@ def main():
     audit_impl = next(t for t in audit_tasks
                       if t.get("module_id") == "M3"
                       and t.get("part") == "feature")
+    audit_testgen = next(t for t in audit_tasks
+                         if t.get("module_id") == "M3"
+                         and t.get("part") == "testgen")
     audit_test = next(t for t in audit_tasks
                       if t.get("module_id") == "M3"
-                      and t.get("kind") == "verification")
+                      and t.get("part") == "test")
     check(audit_api.get("module_id") == "M3",
           "英文 /audits 接口按语义归到状态审计模块")
     check(audit_impl["id"] in (audit_api.get("depends_on") or []),
           "同模块先生成业务实现，再生成 API 路由")
+    check(audit_testgen["id"] in (audit_impl.get("depends_on") or [])
+          and audit_testgen.get("testgen_only") and audit_testgen.get("test_frozen"),
+          "实现前先生成并冻结该模块的验收测试")
     check(audit_api["id"] in (audit_test.get("depends_on") or []),
           "模块测试等待业务实现和 API 路由完成")
     check(all(t.get("max_rollbacks") == 3 for t in audit_tasks
@@ -150,9 +156,79 @@ def main():
     check("src/app.py" in (audit_skeleton.get("files") or [])
           and "requirements.txt" in (audit_skeleton.get("files") or []),
           "Python 骨架任务允许写 requirements.txt 与 src/app.py，避免 import 不存在的入口模块")
-    check(any(s.get("file") == "src/app.py"
-              for s in (audit_skeleton.get("steps") or [])),
-          "骨架任务子步骤声明 src/app.py 运行入口")
+    check(not (audit_skeleton.get("steps") or []),
+          "骨架与代码写入任务不再拆分流程子步骤")
+
+    single_spec = server.normalize_spec({
+        "name": "本地便签工具 notes.py",
+        "summary": "单文件 Python 脚本 notes.py，仅用标准库提供本地 HTTP 服务",
+        "body": "全局约束：单文件实现，入口脚本 notes.py，只用标准库",
+        "constraints": ["用单个 Python 3 标准库脚本 notes.py 提供服务",
+                        "数据存放在 notes.py 同目录 notes.db"],
+        "modules": [
+            {"id": "M1", "name": "服务启动与页面", "priority": "P0",
+             "goal": "启动 127.0.0.1:8000 并提供页面",
+             "acceptance": ["GET / 返回 HTTP 200"]},
+            {"id": "M2", "name": "便签列表 API", "priority": "P0",
+             "goal": "GET /api/notes 返回列表",
+             "acceptance": ["空库返回 []"]},
+        ],
+    }, spec_id="SP-SINGLE")
+    single_tasks = server.decompose_spec(single_spec)["tasks"]
+    single_skel = next(t for t in single_tasks if t["kind"] == "foundation")
+    single_contract = next(t for t in single_tasks if t["kind"] == "contract")
+    single_impls = [t for t in single_tasks
+                    if t["kind"] == "implementation"
+                    and t.get("part") == "feature"]
+    single_tests = [t for t in single_tasks if t["kind"] == "verification"]
+    single_testgens = [t for t in single_tests if t.get("part") == "testgen"]
+    single_test_runs = [t for t in single_tests if t.get("part") == "test"]
+    check("notes.py" not in (single_skel.get("files") or [])
+          and not any(path.startswith("src/") or path == "requirements.txt"
+                      for path in (single_skel.get("files") or [])),
+          "单文件骨架只建 README 与测试目录，不抢占 notes.py")
+    check(single_contract.get("files") == ["notes.py"]
+          and single_contract.get("role") == "coder"
+          and single_contract.get("requires_runnable_entry")
+          and "契约" in (single_contract.get("title") or ""),
+          "单文件 Wave 0 契约节点负责 notes.py 入口与公共骨架")
+    check(len(single_impls) >= 2
+          and all(t["files"] == ["notes.py"] and t["role"] == "后端"
+                  for t in single_impls),
+          "单文件规格各模块实现都落在 notes.py，模块名带「页面」也不拆成 view.js")
+    check(all((t["files"] or [None])[0] == "tests/test_%s.py" % t["module_id"].lower()
+              for t in single_tests),
+          "单文件规格的测试写到 tests/test_<模块>.py 并依赖 notes.py 实现")
+    check(all(not (t.get("steps") or []) for t in single_impls),
+          "单文件每个模块一次交付完整 notes.py，不拆流程子步骤")
+    ordered_impls = sorted(single_impls, key=lambda t: t.get("module_id") or "")
+    check(all(single_contract["id"] in (t.get("depends_on") or []) for t in ordered_impls),
+          "单文件所有模块实现都依赖 Wave 0 契约")
+    check(all(ordered_impls[i]["id"] in (ordered_impls[i + 1].get("depends_on") or [])
+              for i in range(len(ordered_impls) - 1)),
+          "单文件各模块实现按串行链依赖，避免并发覆盖同一个 notes.py")
+    check(all(t.get("testgen_only") for t in single_testgens)
+          and all(t.get("test_phase") == "approved" for t in single_test_runs),
+          "单文件验收测试先冻结，之后只读执行")
+    final_impl = ordered_impls[-1]["id"]
+    check(all(t.get("depends_on") == [final_impl] for t in single_test_runs),
+          "单文件所有模块的测试执行统一依赖最终实现，避免测试对半成品 notes.py 假绿")
+    check(all(t.get("requires_runnable_entry") for t in ordered_impls),
+          "单文件实现任务声明 requires_runnable_entry，完成前必须提供可启动入口")
+    check(not any(t.get("part") == "api"
+                  or (t.get("part") == "integrate"
+                      and t.get("kind") == "implementation")
+                  or t.get("title") == "应用装配与运行入口"
+                  for t in single_tasks),
+          "单文件规格不生成独立 API/装配任务")
+    check(len({t["files"][0] for t in single_tasks
+               if t["kind"] == "design"}) == len(
+                   [t for t in single_tasks if t["kind"] == "design"]),
+          "单文件规格各模块设计文档文件名不冲突")
+    check(all("notes.py" in (t.get("how") or "")
+              for t in single_tasks
+              if t["kind"] == "integration"),
+          "单文件规格的集成任务按真实 python notes.py 验证")
 
     pm_node = {"id": "N2", "role": "pm", "name": "需求分析与拆分", "out_schema": "prd-v1"}
     pm_output = server._mock_output(pm_node, {

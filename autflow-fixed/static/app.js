@@ -1768,7 +1768,6 @@ function renderNodeEditor(pane, n) {
     `<option value="${x}"${d.type === x ? ' selected' : ''}>${x}</option>`).join('');
   const roleOpts = NODE_ROLES.map(r =>
     `<option value="${r}"${d.role === r ? ' selected' : ''}>${roleLabel(r)}</option>`).join('');
-  const stepsText = (t && t.steps || []).map(st => (st.title || '') + (st.how ? ' | ' + st.how : '')).join('\n');
   pane.innerHTML = `
     <div class="detail-head">
       <div class="dh-top">
@@ -1821,9 +1820,6 @@ function renderNodeEditor(pane, n) {
         <input value="${esc((t.files || []).join(', '))}"
                onchange="editTaskField('${t.id}','files',this.value)"
                placeholder="src/auth.py, tests/test_auth.py"></div>
-      <div class="insp-row col"><label>子步骤</label>
-        <textarea rows="3" onchange="editTaskField('${t.id}','steps',this.value)"
-          placeholder="每行一步：标题 | 做法">${esc(stepsText)}</textarea></div>
       <div class="insp-row col"><label>验收条款</label>
         <textarea rows="3" onchange="editTaskField('${t.id}','acceptance',this.value)"
           placeholder="每行一条可验证的验收">${esc((t.acceptance || []).join('\n'))}</textarea></div>
@@ -2316,8 +2312,8 @@ function taskBlock(n) {
       <div class="task-prose">${esc(t.how)}</div>` : ''}
     ${(t.files || []).length ? `<div class="section-title">落点文件</div>
       <div class="chips">${t.files.map(f => `<span class="chip file">${esc(f)}</span>`).join('')}</div>` : ''}
-    ${(t.steps || []).length ? `<div class="section-title">子步骤（${t.steps.length}）</div>
-      <div class="insp-hint">点任意一步，只看这一步的代码；完整文件用下面的按钮。</div>
+    ${(t.steps || []).length ? `<div class="section-title">历史子步骤（只读，${t.steps.length}）</div>
+      <div class="insp-hint">旧运行保留的子步骤记录，仅供查看；新任务不再使用子步骤。</div>
       <ol class="step-list">${t.steps.map((st, i) => {
         const meta = [];
         if ((st.symbols || []).length) meta.push('产出 ' + st.symbols.join('、'));
@@ -2327,19 +2323,13 @@ function taskBlock(n) {
           || ((n.steps_state || [])[i] || null);
         const stStatus = stState ? String(stState.status || 'pending') : '';
         const stLabel = ({done:'已完成', failed:'失败', running:'进行中', pending:'待执行'})[stStatus] || '';
-        return `<li class="step-item" data-s="${esc(stStatus)}" onclick="previewStepCode('${esc(t.id)}', ${i})"
-          title="${esc(st.file || '')}">
+        return `<li class="step-item" data-s="${esc(stStatus)}" title="${esc(st.file || '')}">
           <div class="step-copy"><b>${esc(st.title || '')}${
             stLabel ? ' <span class="step-state" data-s="' + esc(stStatus) + '">' + stLabel + '</span>' : ''}</b>${
             st.how ? '<span>' + esc(st.how) + '</span>' : ''}${
             meta.length ? '<span class="step-meta">' + esc(meta.join(' · ')) + '</span>' : ''}${
-            stState && stState.feedback ? '<span class="step-meta">反馈：' + esc(stState.feedback) + '</span>' : ''}</div>
-          <button type="button" class="btn sm ghost step-preview-btn"
-            onclick="event.stopPropagation(); previewStepCode('${esc(t.id)}', ${i})"
-            ${!(t.files || []).length && !st.file ? 'disabled title="此任务未关联目标文件"' : ''}>查看代码</button></li>`;
-      }).join('')}</ol>
-      <button type="button" class="btn sm ghost step-whole-btn"
-        onclick="previewWholeCode('${esc(t.id)}', 0)">查看完整代码</button>` : ''}
+            stState && stState.feedback ? '<span class="step-meta">反馈：' + esc(stState.feedback) + '</span>' : ''}</div></li>`;
+      }).join('')}</ol>` : ''}
     <div class="section-title">验收条款</div>
     <div class="task-acceptance">${taskAcceptanceHTML(t)}</div>` : '';
   if (!isPmNode(n) && !t) return info;
@@ -3166,8 +3156,7 @@ async function doStart() {
     speed: parseFloat($('#selSpeed').value),
     demo: demo,
     qa_mode: demo ? 'auto' : 'pass',
-    review_policy: ($('#tglStepReview') && $('#tglStepReview').checked) ? 'step'
-      : (($('#tglReview') && $('#tglReview').checked) ? 'per_feature' : 'off'),
+    review_policy: ($('#tglReview') && $('#tglReview').checked) ? 'per_feature' : 'off',
     // 评审关口：开着就由 AI 先评审，出结论再交人工
     ai_review: ($('#tglAIReview') && $('#tglAIReview').checked) ? 'on' : 'off'
   };
@@ -4078,7 +4067,7 @@ function renderTasks(r) {
   $('#specDecomp').hidden = false;
   const ph = stats.phases || {};
   $('#specStats').textContent =
-    `${stats.modules} 模块 · ${stats.tasks} 条任务 · ${stats.steps || 0} 个子步骤 · `
+    `${stats.modules} 模块 · ${stats.tasks} 条任务 · `
     + `${stats.estimate} 人日 · 最长 ${stats.depth} 层`;
   const phText = PHASE_ORDER.filter(p => ph[p]).map(p => `${p} ${ph[p]}`).join(' · ');
   $('#specTrace').innerHTML = (r.trace || [])

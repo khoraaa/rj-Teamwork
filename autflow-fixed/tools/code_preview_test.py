@@ -357,28 +357,27 @@ class CodePreviewTest(unittest.TestCase):
         chat.assert_not_called()
 
 
-    def test_run_codegen_generates_one_call_per_step(self):
+    def test_run_codegen_rewrites_whole_file_in_one_call(self):
         task = server.ENGINE.wf["tasks"][0]
         task["steps"] = [
             {"title": "建用户表", "file": "src/login.py", "symbols": ["class User"]},
             {"title": "写登录服务", "file": "src/login.py", "symbols": ["def login"]},
         ]
-        replies = [
-            {"content": "class User:\n    pass\n", "finish": "stop"},
-            {"content": "def login(u, p):\n    return True\n", "finish": "stop"},
-        ]
         ctx = {"node": {"id": "N1"}, "task": task,
                "workspace": self.ws_dir, "ai_id": None}
         with self.model_settings(), mock.patch.object(
-                server.LLM, "chat", side_effect=replies) as chat:
+                server.LLM, "chat",
+                return_value={"content": "class User:\n    pass\n\n\ndef login(u, p):\n    return True\n",
+                              "finish": "stop"}) as chat:
             result = server.ENGINE._run_codegen(ctx)
 
         self.assertTrue(result.ok, getattr(result.error, "message", result.error))
-        self.assertEqual(chat.call_count, 2)
-        self.assertEqual(len(result.output["steps"]), 2)
-        first, second = result.output["steps"]
-        self.assertEqual(first["title"], "建用户表")
-        self.assertLess(first["end"], second["start"])
+        self.assertEqual(chat.call_count, 1)
+        self.assertEqual(len(result.output["steps"]), 1)
+        step = result.output["steps"][0]
+        self.assertIn("建用户表", step["title"])
+        self.assertIn("写登录服务", step["title"])
+        self.assertEqual(step["start"], 1)
         with open(os.path.join(self.ws_dir, "src", "login.py"), encoding="utf-8") as f:
             text = f.read()
         self.assertIn("class User", text)
@@ -419,7 +418,7 @@ class CodePreviewTest(unittest.TestCase):
         self.assertTrue(node["steps_state"][1]["feedback_history"])
 
 
-    def test_step_mode_pauses_then_resumes_on_approve(self):
+    def test_step_policy_no_longer_pauses_inside_codegen(self):
         task = {"id": "T1", "title": "登录", "files": ["src/login.py"],
                 "steps": [{"title": "建模型", "file": "src/login.py"},
                           {"title": "写服务", "file": "src/login.py"}]}
@@ -432,35 +431,20 @@ class CodePreviewTest(unittest.TestCase):
                              "workspace": self.ws_dir, "elapsed": 0, "stats": {},
                              "nodes": {"N1": node}, "events": [], "seq": 0,
                              "review_history": []}
-        replies = [
-            {"content": "class User:\n    pass\n", "finish": "stop"},
-            {"content": "def login(u, p):\n    return True\n", "finish": "stop"},
-        ]
         try:
             with self.model_settings(), mock.patch.object(
-                    server.LLM, "chat", side_effect=replies) as chat, \
+                    server.LLM, "chat",
+                    return_value={"content": "class User:\n    pass\n\n\ndef login(u, p):\n    return True\n",
+                                  "finish": "stop"}) as chat, \
                     mock.patch.object(server.ENGINE, "_ensure_loop"):
                 result = server.ENGINE._run_codegen(
                     {"node": node, "task": task, "workspace": self.ws_dir, "ai_id": None})
                 self.assertTrue(result.ok, getattr(result.error, "message", result.error))
                 self.assertEqual(chat.call_count, 1)
                 self.assertEqual(len(result.output["steps"]), 1)
-                self.assertFalse(os.path.exists(os.path.join(self.ws_dir, "src", "login.py")))
-
-                node["steps_state"] = result.output["steps"]
-                node["status"] = "WAITING_REVIEW"
-                ok, msg = server.ENGINE.approve_review("N1")
-                self.assertTrue(ok, msg)
-                self.assertEqual(node["review_step"], 1)
-                self.assertEqual(node["status"], "WAITING_REVIEW")
-                self.assertEqual(chat.call_count, 2)
-                with open(os.path.join(self.ws_dir, "src", "login.py"), encoding="utf-8") as f:
-                    self.assertIn("class User", f.read())
-
-                ok, msg = server.ENGINE.approve_review("N1")
-                self.assertTrue(ok, msg)
-                self.assertEqual(node["status"], "SUCCESS")
-                with open(os.path.join(self.ws_dir, "src", "login.py"), encoding="utf-8") as f:
+                target = os.path.join(self.ws_dir, "src", "login.py")
+                self.assertTrue(os.path.exists(target))
+                with open(target, encoding="utf-8") as f:
                     text = f.read()
                 self.assertIn("class User", text)
                 self.assertIn("def login", text)

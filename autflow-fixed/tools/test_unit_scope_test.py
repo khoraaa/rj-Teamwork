@@ -172,10 +172,14 @@ class TestUnitScope(unittest.TestCase):
     def test_assemble_stage_scopes_to_task_files(self):
         task = task_with("页面无横向滚动", files=["tests/test_m7.py"])
         code_m7 = (
-            "def test_ac1_viewport():\n    assert True\n"
+            "def test_ac1_viewport():\n"
+            "    width = len('viewport')\n"
+            "    assert width == 8\n"
         )
         code_m2 = (
-            "def test_ac1_something():\n    assert True\n"
+            "def test_ac1_something():\n"
+            "    count = len('other')\n"
+            "    assert count == 5\n"
         )
         stage, node, task = self.stage(
             [code_m7, code_m2], task=task,

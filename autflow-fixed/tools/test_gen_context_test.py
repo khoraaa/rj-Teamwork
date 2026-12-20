@@ -96,6 +96,22 @@ class ApiSurfaceAndTruncationHintTest(unittest.TestCase):
         self.assertIn("z_service.py", text)
 
 
+class UnchangedRetryRuleTest(unittest.TestCase):
+    def test_upstream_reset_allows_identical_tests(self):
+        # 上游实现回退后测试节点会被重新排队，此时 rework_context 为空，
+        # 模型重新生成与原来相同的正确测试不应被判成失败重试。
+        self.assertFalse(test_unit._test_generation_requires_change(
+            4, [], ""))
+
+    def test_failed_test_retry_still_requires_changes(self):
+        self.assertTrue(test_unit._test_generation_requires_change(
+            2, [], "FAILED tests/test_m1.py::test_a"))
+
+    def test_changed_tests_pass_guard(self):
+        self.assertFalse(test_unit._test_generation_requires_change(
+            3, ["tests/test_m1.py"], "FAILED tests/test_m1.py::test_a"))
+
+
 class PromptTest(unittest.TestCase):
     def test_prompt_has_code_ac_and_hard_rules(self):
         root = make_workspace()

@@ -15,6 +15,7 @@
 
 import ast
 import contextlib
+import hashlib
 import importlib.util
 import json
 import os
@@ -444,6 +445,99 @@ def _write_manifest(stage, files, task, node):
     return payload
 
 
+FROZEN_TESTS_REL = ".autflow/frozen_tests.json"
+
+
+def _frozen_registry_path(workspace):
+    return os.path.join(os.path.abspath(workspace), *FROZEN_TESTS_REL.split("/"))
+
+
+def _load_frozen_registry(workspace):
+    path = _frozen_registry_path(workspace)
+    if not os.path.isfile(path):
+        return {"files": {}}
+    try:
+        with open(path, "r", encoding="utf-8") as stream:
+            value = json.load(stream)
+        if isinstance(value, dict) and isinstance(value.get("files"), dict):
+            return value
+    except (OSError, ValueError):
+        pass
+    return {"files": {}}
+
+
+def freeze_test_files(workspace, stage, node):
+    """把测试从 staging 落到工作区，并记录不可静默修改的哈希。"""
+    manifest = load_manifest(stage) or {}
+    files = [str(rel) for rel in (manifest.get("files") or []) if str(rel).strip()]
+    if not files:
+        raise ValueError("测试 staging 没有登记任何测试文件")
+    _materialize(stage, workspace, manifest)
+    registry = _load_frozen_registry(workspace)
+    recorded = []
+    for rel in files:
+        full, clean = _relative_file(workspace, rel)
+        if not os.path.isfile(full):
+            raise ValueError("冻结测试未写入工作区：%s" % rel)
+        text = _read_text(full)
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        registry["files"][clean] = {
+            "sha256": digest,
+            "node_id": node.get("id"),
+            "task_id": node.get("task_id"),
+            "frozen_at": round(time.time(), 6),
+            "lines": text.count("\n") + 1,
+        }
+        recorded.append({"path": clean, "sha256": digest,
+                         "lines": text.count("\n") + 1})
+    registry["updated_at"] = round(time.time(), 6)
+    _write_json(_frozen_registry_path(workspace), registry)
+    return {"ok": True, "files": recorded, "registry": FROZEN_TESTS_REL}
+
+
+def frozen_test_changes(workspace, task, registry_workspace=None):
+    """返回给定目录与冻结记录不一致的测试文件；无冻结记录时不做断言。"""
+    registry = _load_frozen_registry(registry_workspace or workspace)
+    if not registry.get("files"):
+        return []
+    paths = [str(path) for path in ((task or {}).get("files") or []) if str(path).strip()]
+    paths = [path for path in paths if path.lower().endswith(
+        (".py", ".js", ".mjs", ".cjs"))] or list(registry["files"].keys())
+    changed = []
+    for rel in paths:
+        try:
+            full, clean = _relative_file(workspace, rel)
+        except ValueError:
+            changed.append({"path": rel, "reason": "路径非法"})
+            continue
+        expected = registry["files"].get(clean)
+        if not expected:
+            changed.append({"path": clean, "reason": "测试未冻结"})
+            continue
+        if not os.path.isfile(full):
+            changed.append({"path": clean, "reason": "冻结测试被删除"})
+            continue
+        actual = hashlib.sha256(_read_text(full).encode("utf-8")).hexdigest()
+        if actual != expected.get("sha256"):
+            changed.append({"path": clean, "reason": "冻结测试被修改"})
+    return changed
+
+
+def prepare_frozen_test_stage(workspace, node, task, source_root=None):
+    """为冻结测试创建执行 staging：源码来自候选快照，测试只来自冻结记录。"""
+    workspace = os.path.abspath(workspace)
+    source = os.path.abspath(source_root or workspace)
+    files = [str(path) for path in ((task or {}).get("files") or []) if str(path).strip()]
+    files = [path for path in files if os.path.isfile(os.path.join(source, *path.split("/")))]
+    if not files:
+        raise ValueError("任务没有可执行的冻结测试文件")
+    stage = stage_dir(workspace, "frozen-%s" % node.get("id", "node"),
+                      int(time.time() * 1000))
+    _copy_workspace(source, stage)
+    _write_manifest(stage, files, task or {}, node)
+    return stage
+
+
 def load_manifest(stage):
     path = os.path.join(stage, "manifest.json")
     if not os.path.isfile(path):
@@ -756,7 +850,35 @@ def _materialize(stage, workspace, stage_manifest=None):
     return copied
 
 
+def _execution_copy(workspace, stage, manifest, base_workspace=None):
+    """把工作区业务代码和 staging 测试合并成一次执行的冻结目录。
+
+    运行目录放在 base_workspace/.autflow/test_exec/ 下（默认就是被复制的
+    工作区；候选快照执行时传入活工作区，保证候选目录只读）；复制时排除
+    .autflow、.venv 等运行产物，避免递归。staging 里的测试文件最后覆盖
+    进去，保证执行的就是本次生成的测试，而不是工作区里其它版本的测试。
+    """
+    workspace = os.path.abspath(workspace)
+    base_workspace = os.path.abspath(base_workspace or workspace)
+    base = os.path.join(base_workspace, ".autflow", "test_exec")
+    os.makedirs(base, exist_ok=True)
+    run_dir = tempfile.mkdtemp(prefix="exec-", dir=base)
+    ignore = shutil.ignore_patterns(
+        ".autflow", ".venv", ".git", "node_modules", "__pycache__",
+        ".pytest_cache", ".mypy_cache")
+    shutil.copytree(workspace, run_dir, dirs_exist_ok=True, ignore=ignore)
+    for rel in (manifest.get("files") or []):
+        source, normalized = _relative_file(stage, rel)
+        if not os.path.isfile(source):
+            raise ValueError("staging 文件不存在：%s" % rel)
+        target, _ = _relative_file(run_dir, normalized)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        shutil.copy2(source, target)
+    return run_dir
+
+
 def _snapshot_test_files(workspace, files):
+
     """记录工作区里这些测试文件当前的内容（不存在记 None）。
 
     生成后先在 staging 自测会临时把测试文件拷进工作区；自测失败时必须
@@ -1196,20 +1318,35 @@ def normalize_signature(text, fallback=""):
 
 
 def _src_symbols(workspace):
-    """工作区 src/ 下的类名与顶层函数名，用于判断失败归属。"""
+    """工作区源码的类名与顶层函数名，用于判断失败归属。
+
+    单文件项目（如根目录 notes.py）的业务代码不在 src/ 下，同样需要收集，
+    否则断言里引用入口脚本的符号时会被误判为测试问题。
+    """
     names = set()
-    root = os.path.join(workspace or "", "src")
-    if not workspace or not os.path.isdir(root):
+    if not workspace:
         return names
-    for base, dirs, files in os.walk(root):
-        dirs[:] = [item for item in dirs if item not in (".venv", ".autflow", "__pycache__")]
-        for name in files:
-            if not name.endswith(".py"):
-                continue
-            for line in _read_text(os.path.join(base, name)).splitlines():
-                match = re.match(r"\s*(?:class|def)\s+([A-Za-z_]\w*)", line)
-                if match:
-                    names.add(match.group(1))
+    root = os.path.join(workspace, "src")
+    files = []
+    if os.path.isdir(root):
+        for base, dirs, names_in_dir in os.walk(root):
+            dirs[:] = [item for item in dirs
+                       if item not in (".venv", ".autflow", "__pycache__")]
+            for name in names_in_dir:
+                if name.endswith(".py"):
+                    files.append(os.path.join(base, name))
+    try:
+        for name in os.listdir(workspace):
+            if (name.endswith(".py") and not name.startswith("test_")
+                    and name not in ("conftest.py", "setup.py")):
+                files.append(os.path.join(workspace, name))
+    except OSError:
+        pass
+    for path in files:
+        for line in _read_text(path).splitlines():
+            match = re.match(r"\s*(?:class|def)\s+([A-Za-z_]\w*)", line)
+            if match:
+                names.add(match.group(1))
     return names
 
 
@@ -1246,6 +1383,31 @@ def failure_owner(detail, workspace=""):
     """
     text = str(detail or "")
     lowered = text.lower()
+    # 测试按规格检查“交付物是否存在/可用”时，异常往往只在测试帧内抛出
+    # （例如断言里调用 helper 检查入口脚本），但根因是实现节点没交付规格要求的
+    # 入口/文件。这类失败必须先判实现，否则会反复重写本来正确的测试。
+    if ("实现缺口" in text
+            or re.search(r"规格要求[^\n]{0,30}(?:未找到|找不到|缺少|缺失|不存在|未提供|改为)", text)
+            or re.search(r"(?:未找到|找不到|缺少|缺失|不存在)[^\n]{0,30}"
+                         r"(?:入口脚本|入口文件|规格要求的?(?:文件|入口|交付物|脚本))", text)):
+        return "implementation"
+    # 入口在就绪前退出、端口起不来、缺少真正的启动入口：traceback 通常只
+    # 落在测试的 _start_server 断言里，但根因是交付物没有可运行入口，必须
+    # 归责实现，否则测试会被反复重写直到转人工。
+    if re.search(
+            r"(?:在就绪前已退出|未能在[^\n]{0,60}启动服务|"
+            r"缺少真正的[^\n]{0,20}启动入口|没有真正的[^\n]{0,20}启动入口|"
+            r"serve_forever\s*\(\)?\s*启动入口|"
+            r"启动后立即退出|启动即退出|启动入口缺失|"
+            r"未监听[^\n]{0,30}端口|端口未就绪)", text):
+        return "implementation"
+    # 标准库 HTTP 服务返回 501 / 405 等“未实现”状态，说明路由缺失或未实现。
+    if re.search(r"\bassert\s+(?:501|405)\s*==\s*(?:200|201|202|204)\b", text):
+        return "implementation"
+    # 规格要求“未知路径/非法 id 返回 404”，实现却返回 405（方法未实现）：
+    # 405 说明路由/方法处理不完整，不能反过来把测试改松。
+    if re.search(r"\bassert\s+(?:405|501)\s*==\s*(?:400|401|403|404|409|422)\b", text):
+        return "implementation"
     # 测试环境/写法问题：Flask 应用上下文缺失、fixture 不存在。
     if "working outside of application context" in lowered:
         return "test"
@@ -1256,6 +1418,11 @@ def failure_owner(detail, workspace=""):
     # where a normal/validation status was expected is still an implementation fault.
     if re.search(r"\bassert\s+500\s*==\s*(?:200|201|202|204|400|401|403|404|409|422)\b",
                  text):
+        return "implementation"
+    # 规格要求 2xx（创建/查询成功），实现返回 4xx/5xx（路由缺失、未实现）也是实现缺陷。
+    if re.search(r"\bassert\s+(?:200|201|202|204)\s*==\s*(?:4\d\d|5\d\d)\b", text):
+        return "implementation"
+    if re.search(r"\bassert\s+(?:4\d\d|5\d\d)\s*==\s*(?:200|201|202|204)\b", text):
         return "implementation"
     # 期望抛异常但没抛：被调用方没有做校验，属实现缺陷。
     # （N10 那种“构造点放在 pytest.raises 外”的报错是 ValueError，不是 DID NOT RAISE。）
@@ -1371,12 +1538,19 @@ def build_report(task, cases, collect_errors=0, error_code="", extra=None):
                 by_acceptance.setdefault(acceptance_id, []).append(item)
     for item in acceptance_spec(task):
         linked = by_acceptance.get(item["id"]) or []
-        verified = [case for case in linked
-                    if case.get("status") != "skipped"]
+        # 只有真正 passed 的用例才算覆盖；失败的用例必须继续暴露为未覆盖，
+        # 跳过/未执行的占位测试也不能算验收证据（人工验收项除外）。
+        passed_cases = [case for case in linked
+                        if case.get("status") == "passed"]
+        failed_cases = [case for case in linked
+                        if case.get("status") == "failed"]
         manual = [case for case in linked if is_manual_verification_case(case)]
-        if verified:
+        if passed_cases:
             status = "covered"
-            case_id = verified[0].get("case_id") or ""
+            case_id = passed_cases[0].get("case_id") or ""
+        elif failed_cases:
+            status = "uncovered"
+            case_id = failed_cases[0].get("case_id") or ""
         elif manual:
             status = "manual"
             case_id = manual[0].get("case_id") or ""
@@ -1388,6 +1562,8 @@ def build_report(task, cases, collect_errors=0, error_code="", extra=None):
             "status": status,
             "case_id": case_id,
         }
+        if failed_cases:
+            entry["failed"] = True
         if manual:
             entry["manual_pending"] = True
             manual_pending.append({
@@ -1425,6 +1601,39 @@ def build_report(task, cases, collect_errors=0, error_code="", extra=None):
         payload["error_code"] = error_code
     if extra:
         payload.update(extra)
+    # 报告必须明确区分真实 pytest/node 执行、模拟执行（mock）和演示数据。
+    # 只有真实执行且确实跑出用例时才允许标记 runtime_verified。
+    execution = payload.get("execution")
+    if not isinstance(execution, dict):
+        execution = {}
+    runner = str(execution.get("runner") or payload.get("runner") or "")
+    kind = str(execution.get("kind") or "").strip().lower()
+    is_mock = bool(execution.get("mock") or payload.get("mock")
+                   or (task or {}).get("mock"))
+    is_demo = bool(execution.get("demo") or payload.get("demo"))
+    if not kind:
+        if is_mock:
+            kind = "mock"
+        elif is_demo:
+            kind = "demo"
+        elif runner in ("pytest", "node"):
+            kind = "real"
+        else:
+            kind = "unknown"
+    ran = bool((cases or []) and not is_mock and kind == "real")
+    execution.update({
+        "kind": kind,
+        "runner": runner,
+        "mock": is_mock,
+        "demo": is_demo,
+        "real_tests": bool(kind == "real" and not is_mock),
+        "runtime_verified": ran,
+        "executed_cases": len(cases or []) if ran else 0,
+    })
+    payload["execution"] = execution
+    payload["runtime_verified"] = ran
+    payload["mock"] = is_mock
+    payload["demo"] = is_demo
     return payload
 
 
@@ -1793,8 +2002,10 @@ def ensure_node_modules(workspace, timeout=180):
     return {"ok": True, "output": last_lines(output, 6)}
 
 
-def _execute_node_test_unit(workspace, stage, node, task, timeout, manifest, sources):
+def _execute_node_test_unit(workspace, stage, node, task, timeout, manifest, sources,
+                            source_root=None):
     """执行 Node 内置测试并生成与 pytest 相同的结构化 test-v1 报告。"""
+    source_root = os.path.abspath(source_root or workspace)
     files = manifest.get("files") or []
     try:
         copied = _materialize(stage, workspace, manifest)
@@ -1840,7 +2051,14 @@ def _execute_node_test_unit(workspace, stage, node, task, timeout, manifest, sou
             "report": report,
         }
 
-    result = _run_process(argv, workspace, timeout)
+    # 业务源码与测试同样在冻结副本中执行；node_modules 不复制，Node 会沿
+    # 目录向上解析到工作区的 node_modules。
+    try:
+        run_dir = _execution_copy(source_root, stage, manifest,
+                                  base_workspace=workspace)
+    except (OSError, ValueError):
+        run_dir = source_root
+    result = _run_process(argv, run_dir, timeout)
     statuses = _node_output_statuses(result["output"])
     output_text = result["output"] or ""
     # 业务源码堆栈通常表示实现运行时异常；仅有 tests/*.mjs 断言帧时，
@@ -1863,7 +2081,8 @@ def _execute_node_test_unit(workspace, stage, node, task, timeout, manifest, sou
     # 辅助 API（实际 undefined、预期 function）。没有业务异常帧时先让测试
     # 生成器修正这类接口假设，避免为了测试私有/未约定方法而改业务实现。
     missing_api_assertion = bool(re.search(
-        r"actual:\s*['\"]undefined['\"].{0,200}?expected:\s*['\"]function['\"]",
+        r"(?:actual:\s*['\"]undefined['\"].{0,200}?expected:\s*['\"]function['\"]"
+        r"|expected:\s*['\"]function['\"].{0,200}?actual:\s*['\"]undefined['\"])",
         output_text,
         re.DOTALL,
     ))
@@ -1984,9 +2203,15 @@ def _execute_node_test_unit(workspace, stage, node, task, timeout, manifest, sou
     }
 
 
-def execute_test_unit(workspace, stage, node, task=None, timeout=None):
-    """落盘 staging 后执行 pytest，并无论成败都生成结构化报告。"""
+def execute_test_unit(workspace, stage, node, task=None, timeout=None,
+                      source_root=None):
+    """落盘 staging 后执行 pytest，并无论成败都生成结构化报告。
+
+    workspace 是活工作区（放报告与虚拟环境）；source_root 是要被测试的
+    代码根（通常是冻结候选快照）。缺省时两者相同，保持旧行为。
+    """
     workspace = os.path.abspath(workspace)
+    source_root = os.path.abspath(source_root or workspace)
     stage = os.path.abspath(stage)
     manifest = load_manifest(stage) or {}
     files = manifest.get("files") or []
@@ -2010,10 +2235,13 @@ def execute_test_unit(workspace, stage, node, task=None, timeout=None):
                  or str(node.get("test_command") or "").strip().lower().startswith("node --test"))
     if node_test:
         return _execute_node_test_unit(
-            workspace, stage, node, task or {}, timeout, manifest, sources)
+            workspace, stage, node, task or {}, timeout, manifest, sources,
+            source_root=source_root)
 
-    # 业务代码以工作区为准，待审测试以 staging 源码为准。
-    preflight = environment_preflight(workspace, sources)
+    # 业务代码与测试都使用 staging 的冻结副本执行：staging 在测试生成时
+    # 已从工作区复制，运行期不再受其它并发节点写文件或测试副作用影响。
+    # 有候选快照时，preflight 与执行副本都以候选为源码根。
+    preflight = environment_preflight(source_root, sources)
     if preflight["parse_errors"]:
         reason = "测试代码语法错误：%s 第 %s 行 %s" % (
             preflight["parse_errors"][0]["file"],
@@ -2110,7 +2338,22 @@ def execute_test_unit(workspace, stage, node, task=None, timeout=None):
             "report": report,
         }
 
-    junit_path = os.path.join(workspace, ".autflow", "junit-%s.xml" % _safe_name(node.get("id")))
+    try:
+        run_dir = _execution_copy(source_root, stage, manifest,
+                                  base_workspace=workspace)
+    except (OSError, ValueError) as exc:
+        report = build_report(task or node, [], collect_errors=1, error_code="FAILED_TEST")
+        path = write_report(workspace, report, stage, node)
+        return {
+            "ok": False, "status": "FAILED_TEST",
+            "error": {"code": "FAILED_TEST", "reason": str(exc), "retryable": False},
+            "output": {"artifact": "test-v1", "passed": 0, "total": 0,
+                       "files": [], "test_files": files, "test_report": report,
+                       "test_report_path": path, "error_code": "FAILED_TEST"},
+            "report": report,
+        }
+
+    junit_path = os.path.join(run_dir, ".autflow", "junit-%s.xml" % _safe_name(node.get("id")))
     os.makedirs(os.path.dirname(junit_path), exist_ok=True)
     command = node.get("test_command") or ""
     runner = "pytest"
@@ -2131,8 +2374,8 @@ def execute_test_unit(workspace, stage, node, task=None, timeout=None):
         ]
         # 只运行明确映射到验收条款的用例；额外探索性测试不能反向拖垮验收节点。
         argv.extend(selected_tests or files)
-    result = _run_process(argv, workspace, timeout)
-    cases = _xml_cases(junit_path, workspace) or _output_cases(result["output"])
+    result = _run_process(argv, run_dir, timeout)
+    cases = _xml_cases(junit_path, run_dir) or _output_cases(result["output"])
     by_case_id = {}
     for entries in source_mapping.values():
         for entry in entries:
@@ -2153,8 +2396,8 @@ def execute_test_unit(workspace, stage, node, task=None, timeout=None):
         except Exception as exc:
             install_error = str(exc)
         if not install_error:
-            result = _run_process(argv, workspace, timeout)
-            cases = _xml_cases(junit_path, workspace) or _output_cases(result["output"])
+            result = _run_process(argv, stage, timeout)
+            cases = _xml_cases(junit_path, stage) or _output_cases(result["output"])
         else:
             result["output"] = (result["output"] or "") + (
                 "\n[autflow] 自动安装 %s 失败：%s" % (env_package, install_error))
@@ -2166,7 +2409,7 @@ def execute_test_unit(workspace, stage, node, task=None, timeout=None):
                   if case.get("status") == "failed" and case.get("owner")]
         if not owners:
             # junit 里没有可判定的帧时，用完整 pytest 输出兜底判一次。
-            guess = failure_owner(result["output"], workspace)
+            guess = failure_owner(result["output"], run_dir)
             for case in cases:
                 if case.get("status") == "failed":
                     case["owner"] = guess
@@ -2487,12 +2730,14 @@ def _design_docs_context(workspace, task, limit=6000):
 
 
 def _business_context(workspace, limit=None, priority_files=None):
-    """把工作区 src/ 下的真实业务代码拼成 prompt 片段（带文件头，超长截断）。"""
+    """把工作区真实业务代码拼成 prompt 片段（带文件头，超长截断）。
+
+    除 src/ 外也收根目录脚本（如规格要求的单文件入口 notes.py），否则
+    单文件项目的测试生成器看不到任何实现代码，只能凭规格臆造导入路径。
+    """
     limit = int(limit or _TEXT_LIMIT)
     root = os.path.abspath(workspace)
     src = os.path.join(root, "src")
-    if not os.path.isdir(src):
-        return ""
     blocks, total = [], 0
     priority = {
         str(path or "").replace("\\", "/").lower(): index
@@ -2500,15 +2745,30 @@ def _business_context(workspace, limit=None, priority_files=None):
         if str(path or "").strip()
     }
     source_files = []
-    for dirpath, dirnames, filenames in os.walk(src):
-        dirnames[:] = sorted(d for d in dirnames
-                             if d not in ("__pycache__", ".git", ".autflow"))
-        for name in sorted(filenames):
-            if not name.endswith((".py", ".js", ".mjs", ".cjs", ".html", ".css")):
+    if os.path.isdir(src):
+        for dirpath, dirnames, filenames in os.walk(src):
+            dirnames[:] = sorted(d for d in dirnames
+                                 if d not in ("__pycache__", ".git", ".autflow"))
+            for name in sorted(filenames):
+                if not name.endswith((".py", ".js", ".mjs", ".cjs", ".html", ".css")):
+                    continue
+                full = os.path.join(dirpath, name)
+                rel = os.path.relpath(full, root).replace("\\", "/")
+                source_files.append((rel, full, name))
+    try:
+        for name in sorted(os.listdir(root)):
+            full = os.path.join(root, name)
+            if not os.path.isfile(full):
                 continue
-            full = os.path.join(dirpath, name)
-            rel = os.path.relpath(full, root).replace("\\", "/")
-            source_files.append((rel, full, name))
+            if not name.endswith((".py", ".js", ".mjs", ".cjs")):
+                continue
+            if name.startswith("test_") or name in ("conftest.py", "setup.py"):
+                continue
+            source_files.append((name, full, name))
+    except OSError:
+        pass
+    if not source_files:
+        return ""
     source_files.sort(key=lambda item: (
         priority.get(item[0].lower(), len(priority) + 1), item[0].lower()))
     def hidden_note(remaining):
@@ -2681,7 +2941,88 @@ def _test_file_problem(text):
         return "包含违规写法 __wrapped__/__dict__（路由函数没有装饰器属性，必须按真实签名直调）"
     if "assert" not in body and "pytest.raises" not in body:
         return "没有断言"
+    # 测试只能调用真实业务入口，不能把 HTTP 路由/字段校验/持久化逻辑
+    # 复制进测试再自己验证自己（例如在测试里实现 _apply_put/_handle_post）。
+    fake_entry = re.search(
+        r"(?mi)^\s*def\s+_(?:apply|handle|route|dispatch|serve|process)_"
+        r"(?:get|post|put|delete|patch|request|http)\b", body)
+    if fake_entry:
+        return ("测试内实现了 HTTP 路由/业务处理 helper（%s）；"
+                "测试必须调用产品真实入口，禁止复制业务逻辑或自造请求-响应"
+                % fake_entry.group(0).strip())
+    fake_handler = re.search(
+        r"(?mi)^\s*class\s+[A-Za-z0-9_]*(?:Fake|Mock|Stub|Dummy)?Handler[A-Za-z0-9_]*"
+        r"\s*(?:\(([^)]*)\))?\s*:", body)
+    handler_base = re.search(
+        r"(?mi)^\s*class\s+\w+\s*\([^)]*"
+        r"(?:BaseHTTPRequestHandler|SimpleHTTPRequestHandler|HTTPServer)[^)]*\)",
+        body)
+    if fake_handler or handler_base:
+        return ("测试文件自定义了 HTTP FakeHandler/服务端处理类；"
+                "必须通过 subprocess 启动真实产品入口或调用真实应用入口，"
+                "禁止在测试里模拟路由和响应")
+    if re.search(r"(?mi)^\s*def\s+do_(?:GET|POST|PUT|DELETE|PATCH|HEAD)\b", body):
+        return "测试文件实现了 do_GET/do_POST 之类的 HTTP 处理器，属于伪造产品服务"
+    if re.search(r"\b(?:HTTPServer|ThreadingHTTPServer|serve_forever)\s*\(", body):
+        return "测试文件自行启动/实现 HTTP 服务器，必须启动真实产品入口"
+    hardcoded = re.search(
+        r"(?i)https?://(?:127\.0\.0\.1|localhost|0\.0\.0\.0):(\d+)", body)
+    if hardcoded and int(hardcoded.group(1) or 0) not in (0, 8000):
+        return ("测试写死了端口 %s；必须使用由 OS 分配的临时端口"
+                "（规格明确固定 8000 的单文件脚本除外）" % hardcoded.group(1))
+    direct_db = re.search(
+        r"(?mi)\b(?:sqlite3\.connect|connect)\s*\(\s*['\"](?:\./|src/|data/)?"
+        r"(?:notes|app|main|prod|production|development)\.(?:db|sqlite3?)['\"]",
+        body)
+    if direct_db:
+        return ("测试直接打开共享数据库文件；必须把数据库指向 tmp_path/临时目录，"
+                "避免污染开发数据或依赖已有数据")
+    # 只有 assert True / self.assertTrue(True) 的测试文件不能算验收证据。
+    # 即使带产品 import 也必须拦截，避免“导入过产品”却只写恒真空壳。
+    assert_lines = re.findall(
+        r"(?mi)^\s*(?:assert\b[^\n]*|self\.assert\w*\([^\n]*\))\s*$", body)
+    if assert_lines and all(_trivial_test_assertion(line) for line in assert_lines):
+        return ("所有断言都是恒真占位（如 assert True / assert 1 == 1），"
+                "没有验证任何真实产品行为")
+    # 测试不能在文件里自己造返回值再断言自己的 helper。识别没有任何产品
+    # 依赖（导入/子进程/HTTP/协议调用）却定义本地 helper 并被断言的文件。
+    product_markers = bool(re.search(
+        r"(?mi)(?:^\s*(?:from|import)\s+(?!pytest\b|os\b|sys\b|json\b|re\b|"
+        r"pathlib\b|tempfile\b|shutil\b|subprocess\b|datetime\b|sqlite3\b|"
+        r"time\b|unittest\b|typing\b|math\b|random\b|collections\b|itertools\b|"
+        r"functools\b|contextlib\b|socket\b|urllib\b|http\b|threading\b)\w+"
+        r"|\b(?:subprocess|requests|httpx|urllib\.request|socket|TestClient|"
+        r"test_client|app\.test_client|pytest\.raises)\b)", body))
+    local_helpers = re.findall(
+        r"(?mi)^\s*def\s+(?!test_)([A-Za-z_]\w*)\s*\(", body)
+    if local_helpers and not product_markers:
+        return ("测试只定义并断言了自造的 helper（%s），没有任何产品入口/依赖调用；"
+                "必须真实调用产品并断言其返回值" % "、".join(local_helpers[:4]))
     return ""
+
+
+def _test_generation_requires_change(attempt, changed_tests, rework):
+    """失败重试才要求测试文件真的发生变化。
+
+    上游回退会把原本正确的测试节点重新排队，这不是测试失败重试；此时模型
+    可能生成与工作区完全相同的测试，必须允许通过，否则会误判成测试代码错误。
+    """
+    return (int(attempt or 1) > 1 and not changed_tests
+            and bool(str(rework or "").strip()))
+
+
+def _trivial_test_assertion(line):
+    text = str(line or "").strip()
+    if not text:
+        return False
+    if re.fullmatch(r"assert\s+(?:True|1|not\s+False)", text):
+        return True
+    if re.fullmatch(r"assert\s+(?:True|1)\s*(?:==|is)\s*(?:True|1)", text):
+        return True
+    if re.fullmatch(r"self\.assertTrue\(\s*(?:True|1|not\s+False)\s*\)", text):
+        return True
+    match = re.fullmatch(r"self\.assertEqual\(\s*([^,]+?)\s*,\s*(.+?)\s*\)", text)
+    return bool(match and match.group(1).strip() == match.group(2).strip())
 
 
 _JS_SYNTAX_LINE_RE = re.compile(r":(\d+)\s*$", re.M)
@@ -3389,12 +3730,14 @@ def assemble_stage(workspace, stage, task, node, criteria=None):
         "staged_code": staged_code, "acceptance_map": mapping,
         "acceptance": manifest.get("acceptance") or [],
     }
-    import_scan = _missing_python_source_imports(stage, files)
-    missing_test_imports = (
+    pre_impl = bool((task or node or {}).get("testgen_only"))
+    import_scan = ({"implementation": [], "test": []} if pre_impl
+                   else _missing_python_source_imports(stage, files))
+    missing_test_imports = ([] if pre_impl else (
         _missing_js_test_exports(stage, files)
         + _missing_python_test_imports(stage, files)
-        + import_scan["test"])
-    missing_source_imports = import_scan["implementation"]
+        + import_scan["test"]))
+    missing_source_imports = [] if pre_impl else import_scan["implementation"]
     if missing_test_imports or missing_source_imports:
         implementation_error = bool(missing_source_imports)
         problems = missing_test_imports + missing_source_imports
@@ -3420,7 +3763,7 @@ def assemble_stage(workspace, stage, task, node, criteria=None):
                        "uncovered_acceptance": []})
         return {"ok": False, "output": output,
                 "error": {"code": error_code, "reason": failure, "retryable": False}}
-    api_problems = _python_test_api_problems(stage, files)
+    api_problems = [] if pre_impl else _python_test_api_problems(stage, files)
     if api_problems:
         reason = ("ParamError: 测试调用真实业务类的构造器时漏传必需参数。"
                   "请按接口清单里的 __init__ 签名构造对象后重写测试。\n")
@@ -3626,6 +3969,24 @@ class TestGenAgent:
         lines.append("【验收条件（AC）全文】")
         lines.extend("- %s：%s（出处：%s）" % (item["id"], item["text"], item["source"])
                      for item in criteria)
+        pre_impl = bool(task.get("testgen_only"))
+        if pre_impl:
+            lines.extend([
+                "",
+                "【实现前冻结测试（本任务的核心约束）】",
+                "本任务的测试会在业务实现之前生成并冻结，之后业务实现必须通过这些测试。",
+                "1. 测试的预期只能来自上面的规格、验收条件和设计文档契约，不能以当前工作区"
+                "尚未出现实现为由降低要求、改成占位、skip 或只测试已有骨架。",
+                "2. 允许 import/调用规格或设计文档明确要求的模块、公开函数、类、HTTP 路由、"
+                "CLI 命令，即使当前工作区里还没有这些实现；这是正常的，测试应在实现完成后"
+                "真实执行。"
+                "3. 禁止发明规格/设计文档没有声明的名字和行为。名称不确定时，优先走规格"
+                "明确要求的公开入口（例如 HTTP 路由、脚本入口、CLI），不要猜测内部函数名。",
+                "4. 禁止在测试文件里补写业务逻辑、FakeHandler、模拟路由/存储，也禁止读取或"
+                "写入业务共享数据库文件；需要启动服务时使用临时目录和临时数据库（若规格"
+                "允许配置），或使用规格约定的临时工作目录，避免污染真实数据。",
+                "5. 不要运行测试或根据当前实现改写预期；测试生成后即冻结。",
+            ])
         lines.extend([
             "",
             "【强制要求】",
@@ -3633,10 +3994,14 @@ class TestGenAgent:
             "空文件或只有 docstring 的文件。",
             "2. 每条验收至少一个测试函数：函数名写成 test_ac1_xxx，"
             "或在上方单独一行写 # acceptance: AC-1。",
-            "3. 只能 import 且只能调用上面业务代码/接口清单里真实出现的模块、类名、函数名、"
-            "方法名；严禁 import 未出现的 src.services.* 之类模块，"
-            "严禁调用清单里没有的 add_book/add_reader/get_request 之类方法。"
-            "构造对象必须按接口清单里的 __init__ 签名传参（如缺 readers/rules/items 会直接报错）。",
+            (("3. 本任务处于实现前冻结阶段：只能依据规格、验收条件和设计文档契约编写测试；"
+              "允许引用契约明确要求的模块、公开函数、类、路由和 CLI，即使当前工作区"
+              "尚未出现。禁止臆造契约没有声明的名字；构造对象必须遵守契约里的签名。")
+             if pre_impl else
+             ("3. 只能 import 且只能调用上面业务代码/接口清单里真实出现的模块、类名、函数名、"
+              "方法名；严禁 import 未出现的 src.services.* 之类模块，"
+              "严禁调用清单里没有的 add_book/add_reader/get_request 之类方法。"
+              "构造对象必须按接口清单里的 __init__ 签名传参（如缺 readers/rules/items 会直接报错）。")),
             "4. 只允许写入 tests/test_*.py（文件名以 test_ 开头、以 .py 结尾）；"
             "其它任何文件（README.md、__placeholder.txt 等）都会被直接丢弃。",
             "5. 一个用例只断言一个行为，覆盖正常、边界或异常路径；断言必须具体。",
@@ -3650,9 +4015,11 @@ class TestGenAgent:
             "不能直接对 coroutine 做下标、比较或属性访问。",
             "10. 如果给出了“上一轮你写的测试代码”，本轮必须针对失败点改写，禁止原样重复。",
             "11. 禁止直接调用下划线开头的内部函数（如 _error、_ok、_respond）；"
-            "要测响应就走公开入口。确实必须调用时，测试里要用 "
-            "Flask 的 app.test_request_context() 或 app.app_context() 包住，"
-            "否则会抛 Working outside of application context。",
+            "要测响应就走公开入口。项目的技术形态以规格和任务为准：只有规格明确要求 "
+            "Flask 时才使用 app.test_request_context()/app.app_context()；"
+            "若规格要求单文件标准库脚本（例如 python notes.py 启动 HTTP 服务），"
+            "测试应通过 subprocess 启动该入口并走真实 HTTP，或直接 import 根目录脚本的公开函数，"
+            "不得假设 src/ 包、Flask 或 create_app() 存在。",
             "12. 需要 pytest.raises 校验的构造/调用必须写在 with 块内部，"
             "不能先构造对象再断言——实现可能在构造时就抛异常，"
             "写在外面会让测试报错而不是断言。",
@@ -3692,6 +4059,11 @@ class TestGenAgent:
             "24. 构造被校验的模型/对象前，先读它的校验函数（validate_* / __post_init__）和状态约束，"
             "传入状态一致性要求的全部字段（如 CANCELLED 必须带 cancelled_at/cancelled_by、"
             "NO_SHOW_RELEASED 必须带 released_at）；不要绕过校验去构造非法状态。",
+            "25. 测试只能调用产品真实入口（HTTP 请求、公开函数/类或真实命令行）；"
+            "禁止在测试文件里实现路由分发、字段校验、CRUD、存储更新等业务逻辑，"
+            "禁止定义 _apply_put/_handle_post/_route_* 之类 helper 来伪造请求-响应，"
+            "再断言自己造出来的状态码和响应体；这类测试即使全绿也不证明产品行为。"
+            "如果产品没有实现该入口，应让测试真实调用并失败，而不是在测试里补实现。",
         ])
         if step_note:
             lines.extend([
@@ -3894,7 +4266,11 @@ class TestGenAgent:
             rel for rel in changed
             if _allowed_test_rel(rel) and os.path.isfile(os.path.join(stage, rel))
         ]
-        if attempt > 1 and not changed_tests:
+        # 只有“上一轮测试失败后的定向重试”才必须改写测试。单文件实现链中
+        # 上游回退会把测试节点复位重跑，此时测试本身可能已经正确，允许模型
+        # 原样重新生成，不能套用失败重试的“必须改动”规则，否则会把正确的
+        # 测试判成测试代码错误并重试到人工熔断。
+        if _test_generation_requires_change(attempt, changed_tests, rework):
             return {
                 "ok": False,
                 "output": {
@@ -3932,12 +4308,14 @@ class TestGenAgent:
             {"path": rel, "code": sources[rel][:120000]}
             for rel in files[:12]
         ]
-        import_scan = _missing_python_source_imports(stage, files)
-        missing_test_imports = (
+        pre_impl = bool(task.get("testgen_only"))
+        import_scan = ({"implementation": [], "test": []} if pre_impl
+                       else _missing_python_source_imports(stage, files))
+        missing_test_imports = ([] if pre_impl else (
             _missing_js_test_exports(stage, files)
             + _missing_python_test_imports(stage, files)
-            + import_scan["test"])
-        missing_source_imports = import_scan["implementation"]
+            + import_scan["test"]))
+        missing_source_imports = [] if pre_impl else import_scan["implementation"]
         if missing_test_imports or missing_source_imports:
             implementation_error = bool(missing_source_imports)
             problems = missing_test_imports + missing_source_imports
@@ -3987,7 +4365,7 @@ class TestGenAgent:
                     "retryable": False,
                 },
             }
-        api_problems = _python_test_api_problems(stage, files)
+        api_problems = [] if pre_impl else _python_test_api_problems(stage, files)
         if api_problems:
             reason = ("ParamError: 测试调用真实业务类的构造器时漏传必需参数。"
                       "请按接口清单里的 __init__ 签名构造对象后重写测试。\n")
@@ -4070,6 +4448,8 @@ class TestGenAgent:
             "acceptance": manifest.get("acceptance") or [],
             "uncovered_acceptance": [item["id"] for item in missing],
             "generation_notes": (raw.get("output") or {}).get("summary") or "",
+            "pre_implementation": pre_impl,
+            "pre_implementation_frozen": pre_impl,
         }
         return {"ok": True, "output": output, "error": None}
 
@@ -4087,19 +4467,71 @@ class TestRunnerAgent:
         self.log = log or (lambda *_: None)
 
     def run(self, node, ctx):
+        task = ctx.get("task") or {}
         stage = ctx.get("test_stage") or (node.get("output") or {}).get("test_stage")
+        candidate = ctx.get("candidate") or {}
+        candidate_root = str(candidate.get("root_abs") or "")
+        source_root = candidate_root if candidate_root and os.path.isdir(candidate_root) \
+            else None
+        if task.get("test_frozen"):
+            changed = frozen_test_changes(source_root or self.workspace, task,
+                                          registry_workspace=self.workspace)
+            if changed:
+                reason = "冻结测试被篡改，拒绝执行：" + "；".join(
+                    "%s（%s）" % (item.get("path"), item.get("reason"))
+                    for item in changed[:6])
+                return {
+                    "ok": False,
+                    "output": {"artifact": "test-v1", "passed": 0, "total": 0,
+                               "files": [], "frozen_changes": changed},
+                    "error": {"code": "FAILED_TEST",
+                              "reason": reason, "retryable": False},
+                }
+            if not stage or not os.path.isdir(stage):
+                try:
+                    stage = prepare_frozen_test_stage(
+                        self.workspace, node, task, source_root=source_root)
+                except (OSError, ValueError) as exc:
+                    return {
+                        "ok": False,
+                        "output": {"artifact": "test-v1", "passed": 0,
+                                   "total": 0, "files": []},
+                        "error": {"code": "FAILED_TEST", "reason": str(exc),
+                                  "retryable": False},
+                    }
         if not stage or not os.path.isdir(stage):
             return {
                 "ok": False,
                 "output": {"artifact": "test-v1", "passed": 0, "total": 0, "files": []},
-                "error": {"code": "FAILED_TEST", "reason": "找不到已审查的测试 staging",
+                "error": {"code": "FAILED_TEST", "reason": "找不到已冻结的测试 staging",
                           "retryable": False},
             }
-        self.log("执行经人工放行的测试 staging：%s" % stage)
-        return execute_test_unit(
-            self.workspace, stage, node, ctx.get("task") or {},
+        if candidate:
+            manifest = load_manifest(stage) or {}
+            manifest["candidate"] = candidate
+            _write_json(os.path.join(stage, "manifest.json"), manifest)
+        self.log("执行冻结测试 staging：%s（%s）"
+                 % (stage, "候选 %s" % candidate.get("hash", "")[:12]
+                    if candidate else "活工作区"))
+        result = execute_test_unit(
+            self.workspace, stage, node, task,
             timeout=ctx.get("test_timeout"),
+            source_root=source_root,
         )
+        if candidate and isinstance(result, dict):
+            output = result.get("output") or {}
+            report = result.get("report") or output.get("test_report")
+            if isinstance(report, dict):
+                report["candidate"] = dict(candidate)
+                report_path = str(output.get("test_report_path") or "")
+                if report_path:
+                    _write_json(report_path, report)
+                stage_report = os.path.join(stage, REPORT_NAME)
+                if os.path.isdir(stage):
+                    _write_json(stage_report, report)
+                output["candidate"] = dict(candidate)
+            result["candidate"] = dict(candidate)
+        return result
 
 
 class TestReviewAgent:
