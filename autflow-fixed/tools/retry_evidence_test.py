@@ -186,6 +186,14 @@ def main():
     check(any("没有任何文件变化" in msg for msg in refused),
           "拒绝理由说明是“没有任何文件变化”：%s" % (refused or results))
 
+    # 4b) 人工挂起的节点即使带着历史累计的“无变化”计数，也必须能人工重试
+    node4["status"] = "WAITING_HUMAN"
+    node4["retry_unchanged"] = 14
+    ok, message = engine.retry_node("N7", "")
+    check(bool(ok), "WAITING_HUMAN 节点可人工重试：%s" % message)
+    check(node4.get("retry_unchanged") == 0,
+          "人工介入后无变化计数归零：%s" % node4.get("retry_unchanged"))
+
     # 5) 签名对“改文件 / 换模型”敏感
     node["status"] = "FAILED"
     sig_before = engine._workspace_signature(node)
@@ -225,6 +233,65 @@ def main():
     evidence2 = engine._retry_evidence(verify_count, "")
     check("测试未通过" in evidence2, "failed 为整数时仍能生成重试证据")
     check("test_bad_password" in evidence2, "failed 为整数时仍带报告失败现场")
+
+    # 6b) 流程性错误（如“返工没有修改任何目标文件”）不能覆盖原始测试失败现场
+    retry_impl = {
+        "kind": "implementation", "status": "WAITING_HUMAN",
+        "message": "不可重试错误，转人工处理",
+        "output": {"files": ["src/m6/view.js", "src/m6/style.css"],
+                   "required_files": ["src/m6/view.js", "src/m6/style.css"]},
+        "logs": ["✗ 执行器 未通过：返工没有修改任何目标文件，不能报告修复成功"],
+        "rework_context": "AssertionError: assert 404 == 200\nE   GET / expected 200",
+        "rework_history": [
+            {"context": "AssertionError: assert 404 == 200\nE   GET / expected 200"}],
+    }
+    evidence3 = engine._retry_evidence(retry_impl, "继续修复")
+    check("assert 404 == 200" in evidence3,
+          "流程性错误不会覆盖原始测试失败现场")
+    check("继续修复" in evidence3, "保留原始现场时仍带上人工要求")
+
+    # 6c) 人工明确要求“回到编码环节”时，必须退回编码节点，而不是在测试节点上原样重跑
+    rb = S.Engine()
+    rb.run["run_id"] = "RUN-ROLLBACKTEST-1"
+    rb.run["workspace"] = workspace
+    rb.run["status"] = "WAITING_HUMAN"
+    rb.run["elapsed"] = 10
+    rb._ensure_loop = lambda: None
+    impl = {"id": "N21", "name": "功能实现", "kind": "implementation",
+            "type": "agent", "status": "SUCCESS", "task_id": "T9",
+            "task": {"id": "T9", "files": ["src/login.py"]},
+            "logs": [], "attempts": [{"attempt": 1}], "gate": {},
+            "output": {"summary": "v1"}}
+    test_node = {"id": "N22", "name": "单元测试与回归", "kind": "verification",
+                 "type": "agent", "status": "WAITING_HUMAN", "task_id": "T10",
+                 "rollback_to": "N21", "message": "冻结测试失败：TypeError",
+                 "test_phase": "approved", "test_report_path": "",
+                 "task": {"id": "T10", "files": ["tests/test_x.py"]},
+                 "logs": ["✗ 测试失败：test_x"], "attempts": [{"error_code": "FAILED_TEST"}],
+                 "gate": {}, "output": {},
+                 "rework": {"note": "回退到编码环节重试", "round": 3}}
+    review = {"id": "N23", "name": "代码评审", "kind": "review",
+              "type": "agent", "status": "WAITING_REVIEW", "task_id": "T11",
+              "task": {"id": "T11", "files": []},
+              "logs": [], "attempts": [], "gate": {}, "output": {}}
+    rb.run["nodes"] = {"N21": impl, "N22": test_node, "N23": review}
+    rb.run["edges"] = [
+        {"source": "N21", "target": "N22", "active": True},
+        {"source": "N22", "target": "N23", "active": True},
+    ]
+    ok, message = rb.retry_node("N22", "回退到编码环节重试")
+    check(bool(ok), "人工要求回到编码环节被接受：%s" % message)
+    check(impl.get("status") == "READY",
+          "回退目标是编码节点并进入 READY（不是只重跑测试节点）：%s" % impl.get("status"))
+    check(test_node.get("status") == "PENDING" and review.get("status") == "PENDING",
+          "测试节点与下游评审一起重置：%s / %s"
+          % (test_node.get("status"), review.get("status")))
+    check((impl.get("rework") or {}).get("kind") == "manual_rollback",
+          "编码节点记录了人工回退轮次：%s" % (impl.get("rework") or {}).get("round"))
+    check("回退到编码环节重试" in str(impl.get("rework_context") or ""),
+          "编码节点拿到了人工要求与原始失败现场")
+    check(test_node.get("test_phase") == "generate",
+          "测试节点重置为重新生成测试阶段：%s" % test_node.get("test_phase"))
 
     # 7) HTTP 层：/api/nodes/<id>/retry 接收 feedback（不再 501/404）
     port = free_port()

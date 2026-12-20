@@ -376,5 +376,85 @@ class RuntimeSmokeTest(unittest.TestCase):
                          "")
 
 
+class TestModuleScopeAndFrozenRepair(unittest.TestCase):
+    def setUp(self):
+        self.ws = tempfile.mkdtemp(prefix="scope-ws-")
+        self.addCleanup(shutil.rmtree, self.ws, True)
+
+    def test_foreign_module_import_is_flagged_as_test_error(self):
+        _write(os.path.join(self.ws, "tests", "test_m1.py"),
+               "from src.api import m2 as m2_api\n")
+        problems = test_unit.test_module_scope_problems(
+            self.ws, ["tests/test_m1.py"], "M1", ["src/m1/service.py"])
+        self.assertTrue(problems)
+        self.assertIn("m2", problems[0])
+
+    def test_own_declared_module_import_is_allowed(self):
+        _write(os.path.join(self.ws, "tests", "test_m1.py"),
+               "from src.m1.service import create_record\n"
+               "from src.m1 import service\n")
+        self.assertEqual(
+            [], test_unit.test_module_scope_problems(
+                self.ws, ["tests/test_m1.py"], "M1", ["src/m1/service.py"]))
+
+    def test_undeclared_module_entry_is_flagged(self):
+        _write(os.path.join(self.ws, "tests", "test_m6.py"),
+               "from src.m6.app import create_app\n")
+        problems = test_unit.test_module_scope_problems(
+            self.ws, ["tests/test_m6.py"], "M6", ["src/m6/view.js"])
+        self.assertTrue(problems)
+        self.assertIn("src.m6.app", problems[0])
+
+    def test_dynamic_and_embedded_imports_are_flagged(self):
+        _write(os.path.join(self.ws, "tests", "test_m6.py"),
+               "import importlib\n"
+               "module = importlib.import_module('src.m6.app')\n"
+               "CODE = 'from src.m6.app import create_app'\n")
+        problems = test_unit.test_module_scope_problems(
+            self.ws, ["tests/test_m6.py"], "M6", ["src/m6/view.js"])
+        self.assertTrue(problems)
+        self.assertTrue(all("src.m6.app" in item for item in problems))
+
+    def test_repairable_frozen_test_rewrites_instead_of_human(self):
+        engine = server.Engine()
+        node = {
+            "id": "N35", "kind": "verification", "task_id": "T31",
+            "status": "RUNNING", "logs": [], "deps": ["N34"],
+            "attempts": [{"result": "running"}],
+            "test_phase": "approved", "test_stage": "stage-frozen",
+        }
+        impl = {
+            "id": "N34", "kind": "implementation", "task_id": "T30",
+            "status": "SUCCESS", "logs": [], "deps": ["N33"], "attempts": [],
+        }
+        engine.run = {
+            "run_id": "RUN-SCOPE", "status": "RUNNING", "elapsed": 1.0,
+            "nodes": {"N35": node, "N34": impl}, "events": [],
+            "workflow": {}, "edges": [],
+            "tasks": [
+                {"id": "T31", "kind": "verification",
+                 "files": ["tests/test_m6.py"], "test_frozen": True},
+                {"id": "T30", "kind": "implementation",
+                 "files": ["src/m6/view.js"]},
+            ],
+            "stats": {"retries": 0},
+        }
+        failure = ("ImportError: 测试导入了本模块之外的实现文件")
+        report = {
+            "failure_owner": "test",
+            "failure_signature": "test import outside module scope",
+            "test_repairable": True,
+            "output_tail": failure,
+        }
+        engine._handle_test_failure(
+            node, server.AgentResult.failure(
+                server.make_error("FAILED_TEST", failure),
+                output={"test_report": report, "output_tail": failure}))
+        self.assertEqual(node["status"], "PENDING")
+        self.assertEqual(node["test_phase"], "generate")
+        self.assertTrue(node.get("frozen_repair_pending"))
+        self.assertEqual(impl["status"], "SUCCESS")
+
+
 if __name__ == "__main__":
     unittest.main()

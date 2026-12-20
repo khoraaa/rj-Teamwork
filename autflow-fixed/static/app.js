@@ -1249,6 +1249,7 @@ function showDetailTab() {
   $('#paneDetail').hidden = false;
   $('#paneTimeline').hidden = true;
   if ($('#paneFiles')) $('#paneFiles').hidden = true;
+  if ($('#paneDiagnosis')) $('#paneDiagnosis').hidden = true;
 }
 
 function selectNode(id) {
@@ -1582,11 +1583,15 @@ function renderDetail(force) {
                </div>`;
   } else if (n.status === 'WAITING_HUMAN' || n.status === 'FAILED') {
     const lastErr = (n.attempts || []).slice().reverse().find(a => a.error_code);
+    const rollbackBtn = n.rollback_to
+      ? `<button class="btn warn" onclick="doRollback('${n.id}')">回退到编码环节重试</button>`
+      : '';
     actions = `<input id="retryNote" class="ap-input" value="${esc(app.retryNote || '')}"
                       oninput="app.retryNote = this.value"
                       placeholder="这次要改什么（可留空：留空时自动附上失败现场与报错）">
                <div class="ap-note">重试会带上最后一次的真实失败现场（${esc((lastErr && lastErr.error_code) || '无错误码')}）；产物完全没有变化时会被拒绝，避免空转。</div>
                <div class="ap-btns">
+                 ${rollbackBtn}
                  <button class="btn warn" onclick="doRetry('${n.id}')">重试该节点</button>
                  <button class="btn ghost" onclick="doSkip('${n.id}')">跳过</button>
                </div>`;
@@ -2670,6 +2675,16 @@ function focusNodeById(id) {
 }
 
 /* ----------------------------------------------------------------- state */
+function diagNodeSignature(nodes) {
+  return (nodes || []).map(n => {
+    const report = n.test_report || {};
+    return [n.id, n.status, n.retry_unchanged || 0, n.rollback_count || 0,
+      report.run_id || '', report.node_id || '', report.attempt || '',
+      (n.uncovered_acceptance || []).length, (n.attempts || []).length,
+      n.error_code || '', ((n.diagnosis || {}).title) || ''].join('~');
+  }).join('|');
+}
+
 function applySnapshot(s) {
   if (app.frozen) return;          // 历史回看期间不被实时状态覆盖
   if (app.preview) {               // 预览期间画布是人造的，不接受实时快照改图
@@ -2700,6 +2715,7 @@ function applySnapshot(s) {
   appendEvents(app.events);
 
   render();
+  loadRunDiagnosis(true);
 }
 
 function applyPatch(p) {
@@ -2715,6 +2731,8 @@ function applyPatch(p) {
   app.version = p.version;
 
   const prevStatus = app.run.status;
+  const prevRunId = app.runId;
+  const prevNodeSig = diagNodeSignature(app.nodes);
   // 新的一次运行（run_id 变化）→ 清空时间线，避免旧序号屏蔽新事件
   if (p.run && p.run.run_id && p.run.run_id !== app.runId) {
     app.runId = p.run.run_id;
@@ -2744,6 +2762,10 @@ function applyPatch(p) {
   if (prevStatus === 'IDLE' && app.run.status !== 'IDLE') { refresh(); return; }
   if (prevStatus !== 'IDLE' && app.run.status === 'IDLE') { refresh(); return; }
   render();
+  const nodeDiagChanged = !!p.nodes && prevNodeSig !== diagNodeSignature(app.nodes);
+  if (prevStatus !== app.run.status || prevRunId !== app.runId || nodeDiagChanged) {
+    loadRunDiagnosis(true);
+  }
 }
 
 async function refresh() {
@@ -3231,6 +3253,42 @@ async function doRetry(id) {
     await refresh();
   }
 }
+async function doRollback(id) {
+  const box = $('#retryNote');
+  const feedback = String((box ? box.value : app.retryNote) || '').trim()
+    || '回到编码环节重试';
+  const r = await api(`/api/nodes/${id}/retry`, { feedback, rollback: true });
+  if (r && r.ok === false) toast(r.message || '节点不能回退', true);
+  else {
+    app.retryNote = '';
+    toast('已回退到编码环节重新执行');
+    await refresh();
+  }
+}
+
+async function doDiagnosisFix(btn) {
+  const id = String(btn.dataset.nodeId || '');
+  if (!id) return;
+  const rollback = btn.dataset.rollback === '1';
+  const feedback = String(btn.dataset.feedback || '').trim()
+    || (rollback ? '回到编码环节重试' : '带失败现场重新执行');
+  if (rollback && !window.confirm('确认回退到编码环节重新执行？')) return;
+  btn.disabled = true;
+  try {
+    const r = await api(`/api/nodes/${encodeURIComponent(id)}/retry`, { feedback, rollback });
+    if (r && r.ok === false) {
+      toast(r.message || (rollback ? '节点不能回退' : '节点不能重试'), true);
+      return;
+    }
+    toast(rollback ? '已回退到编码环节重新执行' : '已带着失败现场重新执行');
+    await refresh();
+  } catch (e) {
+    toast('操作失败：' + (e && e.message ? e.message : e), true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 function doSkip(id) { api(`/api/nodes/${id}/skip`); }
 
 function pendingReviewNodes() {
@@ -3471,7 +3529,10 @@ function bindUI() {
     $('#paneTimeline').hidden = tab !== 'timeline';
     const files = $('#paneFiles');
     if (files) files.hidden = tab !== 'files';
+    const diag = $('#paneDiagnosis');
+    if (diag) diag.hidden = tab !== 'diagnosis';
     if (tab === 'files') loadRunFiles();
+    if (tab === 'diagnosis') loadRunDiagnosis();
   });
 
   document.addEventListener('keydown', (e) => {
@@ -4262,6 +4323,7 @@ async function viewHistory(runId) {
     appendEvents(app.events);
     app.needFit = true;
     render();
+    loadRunDiagnosis(true);
     $('#histBanner').hidden = false;
     $('#histBannerText').textContent =
       `正在回看 ${it.run_id} · ${it.workflow_version || '—'} · ${RUN_STATUS[it.status] || it.status} · ${fmtTs(it.ended_ts)}`;
@@ -5023,6 +5085,131 @@ function renderFileBadge() {
   if (!badge) return;
   const n = ((app.run && app.run.artifacts) || []).length;
   badge.textContent = n;
+}
+
+/* ================================================================ 问题诊断 */
+function updateDiagBadge(summary) {
+  const badge = $('#diagCount');
+  if (!badge) return;
+  const total = Number((summary && summary.total) || 0);
+  badge.textContent = total;
+  badge.classList.toggle('diag-hot', !!((summary && summary.critical) > 0));
+}
+
+function diagSeverityLabel(sev) {
+  return ({ critical: '阻塞', warning: '注意', info: '提示' }[sev] || '提示');
+}
+
+function diagCategoryLabel(cat) {
+  return ({
+    contract: '规范契约', node: '节点阻塞', retry: '重复失败',
+    test: '测试证据', acceptance: '验收覆盖', deliverable: '交付成果',
+    run: '运行状态'
+  }[cat] || cat || '运行检查');
+}
+
+function renderRunDiagnosis(r) {
+  const list = $('#diagList'), hint = $('#diagHint');
+  if (!list) return;
+  const s = r.summary || {};
+  const findings = r.findings || [];
+  const fixed = Array.isArray(r.fixed) ? r.fixed : [];
+  updateDiagBadge(s);
+  const bits = [];
+  if (findings.length) bits.push(`共 ${findings.length} 个开放问题`);
+  if (fixed.length) bits.push(`待核验 ${fixed.length}`);
+  if (s.resolved) bits.push(`已核销 ${s.resolved}`);
+  if (s.unresolved) bits.push(`未解决 ${s.unresolved}`);
+  if (s.regressed) bits.push(`回归 ${s.regressed}`);
+  if (hint) {
+    hint.textContent = bits.length
+      ? bits.join(' · ') + ` · 阻塞 ${s.critical || 0} · 注意 ${s.warning || 0} · 提示 ${s.info || 0}`
+      : '未发现开放问题，也没有待核验项';
+  }
+  let html = '';
+  if (!findings.length) {
+    html = `<div class="diag-empty"><b>${fixed.length ? `有 ${fixed.length} 个问题等待核验` : '没有需要处理的问题'}</b>
+      <span>${fixed.length ? '问题已从诊断列表消失，但还没有拿到客观通过证据。' : '契约、节点、测试证据与交付检查均未发现异常。'}</span></div>`;
+  } else {
+    html = findings.map(f => {
+      const sev = f.severity || 'info';
+      const meta = [
+        diagCategoryLabel(f.category),
+        f.status === 'regressed' ? '回归' : (f.status === 'unresolved' ? '修复后仍失败' : ''),
+        f.error_code ? f.error_code : '',
+        (Number(f.occurrences) > 1 ? `出现 ${f.occurrences} 次` : ''),
+        f.first_seen ? ('首次发现 ' + String(f.first_seen).slice(0, 19).replace('T', ' ')) : ''
+      ].filter(Boolean).join(' · ');
+      const actions = (f.fix_actions || []).map(a =>
+        `<button type="button" class="diag-fix" data-node-id="${esc(a.node_id || '')}" data-rollback="${a.rollback ? '1' : '0'}" data-feedback="${esc(a.feedback || '')}">${esc(a.label || '修复')}</button>`
+      ).join('');
+      return `<article class="diag-card ${esc(sev)}">
+        <div class="diag-card-head">
+          <span class="diag-sev ${esc(sev)}">${esc(diagSeverityLabel(sev))}</span>
+          ${f.status && f.status !== 'open' ? `<span class="diag-status ${esc(f.status)}">${esc(f.status === 'regressed' ? '回归' : '未解决')}</span>` : ''}
+          ${f.node_id ? `<button type="button" class="diag-node" data-node-id="${esc(f.node_id)}">${esc(f.node_id)}</button>` : ''}
+          <b>${esc(f.title || '')}</b>
+        </div>
+        ${f.detail ? `<div class="diag-detail">${esc(f.detail)}</div>` : ''}
+        ${f.evidence ? `<div class="diag-evidence"><span>证据</span>${esc(f.evidence)}</div>` : ''}
+        ${f.suggestion ? `<div class="diag-suggestion"><span>建议</span>${esc(f.suggestion)}</div>` : ''}
+        ${actions ? `<div class="diag-actions">${actions}</div>` : ''}
+        <div class="diag-meta">${esc(meta)}</div>
+      </article>`;
+    }).join('');
+  }
+  if (fixed.length) {
+    html += `<details class="diag-fixed">
+      <summary>等待核验的问题（${fixed.length}）</summary>
+      ${fixed.map(f => `<div class="diag-resolved-row">
+        <span>${esc(f.title || '')}${f.node_id ? ` · ${esc(f.node_id)}` : ''}${f.pending_reason ? ` · ${esc(f.pending_reason)}` : ''}</span>
+        <em>待核验</em>
+      </div>`).join('')}
+    </details>`;
+  }
+  if (Array.isArray(r.resolved) && r.resolved.length) {
+    html += `<details class="diag-resolved">
+      <summary>已核销问题（${r.resolved.length}）</summary>
+      ${r.resolved.map(f => `<div class="diag-resolved-row">
+        <span>${esc(f.title || '')}${f.closed_evidence ? ` · ${esc(f.closed_evidence)}` : ''}</span>
+        <em>${esc(String(f.closed_at || f.resolved_at || '').slice(0, 19).replace('T', ' '))}</em>
+      </div>`).join('')}
+    </details>`;
+  }
+  list.innerHTML = html;
+  list.querySelectorAll('.diag-node').forEach(btn => {
+    btn.onclick = () => focusNodeById(btn.dataset.nodeId || '');
+  });
+  list.querySelectorAll('.diag-fix').forEach(btn => {
+    btn.onclick = () => doDiagnosisFix(btn);
+  });
+}
+
+let diagRequestSeq = 0;
+async function loadRunDiagnosis(silent) {
+  const list = $('#diagList'), hint = $('#diagHint');
+  const rid = currentRunId();
+  if (!rid) {
+    diagRequestSeq++;
+    updateDiagBadge({});
+    if (list) list.innerHTML = '<div class="empty">还没有运行</div>';
+    if (hint) hint.textContent = '启动运行后检查契约、阻塞节点、测试证据与交付缺口';
+    return;
+  }
+  const seq = ++diagRequestSeq;
+  if (!silent && list) list.innerHTML = '<div class="empty">检查中…</div>';
+  try {
+    const r = await getJSON('/api/runs/' + encodeURIComponent(rid) + '/diagnose');
+    if (seq !== diagRequestSeq) return;   // 已有更新的一次请求，丢弃旧结果
+    const pane = $('#paneDiagnosis');
+    updateDiagBadge(r.summary || {});
+    if (!silent || (pane && !pane.hidden)) renderRunDiagnosis(r);
+  } catch (e) {
+    if (seq !== diagRequestSeq) return;
+    if (!silent && list) {
+      list.innerHTML = '<div class="empty">诊断失败：' + esc(e && e.message ? e.message : e) + '</div>';
+    }
+  }
 }
 
 async function loadRunFiles() {

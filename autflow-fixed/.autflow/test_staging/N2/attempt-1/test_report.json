@@ -1,0 +1,29 @@
+{
+  "summary": {
+    "passed": 0,
+    "failed": 0,
+    "skipped": 0,
+    "collect_errors": 1
+  },
+  "cases": [],
+  "coverage": [],
+  "uncovered_acceptance": [],
+  "manual_pending": [],
+  "error_code": "FAILED_TEST",
+  "failure_owner": "test",
+  "failure_signature": "contract test scope violation",
+  "output_tail": "契约测试范围冲突：测试文件 tests/test_a.py:1 导入了应用入口 src.app，但契约禁止模块测试依赖应用入口",
+  "test_repairable": true,
+  "execution": {
+    "kind": "unknown",
+    "runner": "",
+    "mock": false,
+    "demo": false,
+    "real_tests": false,
+    "runtime_verified": false,
+    "executed_cases": 0
+  },
+  "runtime_verified": false,
+  "mock": false,
+  "demo": false
+}

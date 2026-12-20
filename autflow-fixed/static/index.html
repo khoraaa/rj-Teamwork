@@ -171,6 +171,7 @@
     <div class="tabs">
       <button class="tab active" data-tab="detail">节点详情</button>
       <button class="tab" data-tab="timeline">事件时间线</button>
+      <button class="tab" data-tab="diagnosis">问题诊断 <b id="diagCount" class="tab-badge">0</b></button>
       <button class="tab" data-tab="files">运行产物 <b id="fileCount" class="tab-badge">0</b></button>
     </div>
     <div class="pane" id="paneDetail">
@@ -178,6 +179,13 @@
     </div>
     <div class="pane" id="paneTimeline" hidden>
       <div class="timeline" id="timeline"></div>
+    </div>
+    <div class="pane" id="paneDiagnosis" hidden>
+      <div class="files-head">
+        <span class="panel-note" id="diagHint">检查契约、阻塞节点、测试证据与交付缺口</span>
+        <button class="btn sm ghost" onclick="loadRunDiagnosis()">刷新</button>
+      </div>
+      <div class="diag-list" id="diagList"><div class="empty">还没有诊断结果</div></div>
     </div>
     <div class="pane" id="paneFiles" hidden>
       <div class="files-head">

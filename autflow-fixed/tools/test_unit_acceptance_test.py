@@ -1242,6 +1242,43 @@ class ToolAgentOutputGuardTest(unittest.TestCase):
         self.assertTrue(result["ok"], result.get("error"))
         self.assertEqual(client.budgets[:2], [4096, 8192])
 
+    def test_length_truncation_raises_budget_beyond_16384(self):
+        """设置里已是 16384 时，编码阶段长度截断仍要有继续扩额的空间。"""
+
+        class FakeClient:
+            def __init__(self):
+                self.budgets = []
+                self.calls = 0
+
+            def chat(self, messages, tools=None, timeout=60, ai_id=None,
+                     tool_choice=None, max_tokens=None):
+                self.calls += 1
+                self.budgets.append(max_tokens)
+                if self.calls == 1:
+                    reply = {
+                        "content": "输出很长，写到一半被截断",
+                        "tool_calls": [],
+                        "finish": "length",
+                    }
+                elif self.calls == 2:
+                    reply = ToolAgentOutputGuardTest.write_reply(
+                        "src/service.py", "def login():\n    return True\n")
+                elif self.calls == 3:
+                    reply = ToolAgentOutputGuardTest.write_reply(
+                        "tests/test_service.py",
+                        "def test_login():\n    assert login() is True\n")
+                else:
+                    reply = ToolAgentOutputGuardTest.finish_reply()
+                return dict(reply, usage={"in": 1, "out": 1})
+
+        client = FakeClient()
+        result = ToolAgent(
+            client, {"max_steps": 5, "model": "fake", "max_tokens": 16384},
+            self.workspace, run_tests=False,
+        ).run(self.node, {"task": self.task, "attempt": 1})
+        self.assertTrue(result["ok"], result.get("error"))
+        self.assertEqual(client.budgets[:2], [16384, 32768])
+
     def test_finish_is_forced_after_all_targets_are_written(self):
         class FakeClient:
             def __init__(self):
@@ -2599,6 +2636,66 @@ class TestExecTimeLimit(unittest.TestCase):
         self.assertEqual(600.0, engine._exec_time_limit(
             {"kind": "verification", "test_timeout": 60,
              "test_phase": "generate", "timeout": 600}))
+
+    def _coding_node(self, elapsed, activity_at):
+        engine = self._engine()
+        engine.run.update({
+            "elapsed": float(elapsed), "status": "RUNNING",
+            "stats": {"retries": 0, "skipped": 0},
+        })
+        node = {
+            "id": "N8", "kind": "implementation", "status": "RUNNING",
+            "executing": True, "exec_started": 0.0,
+            "exec_activity_at": float(activity_at),
+            "attempts": [{"attempt": 1, "result": "running"}],
+            "logs": [], "retry_count": 0, "max_retries": 2,
+            "timeout": None,
+        }
+        engine.run["nodes"] = {"N8": node}
+        return engine, node
+
+    def test_coding_node_with_recent_activity_survives_total_timeout(self):
+        import server
+        previous = server.SETTINGS.data.get("timeout")
+        try:
+            server.SETTINGS.data["timeout"] = 180
+            engine, node = self._coding_node(260.0, 250.0)
+            engine._check_exec_timeouts()
+            self.assertTrue(node["executing"])
+            self.assertEqual("RUNNING", node["status"])
+        finally:
+            server.SETTINGS.data["timeout"] = previous
+
+    def test_coding_node_idle_beyond_grace_is_killed(self):
+        import server
+        previous = server.SETTINGS.data.get("timeout")
+        try:
+            server.SETTINGS.data["timeout"] = 180
+            engine, node = self._coding_node(200.0, 0.0)
+            engine._check_exec_timeouts()
+            self.assertFalse(node["executing"])
+            self.assertEqual("E-TIMEOUT", node["attempts"][-1].get("error_code"))
+            self.assertTrue(any("没有新的进展" in line for line in node["logs"]))
+        finally:
+            server.SETTINGS.data["timeout"] = previous
+
+    def test_agent_log_refreshes_exec_activity_and_ignores_stale_token(self):
+        import queue
+        engine = self._engine()
+        engine.run["elapsed"] = 120.0
+        engine._log_q = queue.Queue()
+        engine._results = queue.Queue()
+        node = {
+            "id": "N8", "status": "RUNNING", "executing": True,
+            "exec_token": 7, "exec_started": 0.0,
+            "exec_activity_at": 0.0, "logs": [],
+        }
+        engine.run["nodes"] = {"N8": node}
+        engine._log_q.put(("N8", 7, "调用模型（第 1 步）"))
+        engine._log_q.put(("N8", 6, "旧执行的日志"))
+        engine._drain_results()
+        self.assertEqual(120.0, node["exec_activity_at"])
+        self.assertEqual(["调用模型（第 1 步）"], node["logs"])
 
 
 class TestBlockedReason(unittest.TestCase):

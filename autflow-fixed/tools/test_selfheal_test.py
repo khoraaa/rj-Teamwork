@@ -58,6 +58,41 @@ class FailureContextTest(unittest.TestCase):
                 "E       assert 405 == 404\n")
         self.assertEqual(test_unit.failure_owner(text, ""), "implementation")
 
+    def test_syntax_error_in_src_is_implementation_failure(self):
+        # 测试收集阶段业务代码自己的编译错误，不能被 tests/ 的导入帧带偏。
+        text = ('tests\\test_m2.py:40: in <module>\n'
+                'E   File "C:\\tmp\\run\\src\\api\\m2.py", line 13\n'
+                'E     from __future__ import annotations\n'
+                'E     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n'
+                'E   SyntaxError: from __future__ imports must occur at the beginning of the file\n')
+        self.assertEqual(test_unit.failure_owner(text, ""), "implementation")
+
+
+class CodeArtifactValidationTest(unittest.TestCase):
+    def test_misplaced_future_import_rejected(self):
+        bad = ("from tests.test_m1 import db_path\n"
+               "from __future__ import annotations\n\n"
+               "def f():\n    return 1\n")
+        self.assertIn("编译错误", tool_agent.code_artifact_error("src/api/m2.py", bad))
+
+    def test_product_code_importing_tests_rejected(self):
+        bad = ("from __future__ import annotations\n"
+               "from tests.test_m2 import app\n\n"
+               "def f():\n    return 1\n")
+        self.assertIn("测试模块 tests", tool_agent.code_artifact_error("src/api/m2.py", bad))
+
+    def test_clean_product_code_accepted(self):
+        good = ("from __future__ import annotations\n\n"
+                "def f():\n    return 1\n")
+        self.assertIsNone(tool_agent.code_artifact_error("src/api/m2.py", good))
+
+    def test_test_file_importing_tests_is_allowed(self):
+        # 测试文件相互复用 fixture 不属于产品代码依赖测试。
+        good = ("from __future__ import annotations\n"
+                "from tests.helpers import fixture\n\n"
+                "def test_ac1():\n    assert fixture()\n")
+        self.assertIsNone(tool_agent.code_artifact_error("tests/test_m2.py", good))
+
 
 class RepairPromptTest(unittest.TestCase):
     def setUp(self):

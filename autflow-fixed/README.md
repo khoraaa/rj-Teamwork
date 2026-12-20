@@ -697,6 +697,15 @@ python tools/check_env.py
 
 `sdd_flow_test` 的 8 模块规格因此重新可以编排、可以跑完（58 条断言）。
 
+## 2.11 运行级问题诊断：把“卡在哪”集中说清楚
+
+右侧新增「问题诊断」页签（`GET /api/runs/<run_id>/diagnose`），把分散在节点状态、失败诊断、测试报告、项目契约、交付清单里的异常汇总成问题卡片，按严重程度排序。它是**只读检查**，不会自动改代码、调模型或改节点状态；每个问题带节点跳转、证据和建议。
+
+- 覆盖：节点阻塞（FAILED / WAITING_HUMAN / WAITING_REVIEW 等）、重复失败（`retry_unchanged`）、测试报告出处与失败用例、验收覆盖缺口、契约缺失/校验失败、交付成果未就绪/空文件/缺少入口、运行与节点状态不一致。
+- 问题台账：结果同时写入工作区 `.autflow/diagnosis.json`，以 fingerprint 去重，保留 `occurrences`、`first_seen`、`last_seen`；问题消失后归档为 resolved，重新出现时标记 reopened。
+- 空文件检查忽略 `__init__.py`、`.gitkeep`、`py.typed`；未记录 `run_id/node_id/attempt` 的历史测试报告会提示“缺少本次运行的出处”。
+- 回归测试：`python tools/diagnose_test.py`（5 项）。
+
 ---
 
 ## 3\. 演示脚本（约 110 秒）

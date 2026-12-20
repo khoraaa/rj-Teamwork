@@ -158,6 +158,13 @@ class ContentCheckTest(unittest.TestCase):
                 "    with pytest.raises(ValueError):\n        register('x')\n")
         self.assertEqual(test_unit._test_file_problem(code), "")
 
+    def test_exec_workaround_rejected(self):
+        code = ("import src.app as module\n\n"
+                "def test_ac1():\n"
+                "    exec('pass', {})\n"
+                "    assert module is not None\n")
+        self.assertIn("exec", test_unit._test_file_problem(code))
+
 
 class PruneTest(unittest.TestCase):
     def test_removes_foreign_files_keeps_tests(self):

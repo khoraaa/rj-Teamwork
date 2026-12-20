@@ -106,6 +106,36 @@ class TestUnitScope(unittest.TestCase):
         self.assertEqual(report["coverage"][0]["status"], "uncovered")
         self.assertEqual(report["uncovered_acceptance"], ["AC-1"])
 
+    def test_backend_module_may_use_app_factory(self):
+        os.makedirs(os.path.join(self.workspace, "tests"), exist_ok=True)
+        test_path = os.path.join(self.workspace, "tests", "test_m2.py")
+        with open(test_path, "w", encoding="utf-8") as stream:
+            stream.write(
+                "from src.app import create_app\n"
+                "def test_ac1_records():\n"
+                "    assert create_app\n")
+        problems = test_unit.test_module_scope_problems(
+            self.workspace, ["tests/test_m2.py"], "M2",
+            ["src/m2/service.py", "src/m2/models.py", "src/api/m2.py"])
+        self.assertEqual(problems, [])
+
+    def test_module_tests_cannot_depend_on_app_assembly(self):
+        os.makedirs(os.path.join(self.workspace, "tests"), exist_ok=True)
+        test_path = os.path.join(self.workspace, "tests", "test_m6.py")
+        with open(test_path, "w", encoding="utf-8") as stream:
+            stream.write(
+                "def test_ac2_root_page():\n"
+                "    launcher = 'from src.app import create_app'\n"
+                "    assert launcher\n")
+        problems = test_unit.test_module_scope_problems(
+            self.workspace, ["tests/test_m6.py"], "M6",
+            ["src/m6/view.js", "src/m6/style.css"])
+        self.assertTrue(any("应用装配" in item for item in problems), problems)
+        allowed = test_unit.test_module_scope_problems(
+            self.workspace, ["tests/test_m6.py"], "M6",
+            ["app/server.py", "static/index.html"])
+        self.assertEqual(allowed, [])
+
     def test_manual_skip_is_manual_status_not_uncovered(self):
         task = task_with("页面无横向滚动")
         cases = [
@@ -243,6 +273,14 @@ class TestUnitScope(unittest.TestCase):
         self.assertEqual(totals["manual_pending"], 1)
         self.assertEqual(manual_pending[0]["acceptance_id"], "AC-1")
         self.assertEqual(acceptance[0]["status"], "manual")
+
+    def test_scope_rework_does_not_require_rewritten_tests(self):
+        self.assertFalse(test_unit._test_generation_requires_change(
+            7, [], "同一失败签名连续出现 3 次（test import outside module scope）"))
+        self.assertFalse(test_unit._test_generation_requires_change(
+            2, [], "测试导入了本模块之外的实现文件"))
+        self.assertTrue(test_unit._test_generation_requires_change(
+            2, [], "tests/test_m2.py: AssertionError: assert 500 == 200"))
 
 
 if __name__ == "__main__":

@@ -645,6 +645,50 @@ table.att td{padding:3px 5px; color:#475569; border-bottom:1px solid #f1f5f9}
 .tab-badge{display:inline-block; min-width:16px; padding:0 4px; border-radius:999px; font-size:10px;
   background:#e2e8f0; color:#475569; text-align:center; font-weight:600}
 .tab.active .tab-badge{background:#dbeafe; color:#1d4ed8}
+.tab-badge.diag-hot{background:#fee2e2; color:#b91c1c}
+.tab.active .tab-badge.diag-hot{background:#fecaca; color:#991b1b}
+.diag-list{flex:1; overflow:auto; padding:8px 10px; display:flex; flex-direction:column; gap:8px}
+.diag-empty{display:flex; flex-direction:column; gap:5px; padding:18px 8px; color:#64748b; font-size:12px; text-align:center}
+.diag-empty b{color:#165e3b; font-size:13px}
+.diag-card{border:1px solid var(--line); border-left:3px solid #94a3b8; border-radius:8px;
+  background:#fff; padding:9px 10px; font-size:12px; line-height:1.55; box-shadow:0 1px 2px rgba(15,23,42,.04)}
+.diag-card.critical{border-left-color:#dc2626; background:#fff8f8}
+.diag-card.warning{border-left-color:#d97706; background:#fffbeb}
+.diag-card.info{border-left-color:#2563eb; background:#f8fbff}
+.diag-card-head{display:flex; align-items:flex-start; gap:6px; flex-wrap:wrap}
+.diag-card-head b{flex:1; min-width:0; color:#1e293b; font-size:12px; line-height:1.4}
+.diag-sev{flex:none; padding:1px 6px; border-radius:999px; font-size:10px; font-weight:700;
+  background:#e2e8f0; color:#475569}
+.diag-sev.critical{background:#fee2e2; color:#b91c1c}
+.diag-sev.warning{background:#fef3c7; color:#b45309}
+.diag-sev.info{background:#dbeafe; color:#1d4ed8}
+.diag-node{flex:none; border:1px solid #cbd5e1; background:#fff; border-radius:4px;
+  padding:0 5px; font-size:10.5px; color:#334155; cursor:pointer}
+.diag-node:hover{background:#eff6ff; border-color:#93c5fd}
+.diag-detail{margin-top:6px; color:#334155; white-space:pre-wrap; word-break:break-word}
+.diag-evidence,.diag-suggestion{margin-top:5px; padding:5px 7px; border-radius:6px;
+  background:rgba(255,255,255,.72); color:#475569; font-size:11px;
+  white-space:pre-wrap; word-break:break-word}
+.diag-evidence span,.diag-suggestion span{display:inline-block; margin-right:5px; font-weight:700; color:#64748b}
+.diag-suggestion{background:#f0fdf4; color:#166534}
+.diag-suggestion span{color:#15803d}
+.diag-status{flex:none; padding:1px 6px; border-radius:999px; font-size:10px; font-weight:700}
+.diag-status.unresolved{background:#fef3c7; color:#92400e}
+.diag-status.regressed{background:#fee2e2; color:#b91c1c}
+.diag-actions{display:flex; gap:6px; flex-wrap:wrap; margin-top:7px}
+.diag-fix{border:1px solid #93c5fd; background:#eff6ff; color:#1d4ed8; border-radius:6px;
+  padding:3px 9px; font-size:11px; cursor:pointer}
+.diag-fix:hover{background:#dbeafe; border-color:#60a5fa}
+.diag-fix:disabled{opacity:.55; cursor:wait}
+.diag-meta{margin-top:6px; color:#94a3b8; font-size:10.5px}
+.diag-fixed,.diag-resolved{margin-top:4px; font-size:11px; color:#64748b}
+.diag-fixed summary,.diag-resolved summary{cursor:pointer; padding:4px 2px}
+.diag-fixed{margin-top:8px; padding:0 4px; border-radius:6px; background:#f8fafc}
+.diag-resolved summary{cursor:pointer; padding:4px 2px}
+.diag-resolved-row{display:flex; gap:8px; justify-content:space-between; padding:4px 2px;
+  border-top:1px solid #eef2f7}
+.diag-resolved-row span{flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis}
+.diag-resolved-row em{flex:none; color:#94a3b8; font-style:normal}
 .files-head{display:flex; align-items:center; justify-content:space-between; gap:8px;
   padding:8px 10px; border-bottom:1px solid var(--line)}
 .file-list{flex:1; overflow:auto; padding:6px 0}

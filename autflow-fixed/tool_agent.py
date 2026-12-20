@@ -32,6 +32,11 @@ PYTHON = ('"%s"' % sys.executable) if " " in sys.executable else sys.executable
 MAX_FILE_BYTES = 400 * 1024
 MAX_RUN_BYTES = 24 * 1024 * 1024
 MAX_OUTPUT = 8000
+# 工具编码阶段的单轮输出预算上限。模型在写多份/较长文件时可能先触发
+# max_tokens 截断；之前上限固定在 16384，而设置里的 max_tokens 也常是
+# 16384，导致截断后预算没有继续上调的空间。给一个更高的上限，让“长度截断
+# 自动扩额”能真正生效；多文件仍要求每轮只写一个文件，避免一次塞满输出。
+MAX_AGENT_OUTPUT_TOKENS = 32768
 
 
 def code_artifact_error(path, content):
@@ -53,6 +58,25 @@ def code_artifact_error(path, content):
         tree = ast.parse(text)
     except SyntaxError as exc:
         return "Python 语法错误：%s" % (exc.msg or exc)
+    # ast.parse 不检查 from __future__ 的位置（会等到 compile/运行才报错）；
+    # 产物必须能被真正编译执行，否则测试收集阶段就会卡死。
+    try:
+        compile(text, name, "exec")
+    except SyntaxError as exc:
+        return "Python 编译错误：%s（第 %s 行）" % (exc.msg or exc, exc.lineno or "?")
+    # 产品代码（src/app）不得导入 tests.*，否则测试收集时会被测试模块的导入
+    # 循环/语法问题污染，业务模块也失去独立性。
+    if not norm.startswith("tests/"):
+        for node in ast.walk(tree):
+            modules = []
+            if isinstance(node, ast.Import):
+                modules = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                modules = [node.module or ""]
+            for module in modules:
+                if module.split(".", 1)[0] == "tests":
+                    return ("产品代码不得导入测试模块 tests.*（%s）；"
+                            "测试应由测试节点独立编写" % module)
     substantive = False
     stack = list(tree.body)
     while stack:
@@ -875,6 +899,9 @@ class ToolAgent:
             if name == "run_command":
                 if not self.allow_commands:
                     return {"ok": False, "error": "当前测试生成阶段禁止执行命令"}
+                self.log("执行命令（超时上限 %ss）：%s"
+                         % (int(self.settings.get("timeout") or 180),
+                            args.get("command")))
                 res = self.ws.run(args.get("command") or "",
                                   timeout=int(self.settings.get("timeout") or 180))
                 self.log("执行 %s → exit %s" % (args.get("command"), res["code"]))
@@ -959,8 +986,9 @@ class ToolAgent:
                 "DATABASE_URL": "sqlite:///" + os.path.join(temp, "notes.db").replace("\\", "/"),
                 "PYTHONUNBUFFERED": "1",
             })
+            probe_python = _workspace_venv_python(self.ws) or sys.executable
             proc = subprocess.Popen(
-                [sys.executable, target], cwd=temp, env=env,
+                [probe_python, target], cwd=temp, env=env,
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 text=True, encoding="utf-8", errors="replace")
             deadline = time.time() + 6
@@ -1081,7 +1109,8 @@ class ToolAgent:
             " m=importlib.util.module_from_spec(s); s.loader.exec_module(m)\n"
         ) % (targets,)
         try:
-            res = subprocess.run([sys.executable, "-c", probe], cwd=self.ws.root,
+            probe_python = _workspace_venv_python(self.ws) or sys.executable
+            res = subprocess.run([probe_python, "-c", probe], cwd=self.ws.root,
                                  capture_output=True, text=True, timeout=15,
                                  encoding="utf-8", errors="replace")
         except Exception as exc:
@@ -1237,7 +1266,12 @@ class ToolAgent:
             "2c. 修改已有文件时优先用 edit_file 做局部替换（old_text 必须与文件现有内容逐字一致且唯一）；"
             "只有新建文件或文件很短（≤120 行）时才用 write_file 整文件重写。"
             "禁止反复整文件重写几十 KB 的大文件（会超出单轮输出上限被截断）。",
+            "2d. 一次只写一个目标文件：任务有多份目标文件时必须分多轮调用 write_file，"
+            "不要把多份长文件放进同一次输出；单个长文件先用 write_file 写精简完整版，"
+            "再用 edit_file 分块补充，避免整轮输出超长被截断。",
             "3. 写完用 run_command 跑一次测试或自检（python -m pytest -q / python -m py_compile 目标文件 / npm test / node 脚本），确保没有语法错误和 ImportError。",
+            "3c. 产品代码（src/、app/）禁止 import tests.*；from __future__ 必须位于模块开头（文档字符串之后）。"
+            "不要为了跑通而把测试里的 fixture/helper 搬进产品代码。",
             "3a. run_command 可用 ; 串联多条命令（如 python -m py_compile X.py; python -m pytest -q），"
             "逐条执行遇失败即停；不要使用 &&、||、|、>、< 等 shell 串接符。",
             "3b. 修改已有文件时只做最小改动：保留现有公开函数、类、字段、常量名和函数签名，不要整套重写；"
@@ -1552,6 +1586,7 @@ class ToolAgent:
         last_missing_hint = None
         output_budget = max(int(self.settings.get("max_tokens") or 4096),
                             int((ctx or {}).get("min_output_tokens") or 0))
+        output_budget_cap = max(MAX_AGENT_OUTPUT_TOKENS, output_budget)
         # 节点自带 timeout 时以它为准：超时要能被引擎归类成 E-TIMEOUT 并触发重试
         timeout_s = node.get("timeout") or ctx.get("timeout") or self.settings.get("timeout") or 180
         timeout_s = max(1, min(int(timeout_s), 600))
@@ -1629,7 +1664,18 @@ class ToolAgent:
                             "type": "function",
                             "function": {"name": "write_file"},
                         }
-                elif required_targets and self.tools and "finish" in tool_names:
+                elif (required_targets and self.tools and "finish" in tool_names
+                      and finish_refused == 0
+                      and (kind not in ("implementation", "foundation", "design",
+                                        "delivery", "api", "data", "contract",
+                                        "integration")
+                           or changed_targets_before)):
+                    # 编码类节点的目标文件可能已由同任务/上游兄弟步骤写出
+                    # （如接口任务的目标 src/api/m2.py 已由功能任务创建）。
+                    # 此时未改动目标就强制 finish，模型第一步便失去读写机会；
+                    # 完成门槛一旦拒收，模型只能反复被拒而不能修文件。
+                    # 因此编码类节点只有“本轮确实改过目标”后才允许强制 finish，
+                    # 且 finish 曾被拒收后不再强制，确保模型还有机会修正。
                     tool_choice = {
                         "type": "function",
                         "function": {"name": "finish"},
@@ -1643,10 +1689,12 @@ class ToolAgent:
                     # 会吃掉写大文件所需的输出额度并拖慢到超时；工具编码阶段关闭
                     # 思考，把预算留给工具调用正文，靠 run_command 真实自检兜底。
                     kwargs["thinking"] = False
+                self.log("调用模型（第 %d 步，超时上限 %ss）..." % (steps, int(timeout_s)))
                 res = self.client.chat(messages, tools=self.tools, timeout=timeout_s,
                                        ai_id=getattr(self, "ai_id", None),
                                        tool_choice=tool_choice,
                                        max_tokens=output_budget, **kwargs)
+                self.log("模型返回（第 %d 步）" % steps)
             except Exception as exc:                      # LLMError 由上层归类
                 code = getattr(exc, "code", "E-AGENT")
                 return {"ok": False, "error": {"code": code, "reason": str(exc)},
@@ -1659,10 +1707,13 @@ class ToolAgent:
             if content:
                 transcript.append(content[:600])
             truncated_round = res.get("finish") == "length"
-            if truncated_round and output_budget < 16384:
+            budget_raised = False
+            if truncated_round and output_budget < output_budget_cap:
                 # 工具调用里的长文件同样会被截断（如 tests/*.test.mjs 只写到一半）：
                 # 这一轮的内容不完整，下一轮必须抬高预算，否则重写多少次都会再截断。
-                output_budget = min(output_budget * 2, 16384)
+                # 设置里的 max_tokens 常已是 16384，旧上限 16384 会让扩额永远失效。
+                output_budget = min(output_budget * 2, output_budget_cap)
+                budget_raised = True
 
             if not calls:
                 missing_now = self._missing_targets(required_targets)
@@ -1676,7 +1727,11 @@ class ToolAgent:
                         "content": (
                             "上一次输出被 max_tokens 截断，没有产生工具调用。"
                             "不要输出长篇计划或代码正文，必须立即调用 write_file；"
-                            "代码放入工具参数。"
+                            "代码放入工具参数。" +
+                            ("下一轮输出预算已提高到 %d。" % output_budget
+                             if budget_raised else
+                             "输出预算已达上限，请一次只写一个文件，保持精简；"
+                             "长文件先写精简完整版，再用 edit_file 分块补充。")
                         ),
                     })
                     continue
@@ -1778,11 +1833,17 @@ class ToolAgent:
                         error_text = str(result["error"])
                     elif is_write_like and truncated_round:
                         # 本轮输出达到 max_tokens 被截断，内容不完整是长度造成的，
-                        # 不计入无效参数熔断；下一轮预算已提高，让它重写完整文件。
+                        # 不计入无效参数熔断；能提高预算就提高，到上限则要求拆分输出。
                         result["error"] = (
-                            error_text + "（本轮输出被长度上限截断，内容不完整；"
-                            "下一轮输出预算已提高。局部修改请用 edit_file 缩短输出，"
-                            "或保持代码精简后重写完整文件。）")
+                            error_text +
+                            ("（本轮输出被长度上限截断，内容不完整；"
+                             "下一轮输出预算已提高到 %d。局部修改请用 edit_file 缩短输出，"
+                             "或保持代码精简后重写完整文件。）" % output_budget
+                             if budget_raised else
+                             "（本轮输出被长度上限截断，内容不完整；"
+                             "输出预算已达 %d 上限。请一次只写一个文件，"
+                             "长文件先写精简完整版，再用 edit_file 分块补充。）"
+                             % output_budget))
                         error_text = str(result["error"])
                     elif is_write_like:
                         result["error"] = (

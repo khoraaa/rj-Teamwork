@@ -99,7 +99,9 @@ class StubModel(BaseHTTPRequestHandler):
             target = target_match.group(1) if target_match else "tests/test_m1.py"
             choice = payload.get("tool_choice") or {}
             function = (choice.get("function") or {}).get("name")
-            if function == "write_file":
+            # 第一轮平台不强制 write_file（允许模型先读代码），于是 tool_choice 为空；
+            # 假模型在本场景要写测试文件，不能一上来就 finish。
+            if function == "write_file" or not function:
                 arguments = {
                     "path": target,
                     "content": (

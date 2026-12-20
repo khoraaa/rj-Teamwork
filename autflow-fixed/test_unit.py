@@ -1401,6 +1401,14 @@ def failure_owner(detail, workspace=""):
             r"启动后立即退出|启动即退出|启动入口缺失|"
             r"未监听[^\n]{0,30}端口|端口未就绪)", text):
         return "implementation"
+    # 业务代码的编译/导入错误发生在测试收集阶段时，traceback 往往同时列出
+    # tests/test_x.py 的导入帧和 src/api/x.py 的 File 行；必须归因到实现，
+    # 不能因为测试帧而误判成测试代码错误。
+    if re.search(r'(?im)File\s+"[^"]*[\\/](?:src|app)[\\/][^"]+\.py",\s*line\s+\d+',
+                 text) and re.search(
+            r"\b(?:SyntaxError|IndentationError|ImportError|ModuleNotFoundError)\b",
+            text):
+        return "implementation"
     # 标准库 HTTP 服务返回 501 / 405 等“未实现”状态，说明路由缺失或未实现。
     if re.search(r"\bassert\s+(?:501|405)\s*==\s*(?:200|201|202|204)\b", text):
         return "implementation"
@@ -2939,6 +2947,8 @@ def _test_file_problem(text):
         return "没有可识别的测试用例"
     if "__wrapped__" in body or ".__dict__" in body:
         return "包含违规写法 __wrapped__/__dict__（路由函数没有装饰器属性，必须按真实签名直调）"
+    if re.search(r"\bexec\s*\(", body) and "src." in body:
+        return "测试禁止用 exec 动态改写/加载业务代码；业务代码报错应让测试真实失败"
     if "assert" not in body and "pytest.raises" not in body:
         return "没有断言"
     # 测试只能调用真实业务入口，不能把 HTTP 路由/字段校验/持久化逻辑
@@ -3007,8 +3017,18 @@ def _test_generation_requires_change(attempt, changed_tests, rework):
     上游回退会把原本正确的测试节点重新排队，这不是测试失败重试；此时模型
     可能生成与工作区完全相同的测试，必须允许通过，否则会误判成测试代码错误。
     """
+    note = str(rework or "")
+    # 导入范围策略类失败（test import outside module scope / 依赖应用装配入口）
+    # 可能由模块归属/平台策略修正解决，而不需要改写测试本身。范围仍会在生成后
+    # 重新校验，不能因为“文件没变”把已经合法的测试反复退回人工。
+    if any(marker in note for marker in (
+            "test import outside module scope",
+            "测试导入了本模块之外的实现文件",
+            "依赖了应用装配入口",
+            "应用装配入口/静态首页")):
+        return False
     return (int(attempt or 1) > 1 and not changed_tests
-            and bool(str(rework or "").strip()))
+            and bool(note.strip()))
 
 
 def _trivial_test_assertion(line):
@@ -3391,6 +3411,155 @@ def _module_name_from_path(root, path):
     return ".".join(parts)
 
 
+def module_implementation_files(task, tasks=None):
+    """返回本任务所属模块（如 M1）声明的实现文件，供测试生成约束 import 范围。"""
+    module_id = str((task or {}).get("module_id") or "").strip().lower()
+    if not module_id:
+        return []
+    files = []
+    for item in tasks or []:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("module_id") or "").strip().lower() != module_id:
+            continue
+        if item.get("kind") not in ("implementation", "api", "data", "contract",
+                                    "assembly", "foundation"):
+            continue
+        for path in item.get("files") or []:
+            rel = str(path or "").replace("\\", "/").strip().lstrip("./")
+            if not rel or rel.lower().startswith("tests/"):
+                continue
+            if rel not in files:
+                files.append(rel)
+    return files
+
+
+def _embedded_import_candidates(source_text):
+    """从字符串里的 python 代码中找 import（如 subprocess 内嵌的 -c 脚本）。"""
+    found = []
+    if not source_text:
+        return found
+    for match in re.finditer(
+            r"\bfrom\s+(src(?:\.[A-Za-z_]\w*)+)\s+import\s+([^\n;]+)", source_text):
+        base = match.group(1)
+        for name in match.group(2).split(","):
+            alias = re.split(r"\s+as\s+", name.strip())[0].strip()
+            if alias and re.match(r"^[A-Za-z_]\w*$", alias):
+                found.append(base + "." + alias)
+    for match in re.finditer(
+            r"\b(?:import|import_module|__import__)\(?\s*[\"']"
+            r"(src(?:\.[A-Za-z_]\w*)+)[\"']", source_text):
+        found.append(match.group(1))
+    return found
+
+
+def _python_import_candidates(tree, source_text=""):
+    candidates = []
+    for item in ast.walk(tree):
+        if isinstance(item, ast.Import):
+            for alias in item.names:
+                candidates.append(str(alias.name or ""))
+        elif isinstance(item, ast.ImportFrom):
+            base = str(item.module or "")
+            if item.level:
+                continue
+            for alias in item.names:
+                name = str(alias.name or "")
+                # `from src.m1 import service` 的完整候选是 src.m1.service，
+                # 不能把中间包名 src.m1 当成未声明模块一起报错。
+                candidates.append(base + ("." + name if base and name else name))
+    candidates.extend(_embedded_import_candidates(source_text))
+    return [value for value in candidates if value]
+
+
+_APP_ASSEMBLY_REF_RE = re.compile(
+    r"(?:src[./\\]app\b|app[./\\]server\.py\b|app\.server\b|"
+    r"app[./\\]__init__\.py\b|static[./\\]index\.html\b|"
+    r"from\s+app\s+import\b|\bimport\s+app\b)",
+    re.IGNORECASE)
+
+
+def _declares_app_assembly(module_files):
+    """本任务是否本来就拥有应用装配入口/静态首页。"""
+    for rel in module_files or []:
+        path = str(rel or "").replace("\\", "/").strip().lstrip("./").lower()
+        if (path in ("app/__init__.py", "app/server.py", "static/index.html")
+                or path.startswith("src/app")):
+            return True
+    return False
+
+
+def test_module_scope_problems(root, test_files, module_id, module_files=None):
+    """检查测试是否 import 了本模块之外的实现文件。
+
+    预实现冻结测试可以在实现尚不存在时描述本模块声明的文件，但绝不能借用
+    其他模块的 API/路由，也不能臆造本模块未声明的 src/mX/app.py 之类入口。
+    纯模块测试也不得依赖应用装配入口/静态首页，端到端根页面测试由集成任务覆盖。
+    """
+    own = str(module_id or "").strip().lower()
+    match = re.search(r"m(\d+)", own)
+    own_slug = ("m" + match.group(1)) if match else ""
+    if not own_slug:
+        return []
+    allowed = []
+    for rel in module_files or []:
+        path = str(rel or "").replace("\\", "/").strip().lstrip("./")
+        if not path.lower().endswith(".py"):
+            continue
+        dotted = path[:-3].replace("/", ".")
+        if dotted.endswith(".__init__"):
+            dotted = dotted[:-9]
+        allowed.append(dotted.lower())
+    declares_assembly = _declares_app_assembly(module_files)
+    # 有 Python 实现的业务模块（如 M2 的 /api/records）需要经应用工厂挂载路由
+    # 才能真正测试 HTTP 接口；完全由静态前端文件组成的模块（如 M6 的 JS/CSS）
+    # 才禁止依赖应用装配入口/根页面，否则会要求实现节点去改不属于它的应用入口。
+    has_python_impl = any(
+        str(rel or "").replace("\\", "/").lower().endswith(".py")
+        for rel in (module_files or []))
+    problems = []
+    root_abs = os.path.abspath(root)
+    for rel in test_files or []:
+        if not str(rel).lower().endswith(".py"):
+            continue
+        try:
+            test_path, normalized = _relative_file(root_abs, rel)
+            source_text = _read_text(test_path)
+            tree = ast.parse(source_text, filename=normalized)
+        except (OSError, SyntaxError, ValueError):
+            continue
+        for value in _python_import_candidates(tree, source_text):
+            low = value.lower()
+            found = re.search(r"(?:^|\.)src\.(?:api\.)?(m\d+)(?:\.|$)", low)
+            if not found:
+                found = re.match(r"^(?:api\.)?(m\d+)(?:\.|$)", low)
+            if not found:
+                continue
+            slug = found.group(1)
+            if slug != own_slug:
+                problems.append(
+                    "%s 导入了其他模块 %s 的实现/API：%s（本任务模块 %s 只能依赖"
+                    "本模块声明的实现文件：%s）"
+                    % (normalized, slug, value, str(module_id).strip(),
+                       "、".join(module_files or []) or "无 Python 实现文件"))
+                continue
+            if any(low == item or low.startswith(item + ".") or item.startswith(low + ".")
+                   for item in allowed):
+                continue
+            problems.append(
+                "%s 导入了本模块未声明的实现文件/模块：%s（本模块实现文件：%s）"
+                % (normalized, value, "、".join(module_files or []) or "无"))
+        if not declares_assembly and not has_python_impl:
+            refs = sorted({m.group(0) for m in _APP_ASSEMBLY_REF_RE.finditer(source_text)})
+            if refs:
+                problems.append(
+                    "%s 是模块 %s 的测试，但依赖了应用装配入口/静态首页（%s）；"
+                    "该入口不属于本模块声明的实现文件，端到端根页面/服务入口测试"
+                    "应由集成任务覆盖，请改为只验证本模块声明的文件"
+                    % (normalized, str(module_id).strip(), "、".join(refs)))
+    return sorted(set(problems))
+
+
 def _missing_python_source_imports(root, test_files):
     """Validate imports in the business modules reached by the generated tests.
 
@@ -3671,7 +3840,7 @@ def _stage_test_files(stage):
     return sorted(found)
 
 
-def assemble_stage(workspace, stage, task, node, criteria=None):
+def assemble_stage(workspace, stage, task, node, criteria=None, all_tasks=None):
     """把逐子步骤写好的 staging 测试文件汇总成一次 TestGenAgent 输出。
 
     与 generate() 的成功/失败输出同形，供 server 在全部用例子步骤完成后调用。
@@ -3730,6 +3899,27 @@ def assemble_stage(workspace, stage, task, node, criteria=None):
         "staged_code": staged_code, "acceptance_map": mapping,
         "acceptance": manifest.get("acceptance") or [],
     }
+    module_id = str((task or {}).get("module_id") or "").strip()
+    module_files = module_implementation_files(task, all_tasks)
+    scope_problems = test_module_scope_problems(stage, files, module_id, module_files)
+    if scope_problems:
+        failure = ("ImportError: 测试导入了本模块之外的实现文件。"
+                   "只能依赖本模块声明的实现文件，不能借用其他模块的 API/路由。\n"
+                   + "\n".join(scope_problems))
+        report = build_report(
+            task or node, [], collect_errors=1, error_code="FAILED_TEST",
+            extra={"failure_owner": "test",
+                   "failure_signature": "test import outside module scope",
+                   "output_tail": failure, "test_repairable": True})
+        report_path = write_report(workspace, report, stage, node)
+        output = dict(base_output)
+        output.update({"summary": "测试导入了本模块之外的实现文件，已退回重写",
+                       "test_report": report, "test_report_path": report_path,
+                       "output_tail": failure, "error_code": "FAILED_TEST",
+                       "uncovered_acceptance": []})
+        return {"ok": False, "output": output,
+                "error": {"code": "FAILED_TEST", "reason": failure,
+                          "retryable": False}}
     pre_impl = bool((task or node or {}).get("testgen_only"))
     import_scan = ({"implementation": [], "test": []} if pre_impl
                    else _missing_python_source_imports(stage, files))
@@ -3811,7 +4001,7 @@ class TestGenAgent:
         self.ai_id = ai_id or None
 
     def _prompt(self, node, task, rework="", previous="",
-                criteria=None, step_note="", step_mode=False):
+                criteria=None, step_note="", step_mode=False, module_files=None):
         criteria = (criteria if criteria is not None
                     else acceptance_spec(task or node))
         # 子步骤模式只给精简上下文：当前模块代码 + 接口 + 当前步骤自己的旧文件，
@@ -3969,6 +4159,24 @@ class TestGenAgent:
         lines.append("【验收条件（AC）全文】")
         lines.extend("- %s：%s（出处：%s）" % (item["id"], item["text"], item["source"])
                      for item in criteria)
+        module_id_text = str(task.get("module_id") or "").strip()
+        if module_id_text:
+            allowed_text = "、".join(module_files or []) or "（无 Python 实现文件）"
+            lines.extend([
+                "",
+                "【模块边界（强制，优先于其它风格要求）】",
+                "当前任务模块：%s；本模块任务声明的实现文件：%s。" % (
+                    module_id_text, allowed_text),
+                "1. 测试只能 import 本模块声明的实现文件；不能 import 或调用其他模块的"
+                "实现/API（例如 M1 测试不得 import src.m2.*、src.api.m2 等），即使其它"
+                "模块的文件已经存在于工作区。跨模块联调由集成任务负责。",
+                "2. 不得假设本模块实现文件清单或设计文档没有声明的模块/文件存在，"
+                "例如不得臆造 src/m6/app.py、src/m1/app.py 之类入口。",
+                "3. 本模块没有 Python 实现文件时，不要 import src.mX.* 或 src.api.mX.*；"
+                "按设计文档验证本模块真实交付的文件（例如 JS/CSS 源码或契约声明的入口）。",
+                "4. 不得在测试文件里自建 Flask/WSGI 应用、路由或存储来冒充产品入口"
+                "（与第 25 条一致）；产品入口不存在时应让测试真实失败。",
+            ])
         pre_impl = bool(task.get("testgen_only"))
         if pre_impl:
             lines.extend([
@@ -3977,9 +4185,9 @@ class TestGenAgent:
                 "本任务的测试会在业务实现之前生成并冻结，之后业务实现必须通过这些测试。",
                 "1. 测试的预期只能来自上面的规格、验收条件和设计文档契约，不能以当前工作区"
                 "尚未出现实现为由降低要求、改成占位、skip 或只测试已有骨架。",
-                "2. 允许 import/调用规格或设计文档明确要求的模块、公开函数、类、HTTP 路由、"
-                "CLI 命令，即使当前工作区里还没有这些实现；这是正常的，测试应在实现完成后"
-                "真实执行。"
+                "2. 允许 import/调用规格或设计文档明确要求、且属于本模块实现文件清单的"
+                "模块、公开函数、类、HTTP 路由、CLI 命令，即使当前工作区里还没有这些"
+                "实现；这是正常的，测试应在实现完成后真实执行。不得引用其他模块的实现。"
                 "3. 禁止发明规格/设计文档没有声明的名字和行为。名称不确定时，优先走规格"
                 "明确要求的公开入口（例如 HTTP 路由、脚本入口、CLI），不要猜测内部函数名。",
                 "4. 禁止在测试文件里补写业务逻辑、FakeHandler、模拟路由/存储，也禁止读取或"
@@ -3994,6 +4202,9 @@ class TestGenAgent:
             "空文件或只有 docstring 的文件。",
             "2. 每条验收至少一个测试函数：函数名写成 test_ac1_xxx，"
             "或在上方单独一行写 # acceptance: AC-1。",
+            "2a. 业务代码出现 ImportError/SyntaxError 时，直接让测试按真实报错失败，"
+            "禁止用 exec、module.__dict__、sys.modules 改写或绕过业务代码导入；"
+            "也不要用 __wrapped__/__dict__ 探测路由函数属性。",
             (("3. 本任务处于实现前冻结阶段：只能依据规格、验收条件和设计文档契约编写测试；"
               "允许引用契约明确要求的模块、公开函数、类、路由和 CLI，即使当前工作区"
               "尚未出现。禁止臆造契约没有声明的名字；构造对象必须遵守契约里的签名。")
@@ -4147,6 +4358,7 @@ class TestGenAgent:
     def generate(self, node, ctx):
         attempt = int(ctx.get("attempt") or 1)
         task = ctx.get("task") or {}
+        module_files = module_implementation_files(task, (ctx or {}).get("tasks"))
         step_mode = bool(ctx.get("step_mode"))
         step_note = str(ctx.get("step_note") or "")
         criteria = ctx.get("criteria_override") or acceptance_spec(task or node)
@@ -4173,7 +4385,8 @@ class TestGenAgent:
             tools=_TEST_GEN_TOOLS,
             system_prompt=self._prompt(node, task, rework, previous,
                                        criteria=criteria, step_note=step_note,
-                                       step_mode=step_mode),
+                                       step_mode=step_mode,
+                                       module_files=module_files),
             allow_commands=False, run_tests=False, temperature=0.7,
         )
         ctx = dict(ctx or {})
@@ -4237,11 +4450,9 @@ class TestGenAgent:
                 details.append("缺少 %s" % "、".join(raw_output["missing_files"]))
             elif raw_output.get("summary"):
                 details.append(str(raw_output["summary"])[:240])
-            # 截断/乱码是“写法问题”，重新生成有机会成功；不能像“没写文件”那样
-            # 直接判死，否则引擎会把问题升级成人工。
-            retryable = any(
-                ("截断" in item or "乱码" in item or "语法错误" in item)
-                for item in rejected)
+            # 截断/乱码/格式违规都是“写法问题”，重新生成有机会成功；不能像
+            # 没写文件那样直接判死，否则引擎会把问题升级成人工。
+            retryable = bool(rejected)
             return {
                 "ok": False,
                 "output": {
@@ -4309,6 +4520,43 @@ class TestGenAgent:
             for rel in files[:12]
         ]
         pre_impl = bool(task.get("testgen_only"))
+        scope_problems = test_module_scope_problems(
+            stage, files, str(task.get("module_id") or "").strip(), module_files)
+        if scope_problems:
+            failure = (
+                "ImportError: 测试导入了本模块之外的实现文件。只能依赖本模块声明的"
+                "实现文件，不能借用其他模块的 API/路由。\n" + "\n".join(scope_problems))
+            report = build_report(
+                task or node, [], collect_errors=1, error_code="FAILED_TEST",
+                extra={"failure_owner": "test",
+                       "failure_signature": "test import outside module scope",
+                       "output_tail": failure, "test_repairable": True})
+            report_path = write_report(self.workspace, report, stage, node)
+            return {
+                "ok": False,
+                "output": {
+                    "artifact": "test-v1",
+                    "summary": "测试导入了本模块之外的实现文件，已退回重写",
+                    "passed": 0,
+                    "total": len(cases),
+                    "files": [],
+                    "test_files": files,
+                    "test_stage": stage,
+                    "staged_code": staged_code,
+                    "acceptance_map": mapping,
+                    "acceptance": manifest.get("acceptance") or [],
+                    "uncovered_acceptance": [],
+                    "test_report": report,
+                    "test_report_path": report_path,
+                    "output_tail": failure,
+                    "error_code": "FAILED_TEST",
+                },
+                "error": {
+                    "code": "FAILED_TEST",
+                    "reason": failure,
+                    "retryable": False,
+                },
+            }
         import_scan = ({"implementation": [], "test": []} if pre_impl
                        else _missing_python_source_imports(stage, files))
         missing_test_imports = ([] if pre_impl else (
