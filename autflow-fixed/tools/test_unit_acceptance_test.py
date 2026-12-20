@@ -820,6 +820,50 @@ class TestUnitAcceptance(unittest.TestCase):
         )
         self.assertEqual(test_unit.failure_owner(detail, self.workspace), "test")
 
+    def test_fake_http_helper_inside_test_is_rejected(self):
+        code = (
+            "def test_ac1_put():\n"
+            "    def _apply_put(path, body):\n"
+            "        if not body.get('title'):\n"
+            "            return 400\n"
+            "        return 200\n"
+            "    assert _apply_put('/api/notes/1', {'title': 'x'}) == 200\n"
+        )
+        problem = test_unit._test_file_problem(code)
+        self.assertTrue(problem and "HTTP" in problem, problem)
+
+    def test_single_file_exit_before_ready_blames_implementation(self):
+        detail = (
+            "subprocess exited before ready\n"
+            "notes.py 在就绪前已退出（退出码 1）\n"
+            "tests/test_m1.py:12: AssertionError"
+        )
+        self.assertEqual(test_unit.failure_owner(detail, self.workspace),
+                         "implementation")
+
+    def test_test_execution_uses_isolated_copy(self):
+        code = (
+            "from pathlib import Path\n\n"
+            "def test_ac1_add():\n"
+            "    Path('probe.txt').write_text('x', encoding='utf-8')\n"
+            "    from src.service import add\n"
+            "    assert add(1, 2) == 3\n"
+        )
+        stage, node, task = self.stage(code)
+        result = test_unit.execute_test_unit(
+            self.workspace, stage, node, task, timeout=10)
+        self.assertTrue(result["ok"], result)
+        self.assertFalse(os.path.exists(
+            os.path.join(self.workspace, "probe.txt")),
+            "测试运行不得改写工作区，必须只作用于冻结执行副本")
+
+    def test_tautology_only_test_file_is_rejected(self):
+        problem = test_unit._test_file_problem(
+            "def test_ac1_add():\n"
+            "    # 占位测试，没有导入或调用任何业务代码\n"
+            "    assert True\n")
+        self.assertTrue(problem and "恒真占位" in problem, problem)
+
     def test_test_gen_prompt_requires_awaiting_async_business_functions(self):
         agent = test_unit.TestGenAgent(None, {}, self.workspace)
         prompt = agent._prompt(
@@ -2328,8 +2372,9 @@ class TestGeneratedTestCtorArguments(unittest.TestCase):
                 path = os.path.join(self.root, "tests", "test_x.py")
                 with open(path, "w", encoding="utf-8") as fh:
                     fh.write("from src.m3.service import BorrowService\n\n\n"
-                             "def test_ac1_build():\n    BorrowService()\n"
-                             "    assert True\n")
+                             "def test_ac1_build():\n"
+                             "    service = BorrowService()\n"
+                             "    assert service is not None\n")
                 return {"output": {"files": ["tests/test_x.py"]}, "ok": True}
 
         original = test_unit._ToolGenAdapter

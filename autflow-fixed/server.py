@@ -1481,11 +1481,29 @@ TASK_DESIGN_WORDS = ("接口", "数据模型", "数据表", "流程", "架构", 
                      "状态机", "对账", "回调")
 
 
+def _single_script_entry(text):
+    """从规格约束里找“单文件脚本”的入口文件名；找不到返回空串。
+
+    只认约束里明确出现“单个/单文件/单脚本”+ *.py 的写法，不猜普通项目入口。
+    """
+    for clause in str(text or "").split("\n"):
+        if not re.search(r"单文件|单个.{0,30}(?:脚本|文件|\.py)|单脚本", clause):
+            continue
+        for name in re.findall(
+                r"(?<![\w/])([A-Za-z_][A-Za-z0-9_\-]*\.py)(?![\w/])", clause):
+            if name in ("setup.py", "conftest.py", "__init__.py") or name.startswith("test_"):
+                continue
+            return name
+    return ""
+
+
 def _project_profile(spec):
     """从完整规格识别项目技术形态，供 PM 分割和测试编排共用。
 
-    这里只对规格中有明确排除语句的“纯前端静态工具”做强判定；其余项目
-    保持原来的 Python/通用分割规则，避免仅因出现“页面”二字就误伤全栈项目。
+    强判定“纯前端静态工具”；Python 项目再从全局约束里抽出
+    “单文件 + 仅标准库”这类硬约束（entry/single_file/stdlib_only），
+    避免骨架模板把规格要求的单文件脚本改写成 Flask/src 工程。
+    没命中任何约束时保持原来的通用 Python 规则。
     """
     parts = [spec.get("name"), spec.get("summary"), spec.get("body")]
     parts.extend(spec.get("constraints") or [])
@@ -1505,11 +1523,24 @@ def _project_profile(spec):
             "project_type": "frontend_static",
             "language": "javascript",
             "test_runner": "node",
+            "entry": "",
+            "single_file": False,
+            "stdlib_only": False,
         }
+    constraints_text = "\n".join(str(c or "") for c in (spec.get("constraints") or []))
+    entry = _single_script_entry(constraints_text)
+    single_file = bool(entry) or bool(re.search(
+        r"单文件|单个.{0,30}(?:脚本|文件|\.py)|单脚本", constraints_text))
+    stdlib_only = bool(re.search(
+        r"标准库|不引入第三方|不依赖第三方|无第三方|零依赖|仅用内置|stdlib",
+        constraints_text.lower()))
     return {
         "project_type": "python_service",
         "language": "python",
         "test_runner": "pytest",
+        "entry": entry,
+        "single_file": single_file,
+        "stdlib_only": stdlib_only,
     }
 
 
@@ -1517,6 +1548,9 @@ def _task_role(text, profile=None):
     """按任务描述猜执行角色；猜不到就归后端。"""
     if (profile or {}).get("project_type") == "frontend_static":
         return "前端"
+    if (profile or {}).get("single_file"):
+        # 单文件 Python 脚本的所有功能都在同一个入口文件内，不存在前端/运维拆分。
+        return "后端"
     low = (text or "").lower()
     for role, words in TASK_ROLE_RULES:
         if any(w in low for w in words):
@@ -1554,7 +1588,13 @@ PHASES = ("设计", "编码", "测试", "评审", "交付")
 PHASE_OF = {
     "foundation": "设计", "design": "设计", "implementation": "编码",
     "verification": "测试", "review": "评审", "integration": "测试", "delivery": "交付",
+    "contract": "编码",
 }
+# 这些任务一次只交付一个完整文件/产物，不再拆流程级子步骤。
+CODE_WRITE_TASK_KINDS = (
+    "implementation", "api", "data", "foundation", "assembly",
+    "integration", "delivery", "contract",
+)
 
 
 def _module_slug(module):
@@ -2037,14 +2077,14 @@ def _steps_for(kind, module, role, acceptance, has_data=False, has_api=False, pr
             ]
         return [
             {"title": "建立目录与依赖清单", "file": "requirements.txt",
-             "symbols": ["flask"], "est_lines": 5,
-             "how": "创建 src/、tests/ 目录与 README.md；requirements.txt 写运行需要的第三方依赖（如 flask）",
+             "symbols": ["requirements.txt"], "est_lines": 5,
+             "how": "创建 src/、tests/ 目录与 README.md；requirements.txt 写规格/设计实际需要的第三方依赖（规格未指定框架时留空，不要擅自引入）",
              "assertion": "目录结构就位，requirements.txt 列出实际使用的第三方包"},
             {"title": "建立可启动的应用入口", "file": "src/app.py",
              "symbols": ["create_app()", "__main__"], "est_lines": 30,
-             "how": ("在 src/app.py 提供最小 Flask 入口：create_app() 返回 Flask 应用，"
-                     "if __name__ == '__main__' 监听 PORT（默认 8000）；src/__init__.py 可以导入它；"
-                     "不要 import 尚未创建的模块"),
+             "how": ("在 src/app.py 提供最小可启动入口：按规格/设计要求选型（未指定时可先提供可导入的 "
+                     "create_app() 与 __main__ 启动骨架），if __name__ == '__main__' 的监听方式遵循规格；"
+                     "src/__init__.py 可以导入它；不要 import 尚未创建的模块"),
              "assertion": "from src.app import create_app 能导入通过"},
             {"title": "建立测试基线", "file": "tests/test_smoke.py",
              "symbols": ["unittest"], "est_lines": 15,
@@ -3195,14 +3235,16 @@ def _generate_step_code(task, step, target, ai_id=None, prior="", feedback="",
             parts.append("这个文件现在的完整内容（上一次的产物，有问题，需要改）：\n"
                          "```%s\n%s\n```" % (lang, previous.strip()[-8000:]))
         if prior.strip():
-            parts.append("同一个文件里已经写好的代码（不要重复，直接复用其中的名字）：\n"
-                         "```%s\n%s\n```" % (lang, prior.strip()[-6000:]))
+            parts.append("这个文件当前的完整内容。本次是在它的基础上增改本任务，"
+                         "必须保留其中已有的、与本次验收相关的全部功能和公开接口，"
+                         "不能只输出本次新增的片段：\n"
+                         "```%s\n%s\n```" % (lang, prior.strip()[:12000]))
         if feedback.strip():
             parts.append("人工修改意见（必须逐条落实）：%s" % feedback.strip()[:1500])
         parts.append(
             "跨包 import（src./app./lib. 开头）只能引用工作区里真实存在的文件，"
             "不确定就不要 import，直接在本文件实现，严禁臆造模块或函数。")
-        parts.append("请给出可直接写入 %s 的完整代码。" % target)
+        parts.append("请给出可直接覆盖写入 %s 的完整代码（不是片段）。" % target)
         messages = [
             {"role": "system", "content": "你是资深工程师。只输出目标文件的完整源码，"
                                           "不要解释、不要 Markdown 围栏。"},
@@ -3273,6 +3315,10 @@ def decompose_spec(spec):
     constraints = list(spec.get("constraints") or [])
     project_profile = _project_profile(spec)
     frontend_static = project_profile["project_type"] == "frontend_static"
+    script_entry = (project_profile.get("entry") or ""
+                    if project_profile.get("single_file") else "")
+    single_script = bool(script_entry)
+    stdlib_only = bool(project_profile.get("stdlib_only"))
     trace = []
 
     if not modules:
@@ -3284,6 +3330,9 @@ def decompose_spec(spec):
     trace.append("技术栈识别：%s / %s / %s"
                  % (project_profile["project_type"], project_profile["language"],
                     project_profile["test_runner"]))
+    if single_script:
+        trace.append("规格硬约束：单文件 Python 入口 %s（仅标准库=%s），按规格生成骨架与实现任务，不生成 Flask/src 工程模板"
+                     % (script_entry, stdlib_only))
 
     tasks = []
     seq = [0]
@@ -3313,8 +3362,9 @@ def decompose_spec(spec):
             "what": what or title,
             "how": how or "按验收标准实现",
             "files": list(files or []),
-            "steps": list(steps or _steps_for(
-                kind, module or {}, role, criteria, profile=project_profile)),
+            "steps": ([] if kind in CODE_WRITE_TASK_KINDS and steps is None else
+                      list(steps if steps is not None else _steps_for(
+                          kind, module or {}, role, criteria, profile=project_profile))),
             "module": module_name,
             "module_id": module_id,
             "role": role,
@@ -3348,6 +3398,7 @@ def decompose_spec(spec):
         tasks.append(task)
         return task
 
+    contract = None
     if frontend_static:
         skeleton = add(
             "工程骨架与环境搭建", None, "前端", "P0", 1, [],
@@ -3357,20 +3408,60 @@ def decompose_spec(spec):
             how="创建 index.html、src/app.js、src/styles.css 与 package.json；不创建后端服务",
             files=["README.md", "index.html", "src/app.js", "src/styles.css", "package.json"],
             source_label="%s/derived/engineering-skeleton" % spec["id"])
+    elif single_script:
+        sk_files = ["README.md", "tests/__init__.py"]
+        if not stdlib_only:
+            sk_files.insert(1, "requirements.txt")
+        skeleton = add(
+            "工程骨架与测试目录", None, "后端", "P0", 1, [],
+            ["建立 README、测试目录与依赖声明（不写业务代码和占位测试）",
+             "后续契约节点创建可启动的单文件入口 %s" % script_entry],
+            kind="foundation", part="skeleton",
+            what="按规格建立单文件脚本工程：测试目录、README 与依赖声明",
+            how=("创建 tests/__init__.py、README.md%s；"
+                 "不要在骨架子步骤里写 %s、不要写 assert True 占位测试；入口与公共契约由后续 Wave 0 契约节点统一创建"
+                 % ("、requirements.txt" if not stdlib_only else "", script_entry)),
+            files=sk_files,
+            source_label="%s/derived/engineering-skeleton" % spec["id"])
+        contract = add(
+            "单文件 Wave 0 契约与公共骨架", None, "coder", "P0", 2,
+            [skeleton["id"]],
+            ["根目录 %s 提供单一启动入口（main() 或 serve_forever()）与 __main__ 入口" % script_entry,
+             "公共常量、辅助函数、请求解析、响应构造、路由分发、存储访问全部集中在契约中",
+             "后续模块只注册/实现自己的业务，不重复定义入口与公共 helper",
+             "启动入口、端口与存储路径严格遵守规格；规格禁止配置时不得擅自增加 CLI/"
+             "环境变量配置，也不得改变规格约定的默认端口和数据库路径"],
+            kind="contract", part="contract", out_schema="code-result-v1",
+            what=("先于全部模块实现，在根目录 %s 建立 Wave 0 契约："
+                  "启动入口、公共常量/helper、路由分发约定、请求/响应格式、"
+                  "数据库/存储约定与模块注册点" % script_entry),
+            how=("读取规格全文和全局约束，只写公共骨架与该约定的最小启动逻辑；"
+                 "不得代替各模块实现业务，也不得重复创建 src/ 或 Flask 工程；"
+                 "helper/路由/存储接口必须被后续模块复用"),
+            files=[script_entry],
+            source_label="%s/derived/single-file-contract" % spec["id"])
+        contract["contract"] = {
+            "entry": script_entry,
+            "requires": ["startup_entry", "public_helpers", "route_dispatch",
+                         "request_response_format", "storage_contract"],
+        }
+        contract["requires_runnable_entry"] = True
+        trace.append("单文件 Wave 0：先由契约节点建立 %s 的入口与公共契约，全部模块实现依赖它"
+                     % script_entry)
     else:
         skeleton = add("工程骨架与环境搭建", None, "后端", "P0", 1, [],
                        ["构建脚本可一键起服务", "目录结构与模板、规格存放就位"],
                        kind="foundation", part="skeleton",
                        what="把项目骨架立起来：目录、入口、测试基线",
                        how=("建 src/、tests/ 目录、README.md 与 requirements.txt；"
-                            "在 src/app.py 提供最小可启动入口（create_app() 与 PORT 环境变量）；"
-                            "确保 python -m pytest -q 能跑"),
+                            "在 src/app.py 提供最小可启动入口（create_app() 与启动方式按规格/设计要求选型，"
+                            "规格未指定时不要硬套 Flask/PORT 约定）；确保 python -m pytest -q 能跑"),
                        files=["README.md", "requirements.txt", "src/__init__.py",
                               "src/app.py", "tests/__init__.py", "tests/test_smoke.py"],
                        source_label="%s/derived/engineering-skeleton" % spec["id"])
 
     # 文档证据 → 归属模块（按接口/表的标题与模块名做字面匹配）
-    doc_profile = (_doc_profile(spec) if not frontend_static
+    doc_profile = (_doc_profile(spec) if not frontend_static and not single_script
                    else {"endpoints": [], "tables": []})
     doc_eps, doc_tbls = {}, {}
     claimed = set()
@@ -3392,6 +3483,9 @@ def decompose_spec(spec):
     data_count = 0
     api_count = 0
     review_of = {}
+    base_dep = contract["id"] if single_script and contract else skeleton["id"]
+    single_prev = base_dep if single_script else ""
+    single_tests = []
     for m in modules:
         priority = m.get("priority") or "P1"
         acc = list(m.get("acceptance") or [])
@@ -3401,8 +3495,12 @@ def decompose_spec(spec):
         module_ref = "%s/%s" % (spec["id"], m["id"])
         acc_sources = ["%s/acceptance/%d" % (module_ref, i + 1) for i in range(len(acc))]
 
-        deps = [skeleton["id"]]
+        deps = [base_dep]
         if _needs_design(m):
+            module_key = str(m.get("id") or "m").lower()
+            design_stem = _module_slug(m)
+            if single_script and design_stem != module_key:
+                design_stem = "%s-%s" % (design_stem, module_key)
             design = add(("「%s」交互与模块设计" if frontend_static
                           else "「%s」方案与接口设计") % m["name"],
                          m, "架构师", priority, 2, deps,
@@ -3416,19 +3514,21 @@ def decompose_spec(spec):
                          how=(("写 docs/design-%s.md：DOM 事件、模块导出、状态与异常分支"
                               if frontend_static else
                               "写 docs/design-%s.md：接口表、字段表、异常分支")
-                             % _module_slug(m)),
-                         files=["docs/design-%s.md" % _module_slug(m)],
+                             % design_stem),
+                         files=["docs/design-%s.md" % design_stem],
                          acceptance_sources=["%s/derived/design" % module_ref,
                                               "%s/acceptance" % module_ref])
             design_count += 1
             deps = [design["id"]]
+            if single_script and contract:
+                deps.append(contract["id"])
 
         # 文档证据：这个模块自己的接口与数据表 → 单独成任务（文档没写就不会有）
         slug = _module_slug(m)
         mine_eps = [(method, path) for (method, path, oid) in doc_eps.values()
                     if oid == m["id"]]
         mine_tbls = [name for (name, oid) in doc_tbls.values() if oid == m["id"]]
-        if mine_tbls:
+        if mine_tbls and not single_script:
             data = add("「%s」数据模型与迁移" % m["name"], m, "后端", priority,
                        1 + (1 if len(mine_tbls) > 2 else 0), deps,
                        ["表结构与规格一致（%s）" % "、".join(mine_tbls[:3]),
@@ -3438,62 +3538,105 @@ def decompose_spec(spec):
                        how="写 models；建表/改表脚本放 migrations/，含唯一键与外键",
                        files=["src/models/%s.py" % slug,
                               "migrations/001_%s.sql" % slug],
-                       steps=[{"title": "建表 %s" % t,
-                               "how": "按规格字段表定义类型、约束与索引",
-                               "file": "migrations/001_%s.sql" % slug,
-                               "symbols": ["CREATE TABLE %s" % t],
-                               "assertion": "表结构与规格一致",
-                               "est_lines": 15}
-                              for t in mine_tbls[:4]]
-                             + [{"title": "迁移可重复执行",
-                                 "how": "写 up/down 脚本并跑两遍，确认幂等",
-                                 "file": "migrations/001_%s.sql" % slug,
-                                 "assertion": "连跑两次结果一致",
-                                 "est_lines": 10}],
+                       steps=[],
                        acceptance_sources=["%s/derived/data-model" % module_ref])
             deps = [data["id"]]
             data_count += 1
-        impl_steps = _steps_for("implementation", m, role, acc,
-                                has_data=bool(mine_tbls), has_api=bool(mine_eps),
-                                profile=project_profile)
-        # 全局约束里如果点名了某种代码形态（例如“密码只存哈希”），补成一条实现步骤，
-        # 已经覆盖到的就不重复加。
-        used_syms = {sym for st in impl_steps for sym in (st.get("symbols") or [])}
-        module_text = " ".join([(m.get("name") or ""), (m.get("goal") or "")]
-                               + [str(a) for a in acc])
-        for c in constraints:
-            if frontend_static:
-                break
-            text_c = str(c)
-            # “差异率 < 0.01% 才算通过验收”这类是验收口径，不是代码形态，跳过
-            if re.search(r"验收|通过|%|率|ms|毫秒|秒", text_c):
-                continue
-            cap = _cap_of(text_c, module_text)
-            if not cap or not any(k in module_text for k in cap[0]):
-                continue
-            syms = [x.replace("{s}", _entity_of(m)[1]).replace("{p}", _entity_of(m)[2])
-                    for x in cap[2]]
-            if any(x in used_syms for x in syms):
-                continue
-            impl_steps.append({"title": "实现 %s" % syms[0],
-                               "how": "%s（同时满足约束：%s）" % (cap[4], _brief(c, 30)),
-                               "file": "src/%s/%s" % (slug, cap[1]),
-                               "symbols": syms,
-                               "assertion": cap[3],
-                               "est_lines": 15})
-            used_syms.update(syms)
-        impl_files = _step_files(impl_steps) or _impl_files(m, role, project_profile)
+        # 验收测试在实现之前按规格/设计冻结，避免测试迁就实现。
+        if single_script:
+            test_file = "tests/test_%s.py" % str(m.get("id") or "m").lower()
+            test_command = ""
+            test_steps = []
+            for idx, item in enumerate(acc or ["按规格正文逐条验证"]):
+                test_steps.append({
+                    "title": "冻结验收 %d" % (idx + 1),
+                    "how": ("为该验收点写断言：%s；通过 python %s 启动真实服务走真实 HTTP，"
+                            "或导入 %s 的公开函数；端口/数据库路径按规格决定，规格允许配置时"
+                            "使用动态空闲端口与临时数据库，规格固定时使用规格值并把工作目录"
+                            "放到临时副本，避免污染真实数据；不得假设 Flask/src 包存在"
+                            % (_brief(item, 40), script_entry, script_entry)),
+                    "file": test_file,
+                    "symbols": [],
+                    "assertion": item,
+                    "est_lines": 20,
+                })
+            test_steps.append({
+                "title": "记录测试骨架",
+                "how": "python -m pytest -q %s" % test_file,
+                "file": test_file, "symbols": [],
+                "assertion": "所有用例通过且失败现场完整记录",
+                "est_lines": 5,
+            })
+            test_what = ("为「%s」冻结验收测试：按规格入口 %s 真实验证正常 / 边界 / 异常"
+                         % (m["name"], script_entry))
+            test_how = ("pytest：%s，从规格入口 python %s 走真实 HTTP/公开接口验证"
+                        "（不假设 Flask/src 包）" % (test_file, script_entry))
+        else:
+            test_file = ("tests/%s.test.mjs" % _module_slug(m) if frontend_static
+                         else "tests/test_%s.py" % _module_slug(m))
+            test_command = ("node --test %s" % test_file if frontend_static else "")
+            test_steps = None
+            test_what = "为「%s」冻结验收测试：正常 / 边界 / 异常" % m["name"]
+            test_how = (("Node 内置测试：%s，命令 %s" % (test_file, test_command))
+                        if frontend_static else
+                        "pytest：%s，命令 python -m pytest -q" % test_file)
+        test_spec = add("「%s」验收测试冻结" % m["name"], m, "测试", priority,
+                        1 + (1 if len(acc) >= 3 else 0),
+                        list(deps),
+                        acc or ["按规格正文逐条验证"],
+                        kind="verification", part="testgen", out_schema="test-v1",
+                        what=test_what, how=test_how, steps=test_steps,
+                        files=[test_file], test_command=test_command,
+                        acceptance_sources=acc_sources or ["%s/body" % module_ref])
+        test_spec["testgen_only"] = True
+        test_spec["test_frozen"] = True
+        # 先冻结测试，再做实现；实现节点只能读这些测试。
+        deps = list(dict.fromkeys(list(deps) + [test_spec["id"]]))
+
+        if single_script:
+            # 规格明确是单文件入口：一个模块一次交付完整文件内容，不按流程拆步骤。
+            impl_steps = []
+            impl_files = [script_entry]
+            impl_what = "在根目录单文件入口 %s 内完整实现「%s」：%s；验收：%s" % (
+                script_entry, m["name"], _brief(m.get("goal") or "", 80),
+                "；".join(_brief(a, 60) for a in acc))
+            impl_how = ("读取 %s 当前完整文件和 Wave 0 契约，只实现本模块功能并复用它提供的"
+                        "入口、公共 helper、路由分发/请求响应格式/存储约定；不得重定义入口或"
+                        "其他已存在的公共函数；不创建 src/、src/api/ 包，不使用规格未要求的框架；"
+                        "遵守全局约束（%s）" % (
+                            script_entry,
+                            "仅标准库" if stdlib_only else "按规格约束"))
+        else:
+            impl_steps = []
+            impl_files = _impl_files(m, role, project_profile)
+            impl_what = _impl_what(m, acc)
+            impl_how = _impl_how(m, role, acc, project_profile)
+            module_text = " ".join([(m.get("name") or ""), (m.get("goal") or "")]
+                                   + [str(a) for a in acc])
+            matched = [str(c) for c in constraints
+                       if not frontend_static and _brief(c, 400)
+                       and any(word in module_text for word in
+                               [w for w in re.split(r"[\s，,。；;：:（）()]+", str(c)) if len(w) >= 2][:6])]
+            if matched:
+                impl_how += "；必须满足相关全局约束：" + "；".join(_brief(c, 60) for c in matched[:4])
+        if single_script and single_prev and single_prev != base_dep:
+            # 单文件的所有模块共享同一个入口文件：上一个模块写完，下一个
+            # 模块才能读改写。配合调度器的文件互斥，保证只有一个写者。
+            deps = list(dict.fromkeys(list(deps) + [single_prev]))
         impl = add("「%s」功能实现" % m["name"], m, role, priority, estimate, deps, acc,
                    kind="implementation", part="feature", out_schema="code-result-v1",
-                   what=_impl_what(m, acc), how=_impl_how(m, role, acc, project_profile),
+                   what=impl_what, how=impl_how,
                    files=impl_files, steps=impl_steps, acceptance_sources=acc_sources)
+        if single_script:
+            impl["requires_runnable_entry"] = True
+            single_prev = impl["id"]
 
         # 路由/API 必须建立在本模块已经落成的业务接口上。以前先生成 API、再生成
         # 功能实现，API Agent 只能猜 AuditService 在哪个模块、有哪些方法，最终会
         # 出现“导入不存在的类 / 调用不存在的方法”。现在固定为：
         # 数据/设计 → 功能实现 → API → 测试 → 评审。
         api = None
-        if mine_eps:
+        if mine_eps and not single_script:
             api = add("「%s」接口实现" % m["name"], m, "后端", priority,
                       1 + (1 if len(mine_eps) > 2 else 0), [impl["id"]],
                       ["%s 可调用且返回统一结构" % _endpoint_label(*mine_eps[0])]
@@ -3504,36 +3647,22 @@ def decompose_spec(spec):
                               "、".join(_endpoint_label(*e) for e in mine_eps[:4])),
                       how="读取本模块已经生成的业务层公开接口，再按规格实现请求校验、调用与统一返回体",
                       files=["src/api/%s.py" % slug],
-                      steps=[{"title": _endpoint_label(*e),
-                              "how": "先核对本模块业务层真实导出 → 请求校验 → 调业务方法 → 统一返回体",
-                              "file": "src/api/%s.py" % slug,
-                              "symbols": [_endpoint_label(*e)],
-                              "assertion": "成功分支返回统一结构且只调用真实存在的业务方法",
-                              "est_lines": 25}
-                             for e in mine_eps[:4]]
-                            + [{"title": "统一返回体与错误码",
-                                "how": "复用现有错误类型与返回函数，不得臆造不存在的错误码或服务类",
-                                "file": "src/api/%s.py" % slug,
-                                "symbols": ["_respond()"],
-                                "assertion": "三类返回结构一致且导入符号真实存在",
-                                "est_lines": 10}],
+                      steps=[],
                       acceptance_sources=["%s/derived/api" % module_ref])
             api_count += 1
 
-        test_file = ("tests/%s.test.mjs" % _module_slug(m) if frontend_static
-                     else "tests/test_%s.py" % _module_slug(m))
-        test_command = ("node --test %s" % test_file if frontend_static else "")
         test = add("「%s」单元测试与回归" % m["name"], m, "测试", priority,
                    1 + (1 if len(acc) >= 3 else 0),
                    [api["id"] if api else impl["id"]],
                    acc or ["按规格正文逐条验证"],
                    kind="verification", part="test", out_schema="test-v1",
-                   what="为「%s」补用例并跑通：正常 / 边界 / 异常" % m["name"],
-                   how=(("Node 内置测试：%s，命令 %s" % (test_file, test_command))
-                        if frontend_static else
-                        "pytest：%s，命令 python -m pytest -q" % test_file),
+                   what=("在冻结测试上运行「%s」真实回归" % m["name"]),
+                   how="读取已冻结的 %s，不修改断言；运行失败时按证据回退实现" % test_file,
+                   steps=[],
                    files=[test_file], test_command=test_command,
                    acceptance_sources=acc_sources or ["%s/body" % module_ref])
+        test["test_frozen"] = True
+        test["test_phase"] = "approved"
 
         review = add("「%s」代码评审" % m["name"], m, "评审", priority, 1, [test["id"]],
                      acc or ["实现与验收条款一致"],
@@ -3542,6 +3671,18 @@ def decompose_spec(spec):
                      how="读实现与测试，检查重复逻辑/异常处理/硬编码/越界；阻塞问题必须列出",
                      files=[], acceptance_sources=acc_sources or ["%s/body" % module_ref])
         review_of[m["id"]] = review
+        if single_script:
+            single_tests.append(test)
+
+    if single_script:
+        # 单文件只有写完最后一个模块才是完整可测实现；模块测试统一等最终
+        # 实现节点完成，避免每个模块测试去测一个尚未写完的脚本。
+        for t in single_tests:
+            t["depends_on"] = [single_prev]
+        trace.append("单文件入口 %s 的 %d 个实现按规格模块串行，测试统一等待最终实现"
+                     % (script_entry, len([t for t in tasks
+                                           if t.get("kind") == "implementation"
+                                           and t.get("part") == "feature"])))
 
     # 模块划分表里的依赖列 → 真正的任务依赖：被依赖模块的入口任务先做。
     # 加边前先查可达性，成环的边直接不加（并在 trace 里记账）。
@@ -3599,7 +3740,7 @@ def decompose_spec(spec):
     # 结果所有模块各自选用框架/存储/响应结构，整个工作区没有可运行入口，
     # 集成节点和“成果展示/试运行”都无从下手。
     assembly = None
-    if not frontend_static:
+    if not frontend_static and not single_script:
         assembly = add(
             "应用装配与运行入口", None, "后端", "P0", 2, tails,
             ["统一入口可启动，所有模块接口在同一应用下可访问",
@@ -3607,31 +3748,9 @@ def decompose_spec(spec):
              "requirements.txt 列出真实依赖，按 README 可本地启动"],
             kind="implementation", part="integrate", out_schema="code-result-v1",
             what="把各模块装成一个可启动的应用：统一入口、路由注册、静态页面与依赖清单",
-            how="读 docs/design-*.md 与 src/api/*.py，列出全部路由与处理函数；在 app/__init__.py 建 create_app() 并注册全部路由（可写薄适配器统一各模块的响应结构与存储），在 app/server.py 提供可执行入口（PORT 环境变量，默认 8000），静态页面放 static/index.html，依赖写 requirements.txt",
+            how="读 docs/design-*.md 与 src/api/*.py，列出全部路由与处理函数；在 app/__init__.py 建 create_app() 并注册全部路由（可写薄适配器统一各模块的响应结构与存储），在 app/server.py 提供可执行入口（监听端口/环境变量按规格选型，规格未指定时用 PORT 默认 8000），静态页面放 static/index.html，依赖写 requirements.txt",
             files=["app/__init__.py", "app/server.py", "requirements.txt",
                    "static/index.html"],
-            steps=[
-                {"title": "梳理模块路由并统一入口",
-                 "how": "读 docs/design-*.md 与 src/api/*.py，列出每个模块的路由/处理函数；app/__init__.py 建 create_app() 注册全部路由，统一返回结构",
-                 "file": "app/__init__.py", "symbols": ["create_app()"],
-                 "assertion": "导入 create_app 不报错且全部模块路由都能访问",
-                 "est_lines": 40},
-                {"title": "提供可执行服务入口",
-                 "how": "app/server.py 写 if __name__ == '__main__' 启动入口，监听 0.0.0.0 与 PORT 环境变量（默认 8000）",
-                 "file": "app/server.py", "symbols": ["__main__"],
-                 "assertion": "python -m app.server 能启动且导入无错误",
-                 "est_lines": 20},
-                {"title": "生成静态页面",
-                 "how": "static/index.html 提供登录、会议室列表、预约与我的预约的基本页面，调用后端接口",
-                 "file": "static/index.html", "symbols": ["index.html"],
-                 "assertion": "页面可通过应用访问且包含主要操作区",
-                 "est_lines": 60},
-                {"title": "列出运行依赖",
-                 "how": "requirements.txt 写代码实际导入的第三方包（如 flask），版本范围可用",
-                 "file": "requirements.txt", "symbols": ["flask"],
-                 "assertion": "依赖与代码导入一致，pip install -r requirements.txt 后可启动",
-                 "est_lines": 5},
-            ],
             source_label="%s/derived/assembly" % spec["id"])
         trace.append("P5 增加「应用装配与运行入口」：统一入口、静态页面与依赖（原模板只到集成测试）")
     integ_deps = [assembly["id"]] if assembly else tails
@@ -3644,7 +3763,9 @@ def decompose_spec(spec):
                 kind="integration", part="integrate", out_schema="test-v1",
                 what="把所有模块装到一起，跑端到端主流程并回归",
                 how=("node --test 跑全量前端用例；按约束逐条核对" if frontend_static
-                     else "python -m pytest -q 跑全量用例；按约束逐条核对"),
+                     else ("python -m pytest -q 跑全量用例（单文件入口 %s，按规格真实启动/HTTP 验证）；按约束逐条核对"
+                           % script_entry if single_script
+                           else "python -m pytest -q 跑全量用例；按约束逐条核对")),
                 files=(["tests/integration.test.mjs"] if frontend_static
                        else ["tests/test_integration.py"]),
                 test_command=("node --test" if frontend_static else ""),
@@ -4386,8 +4507,13 @@ class Engine:
         for n in nodes.values():
             n.setdefault("max_retries", 2)
             if n.get("kind") == "verification":
-                n["test_phase"] = "generate"
-                n["test_review"] = {"status": "pending", "comment": "", "at": None}
+                # 冻结测试任务直接进入执行；测试生成任务进入生成阶段。
+                n["test_phase"] = ("approved" if n.get("test_frozen")
+                                   and not n.get("testgen_only") else "generate")
+                n["test_review"] = (
+                    {"status": "approved", "comment": "测试已按规格冻结，无需人工审查", "at": None}
+                    if n["test_phase"] == "approved" else
+                    {"status": "pending", "comment": "", "at": None})
                 n["test_timeout"] = int(n.get("test_timeout") or 60)
                 n["max_rollbacks"] = int(
                     3 if n.get("max_rollbacks") is None else n["max_rollbacks"])
@@ -5261,15 +5387,70 @@ class Engine:
         """运行、待人工和待评审都允许派发不受阻断的独立分支。"""
         return self.run.get("status") in ("RUNNING", "WAITING_HUMAN", "WAITING_REVIEW")
 
+    CODE_WRITE_KINDS = CODE_WRITE_TASK_KINDS
+
+    def _node_kind(self, n):
+        task = self._task_of(n) or {}
+        return str(task.get("kind") or n.get("kind") or "").strip()
+
+    def _node_write_paths(self, n):
+        """这个节点会写工作区里的哪些代码/交付文件（用于文件所有权互斥）。"""
+        kind = self._node_kind(n)
+        if kind not in self.CODE_WRITE_KINDS:
+            return set()
+        task = self._task_of(n) or {}
+        paths = {str(p).replace("\\", "/").strip()
+                 for p in (task.get("files") or []) if str(p).strip()}
+        for step in (task.get("steps") or []):
+            if isinstance(step, dict) and str(step.get("file") or "").strip():
+                paths.add(str(step["file"]).replace("\\", "/").strip())
+        return paths
+
+    def _is_reading_node(self, n):
+        """会读取活工作区做验收/评审的节点：测试执行、评审。
+
+        测试生成只写 staging，不读活代码做断言；测试执行与评审必须等代码
+        写者全部停下，否则会评到/跑到写到一半的文件。
+        """
+        kind = self._node_kind(n)
+        if kind == "review" or self._is_code_review_node(n):
+            return True
+        if kind == "verification" and str(n.get("test_phase") or "") == "approved":
+            return True
+        return False
+
+    def _dispatch_blocked_by_workspace(self, n, running_nodes):
+        """同一工作区文件只允许一个写者；读测试/评审与写者互斥。"""
+        mine = self._node_write_paths(n)
+        reading = self._is_reading_node(n)
+        for other in running_nodes:
+            theirs = self._node_write_paths(other)
+            other_reading = self._is_reading_node(other)
+            if reading and theirs:
+                return other["id"]
+            if other_reading and mine:
+                return other["id"]
+            if mine and theirs and (mine & theirs):
+                return other["id"]
+        return ""
+
     def _dispatch(self):
-        running = sum(1 for n in self.run["nodes"].values() if n["status"] == "RUNNING")
+        running_nodes = [n for n in self.run["nodes"].values()
+                         if n["status"] == "RUNNING"]
         ready = sorted([n for n in self.run["nodes"].values() if n["status"] == "READY"],
                        key=lambda n: n["id"])
         for n in ready:
-            if running >= self.run["concurrency"]:
+            if len(running_nodes) >= self.run["concurrency"]:
                 break
+            owner = self._dispatch_blocked_by_workspace(n, running_nodes)
+            if owner:
+                # 同一文件的多个实现任务必须串行；写入节点执行期间也不启动
+                # 测试执行/评审，保证它们看到的是一个完整、稳定的候选版本。
+                n["waiting_for_file"] = owner
+                continue
+            n.pop("waiting_for_file", None)
             self._start_node(n)
-            running += 1
+            running_nodes.append(n)
 
     def _start_node(self, n):
         # 新一次尝试：清掉上一轮可能残留的异步执行标记，否则该节点永远不会再被推进
@@ -5478,6 +5659,13 @@ class Engine:
             "step_resume": n.get("step_resume"),
             "steps_state": _clone(n.get("steps_state") or []),
         }
+        # 单文件链的实现节点共享同一个 notes.py：基础节点已经产出可启动的
+        # 入口后，ToolAgent 看到目标文件存在且能启动就会直接 finish，导致后续
+        # 模块节点“成功但一行未改”。每个模块必须真实写入本模块内容。
+        _agent_task = ctx.get("task") or {}
+        if (bool(_agent_task.get("requires_runnable_entry"))
+                and str(_agent_task.get("kind") or "") in self.CODE_WRITE_KINDS):
+            ctx["must_modify"] = True
         if ctx["agent"] == "tool" and str((ctx.get("task") or {}).get("kind") or "") == "verification":
             try:
                 conf = SETTINGS.spec(ctx.get("ai_id")) if ctx.get("ai_id") else SETTINGS.data
@@ -5493,11 +5681,19 @@ class Engine:
 
     # ---------------- 子步骤执行（步骤级运行，失败只回退对应子步骤） ----------------
     def _use_steps_execution(self, ctx):
-        """本次执行是否按子步骤逐个跑。
+        """是否按子步骤执行。
 
-        正常首跑、以及带着 step_resume 的子步骤失败重试，都按子步骤逐个执行；
-        节点级返工（评审/测试回退只给了 rework_context）保持整节点一次执行。
+        编码阶段不再按流程片段拆步骤：一个编码节点=一次完整文件交付，由
+        ToolAgent 在自己的循环里“写→跑→读错→改”完成。只有测试生成仍保留
+        按验收条款逐用例生成的子步骤（用户明确允许单独保留）。
         """
+        node = ctx.get("node") or {}
+        task = ctx.get("task") or {}
+        kind = str(task.get("kind") or node.get("kind") or "").strip()
+        if kind != "verification":
+            return False
+        if str(ctx.get("test_phase") or "") == "approved":
+            return False
         if ctx.get("step_resume") is not None:
             return True
         if str(ctx.get("rework_context") or "").strip():
@@ -5914,7 +6110,14 @@ class Engine:
                 if node.get("test_phase") == "approved":
                     runner = test_unit.TestRunnerAgent(
                         ws.root, log=lambda m: self._agent_log(node["id"], m))
-                    raw = runner.run(node, ctx)
+                    run_ctx = dict(ctx)
+                    candidate = self._latest_code_candidate(node)
+                    if candidate:
+                        run_ctx["candidate"] = candidate
+                        self._agent_log(node["id"], "测试使用候选 %s（%s）"
+                                        % (candidate.get("id"),
+                                           str(candidate.get("hash") or "")[:12]))
+                    raw = runner.run(node, run_ctx)
                 else:
                     generator = test_unit.TestGenAgent(
                         LLM, agent_settings, ws.root,
@@ -6010,10 +6213,22 @@ class Engine:
         task_steps = [s for s in (task.get("steps") or []) if isinstance(s, dict)]
         if len(task_steps) >= 2 and self._use_steps_execution(ctx):
             return self._run_tool_coding_in_steps(ctx, ws, agent_settings, allowed_files)
+        node_kind = self._node_kind(node)
+        readonly_prefixes = None
+        test_allowlist = None
+        if node_kind in ("implementation", "api", "data", "assembly", "contract"):
+            # foundation 的任务目标就是创建 tests/__init__.py 与 smoke 骨架；
+            # 其余实现节点只能读测试，不能改验收文件来修绿。
+            readonly_prefixes = ("tests/",)
+        elif node_kind == "integration":
+            readonly_prefixes = ("tests/",)
+            test_allowlist = set(task_files)
         agent = tool_agent.ToolAgent(
             LLM, agent_settings, ws, ai_id=ctx.get("ai_id"),
             log=lambda m: self._agent_log(node["id"], m),
             allowed_files=allowed_files,
+            readonly_prefixes=readonly_prefixes,
+            test_write_allowlist=test_allowlist,
         )
         try:
             raw = agent.run(node, ctx)
@@ -6231,9 +6446,11 @@ class Engine:
         })
 
     def _run_codegen(self, ctx):
-        """按子步骤生成：一次只让模型写当前这一步，拼接进目标文件并自检。"""
-        if self.run.get("review_policy") == "step":
-            return self._run_codegen_step(ctx)
+        """旧版纯 LLM 编码执行器：按文件整份读写，不再逐片段追加。
+
+        真实执行默认走 ToolAgent；此路径仍保留给未配置工具执行的兼容模式，
+        语义必须同样是“读当前全文 → 生成完整文件 → 写回”，否则会丢代码。
+        """
         node = ctx["node"]
         task = ctx.get("task") or {}
         ws_dir = ctx.get("workspace") or ""
@@ -6243,16 +6460,31 @@ class Engine:
             return AgentResult.failure(make_error("E-AGENT", "没有可用的运行工作区"))
         if not files:
             return AgentResult.failure(make_error("E-AGENT", "这个任务没有登记落点文件"))
-        steps = [dict(s) for s in (task.get("steps") or []) if isinstance(s, dict)]
-        if not steps:
-            steps = [{"title": task.get("title") or "", "file": files[0]}]
-        for step in steps:
+        raw_steps = [dict(s) for s in (task.get("steps") or []) if isinstance(s, dict)]
+        if not raw_steps:
+            raw_steps = [{"title": task.get("title") or "", "file": files[0]}]
+        # 编码不再按流程片段逐个生成/追加：按文件分组，一次生成该任务对每个
+        # 文件的完整内容。共享文件以当前完整内容为基线做读改写，模块实现
+        # 由依赖串行，避免后写者清空先写者。
+        grouped = {}
+        for step in raw_steps:
             rel = str(step.get("file") or "").strip()
-            step["_file"] = rel if rel in files else files[0]
+            grouped.setdefault(rel if rel in files else files[0], []).append(step)
+        steps = []
+        for rel, group in grouped.items():
+            steps.append({
+                "title": "；".join(str(s.get("title") or "") for s in group if s.get("title"))
+                         or (task.get("title") or rel),
+                "how": "；".join(str(s.get("how") or "") for s in group if s.get("how")),
+                "done_when": "；".join(str(s.get("assertion") or s.get("done_when") or "")
+                                       for s in group if s.get("assertion") or s.get("done_when")),
+                "symbols": [sym for s in group for sym in (s.get("symbols") or [])],
+                "file": rel,
+                "_file": rel,
+            })
 
         index = self._code_symbol_index(ws_dir)
         state, written, failed, loc = [], [], [], 0
-        seen_files = set()
         rework = ctx.get("rework") or {}
         round_no = rework.get("round") or 1
         # 人工重跑：必须把失败现场和本次要求真正送进 prompt，并换一个采样温度，
@@ -6274,17 +6506,13 @@ class Engine:
                 failed.append({"index": i, "path": rel, "error": "路径越界"})
                 continue
             base = _read_text(target) or ""
-            if (round_no == 1 or fresh) and rel not in seen_files:
-                # 本轮是第一次生成（或人工重跑）：清空这个文件的旧内容，
-                # 避免把上一轮的代码再拼一遍；同文件后续子步骤才继续追加。
-                base = ""
-            seen_files.add(rel)
-            self._agent_log(node["id"], "→ 子步骤 %d/%d：%s" % (i + 1, len(steps), step.get("title") or rel))
+            self._agent_log(node["id"], "→ 读取 %s 当前全文并一次性重写（%d/%d）"
+                            % (rel, i + 1, len(steps)))
             snippet, error = "", ""
             for attempt in range(2):
                 try:
                     snippet = _generate_step_code(
-                        task, step, rel, ai_id, prior=base, mode="snippet",
+                        task, step, rel, ai_id, prior=base, mode="file",
                         workspace=self.run.get("workspace"),
                         design_context=design_context,
                         previous="" if attempt == 0 else snippet,
@@ -6300,7 +6528,8 @@ class Engine:
                     snippet = ""
                     break
                 snippet = _auto_import(snippet, rel, index)
-                merged = _append_snippet(base, snippet)
+                # 整文件交付：模型输出必须覆盖目标文件的完整内容，不再追加。
+                merged = snippet
                 error = _syntax_error(rel, merged)
                 if error:
                     # 只报“第 1 行：invalid syntax”没法定位：把首行和出错行的原文一起带出来，
@@ -6368,13 +6597,13 @@ class Engine:
                 snap = _history_version_path(self.run.get("run_id") or "", round_no, rel)
                 if snap:
                     _write_text(snap, old)
-            merged = _append_snippet(base, snippet)
+            # 整文件交付：模型输出就是目标文件的完整内容，不能再追加到旧内容后面。
+            merged = snippet
             if not _write_text(target, merged):
                 failed.append({"index": i, "path": rel, "error": "写入失败"})
                 continue
-            base_lines = len(base.splitlines())
-            start = 1 if base_lines == 0 else base_lines + 3
-            end = start + len(snippet.strip("\n").splitlines()) - 1
+            start = 1
+            end = len(snippet.strip("\n").splitlines())
             state.append({"index": i, "title": step.get("title") or "",
                           "file": rel, "status": "draft", "start": start, "end": end,
                           "lines": end - start + 1, "code": snippet,
@@ -6470,9 +6699,12 @@ class Engine:
                     self._agent_log(node.get("id"), "⚠ 写 staging 失败：%s" % exc)
             return AgentResult.success({
                 "artifact": "test-v1",
-                "summary": "模拟生成 %d 条测试用例，等待人工审查" % len(cases),
+                "summary": "模拟生成 %d 条占位测试（未执行真实产品，不代表验收通过）"
+                           % len(cases),
                 "passed": 0,
                 "total": len(cases),
+                "mock": True,
+                "runtime_verified": False,
                 "files": [],
                 "test_files": files,
                 "test_stage": stage_rel,
@@ -6493,11 +6725,19 @@ class Engine:
                 "id": "test_ac%d_mock" % index,
                 "case_id": "test_ac%d_mock" % index,
                 "acceptance_id": item["id"],
-                "status": "passed",
+                # 模拟执行没有跑任何真实测试：不写入 passed，避免把占位结果
+                # 算成验收覆盖或真实 pytest 通过。
+                "status": "skipped",
                 "file": str((task.get("files") or ["tests/test_unit.py"])[0]),
-                "detail": "",
+                "detail": "模拟模式：未执行真实测试，结果仅供界面演示",
             })
-        report = test_unit.build_report(task, cases)
+        report = test_unit.build_report(
+            task, cases,
+            extra={"execution": {
+                "kind": "mock", "runner": "mock", "mock": True,
+                "demo": False, "real_tests": False,
+                "runtime_verified": False, "executed_cases": 0,
+            }})
         report_path = ""
         workspace = ctx.get("workspace") or ""
         if workspace:
@@ -6509,17 +6749,19 @@ class Engine:
                 self._agent_log(node.get("id"), "⚠ 写测试报告失败：%s" % exc)
         return AgentResult.success({
             "artifact": "test-v1",
-            "summary": "模拟测试通过 %d/%d" % (len(cases), len(cases)),
-            "passed": len(cases),
+            "summary": "模拟模式：未执行真实测试（%d 条验收待真实验证）" % len(cases),
+            "passed": 0,
             "total": len(cases),
             "failed": 0,
-            "skipped": 0,
+            "skipped": len(cases),
             "collect_errors": 0,
+            "mock": True,
+            "runtime_verified": False,
             "files": [],
             "test_files": ctx.get("test_files") or [],
             "test_report": report,
             "test_report_path": report_path,
-            "uncovered_acceptance": [],
+            "uncovered_acceptance": [item["id"] for item in criteria],
             "error_code": "",
         })
 
@@ -6644,6 +6886,55 @@ class Engine:
                     n, AgentResult.failure(make_error("FAILED_TEST", why)))
             output = result.output or {}
             n["output"] = output
+
+            # 模拟模式只会生成 assert True 占位，绝不能当成已冻结的真实验收测试。
+            if output.get("mock") or output.get("simulation"):
+                n["test_phase"] = "mock"
+                n["test_stage"] = output.get("test_stage") or ""
+                n["test_files"] = list(output.get("test_files") or [])
+                n["test_review"] = {
+                    "status": "mock",
+                    "comment": "模拟模式仅生成占位测试，未冻结、未执行真实测试",
+                    "at": round(self.run.get("elapsed") or 0, 2),
+                }
+                n["gate"] = {"format": "pass", "compile": "skip",
+                             "review": "skip", "human": "skip"}
+                n["logs"].append("⚠ 模拟模式生成的占位测试不会冻结，也不代表验收通过")
+                return self._succeed(n, "模拟测试生成（未冻结占位测试）")
+
+            # 实现前冻结验收测试：把 staging 测试落到工作区并记录哈希，后续实现
+            # 节点和回归节点只能读取它，不能修改断言迁就实现。
+            if (self._task_of(n) or {}).get("testgen_only"):
+                ws = self.run.get("workspace") or ""
+                stage = str(output.get("test_stage") or "").strip()
+                try:
+                    if not ws or not stage or not os.path.isdir(stage):
+                        raise ValueError("测试生成结果缺少可用的 staging")
+                    frozen = test_unit.freeze_test_files(ws, stage, n)
+                except (OSError, ValueError) as exc:
+                    error = make_error(
+                        "FAILED_TEST", "验收测试冻结失败：%s" % exc,
+                        gate={"format": "pass", "compile": "skip",
+                              "review": "fail", "human": "skip"})
+                    error["retryable"] = False
+                    self._mark_run_step(n, "failed", "验收测试冻结失败")
+                    return self._handle_test_failure(n, AgentResult.failure(error))
+                n["test_files"] = [item["path"] for item in frozen["files"]]
+                n["frozen_tests"] = frozen["files"]
+                n["test_phase"] = "frozen"
+                n["test_review"] = {
+                    "status": "frozen",
+                    "comment": "验收测试已按规格冻结，后续实现不得改测试",
+                    "at": round(self.run.get("elapsed") or 0, 2),
+                }
+                n["gate"] = {"format": "pass", "compile": "skip",
+                             "review": "pass", "human": "skip"}
+                n["attempts"][-1]["result"] = "success"
+                self._mark_run_step(n, "done", "验收测试已冻结 %d 个文件" % len(frozen["files"]))
+                n["logs"].append("✓ 验收测试已冻结：%s"
+                                 % "、".join(item["path"] for item in frozen["files"]))
+                return self._succeed(n, "验收测试已冻结")
+
             n["test_phase"] = "review"
             n["test_stage"] = output.get("test_stage") or ""
             n["test_files"] = list(output.get("test_files") or [])
@@ -6655,8 +6946,15 @@ class Engine:
 
             # 方案 A：生成后先在 staging 里真实执行一次。自测全绿就直接放行
             # （人工仍可打回重审）；自测红灯直接按测试失败处理去重写，
-            # 不再把坏测试送进人工审查队列。
-            if self._auto_approve_setting():
+            # 不再把坏测试送进人工审查队列。模拟器的 assert True 占位测试
+            # 不能当真实自测证据，绝不能自动放行。
+            is_mock_tests = bool(output.get("mock") or output.get("simulation"))
+            if is_mock_tests:
+                n["logs"].append("⚠ 当前是模拟测试（assert True 占位），未验证任何真实产品行为")
+                n["test_review"] = {"status": "pending",
+                                    "comment": "模拟占位测试，不代表验收通过",
+                                    "at": None}
+            if self._auto_approve_setting() and not is_mock_tests:
                 selftest = self._selftest_tests(n, output)
                 if selftest is not None and selftest.get("ok"):
                     out = selftest.get("output") or {}
@@ -6724,6 +7022,29 @@ class Engine:
                 self._mark_run_step(n, "failed", "没有产出结构化测试报告")
                 return self._handle_test_failure(n, AgentResult.failure(error))
             self._store_test_result(n, output)
+            report = output.get("test_report") or n.get("test_report") or {}
+            execution = report.get("execution") or {}
+            if (output.get("mock") or execution.get("kind") == "mock"
+                    or not report.get("runtime_verified")):
+                if output.get("mock") or execution.get("kind") == "mock":
+                    n["test_phase"] = "mock"
+                    n["test_review"] = {
+                        "status": "mock",
+                        "comment": "模拟模式未执行真实测试，不代表验收通过",
+                        "at": round(self.run.get("elapsed") or 0, 2),
+                    }
+                    n["logs"].append("⚠ 模拟测试未执行真实 pytest/node，报告按未验证处理")
+                    n["gate"] = {"format": "pass", "compile": "skip",
+                                 "review": "skip", "human": "skip"}
+                    return self._succeed(n, "模拟测试（未验证，不代表验收通过）")
+                error = make_error(
+                    "FAILED_TEST",
+                    "测试报告不是真实执行结果（runtime_verified=false），拒绝作为通过证据",
+                    gate={"format": "pass", "compile": "skip",
+                          "review": "fail", "human": "skip"})
+                error["retryable"] = False
+                self._mark_run_step(n, "failed", "报告不是真实测试执行结果")
+                return self._handle_test_failure(n, AgentResult.failure(error, output))
             self._mark_run_step(n, "done", "测试执行 %s/%s 通过" % (
                 output.get("passed") or 0, output.get("total") or 0))
 
@@ -6891,6 +7212,8 @@ class Engine:
             n["logs"].append("→ 依赖记录：%s" % env["requirements"])
         n["test_files"] = list(output.get("test_files") or n.get("test_files") or [])
         n["test_report"] = output.get("test_report") or {}
+        n["tested_candidate"] = output.get("candidate") or (
+            n.get("test_report") or {}).get("candidate") or {}
         n["test_report_path"] = output.get("test_report_path") or ""
         n["uncovered_acceptance"] = list(output.get("uncovered_acceptance") or [])
         files = set(str(item) for item in (output.get("files") or []))
@@ -6923,6 +7246,114 @@ class Engine:
                 changed = True
         if changed:
             n["steps_state"] = state
+
+    _FAILURE_PATH_RE = re.compile(
+        r"(?<![\w/])((?:[A-Za-z0-9_.\-]+[\\/])*[A-Za-z0-9_.\-]+"
+        r"\.(?:py|pyw|js|mjs|cjs|ts|tsx|jsx|json|html|css|sql|md|txt|yml|yaml|toml))")
+
+    def _ancestor_nodes(self, n):
+        """按依赖边向上收集祖先节点（近的在前），用于定位真正负责的实现节点。"""
+        nodes = self.run.get("nodes") or {}
+        seen, order, queue = set(), [], list(n.get("deps") or [])
+        while queue:
+            nid = queue.pop(0)
+            if nid in seen or nid not in nodes:
+                continue
+            seen.add(nid)
+            node = nodes[nid]
+            order.append(node)
+            queue.extend(node.get("deps") or [])
+        return order
+
+    def _node_owned_paths(self, node):
+        """一个节点声明/产出过的文件路径（来自任务 files/steps 与节点产物）。"""
+        task = self._task_of(node)
+        paths = []
+        for item in task.get("files") or []:
+            if str(item or "").strip():
+                paths.append(str(item).replace("\\", "/"))
+        for step in task.get("steps") or []:
+            if isinstance(step, dict) and str(step.get("file") or "").strip():
+                paths.append(str(step["file"]).replace("\\", "/"))
+        output = node.get("output")
+        if isinstance(output, dict):
+            for item in output.get("files") or []:
+                path = item.get("path") if isinstance(item, dict) else item
+                if str(path or "").strip():
+                    paths.append(str(path).replace("\\", "/"))
+        return paths
+
+    def _rollback_target_for_failure(self, n, tail):
+        """按失败现场出现的文件路径回退到真正负责它的实现/骨架节点。
+
+        失败可能发生在测试节点，也可能发生在更下游的复核/集成节点；
+        优先在 n 的祖先里找声明了该文件的实现节点，再退回声明的 rollback_to，
+        最后取最近的实现节点。这样单文件项目/多实现节点项目都能落对人。
+        """
+        nodes = self.run.get("nodes") or {}
+        text = str(tail or "")
+        mentioned = {m.group(1).replace("\\", "/").lower()
+                     for m in self._FAILURE_PATH_RE.finditer(text)}
+        candidates = [node for node in self._ancestor_nodes(n)
+                      if node.get("kind") in ("implementation", "foundation")]
+        if mentioned:
+            for node in candidates:
+                for path in self._node_owned_paths(node):
+                    low = path.lower().lstrip("./")
+                    if low in mentioned or any(
+                            item.endswith("/" + low) or item == low
+                            for item in mentioned):
+                        return node
+        mapped = nodes.get(n.get("rollback_to"))
+        if mapped and mapped.get("kind") in ("implementation", "foundation"):
+            return mapped
+        for node in candidates:
+            if node.get("kind") == "implementation":
+                return node
+        return candidates[0] if candidates else None
+
+    def _reset_rollback_nodes(self, target_id, test_node):
+        """把回退目标及其全部下游重置为 PENDING，保留上游已完成结果。
+
+        与 `_controlled_rollback` 相同的清理，但测试节点单独处理，
+        避免同一轮里两边重复记状态。返回受影响的节点 id 集合。
+        """
+        affected = self._rollback_scope(target_id)
+        affected.add(test_node["id"])
+        for node_id in affected:
+            item = self.run["nodes"].get(node_id)
+            if not item:
+                continue
+            if item.get("executing") and item.get("attempts"):
+                attempt = item["attempts"][-1]
+                if attempt.get("result") == "running":
+                    attempt["result"] = "invalidated"
+                    attempt["ended"] = round(self.run.get("elapsed") or 0.0, 2)
+                    attempt["error_code"] = "E-ROLLBACK"
+            item["executing"] = False
+            item.pop("exec_token", None)
+            item.pop("exec_started", None)
+            item["retry_count"] = 0
+            item["gate"] = {}
+            item["output"] = None
+            item["remaining"] = 0.0
+            item["steps_state"] = []
+            item.pop("step_resume", None)
+            item.pop("step_fail_step", None)
+            item["started_at"] = None
+            item["finished_at"] = None
+            item["branch_taken"] = None
+            if node_id != test_node["id"]:
+                item["logs"] = item.get("logs") or []
+                message = ("测试失败，回退后等待重新编码" if node_id == target_id
+                           else "上游实现回退，等待重新执行")
+                self._set_status(item, "PENDING", message)
+        for edge in self.run.get("edges") or []:
+            if edge.get("source") in affected:
+                edge["active"] = True
+        self.run["artifacts"] = [a for a in (self.run.get("artifacts") or [])
+                                 if a.get("node") not in affected]
+        return affected
 
     def _handle_test_failure(self, n, result):
         error = result.error or make_error("FAILED_TEST", "测试单元执行失败")
@@ -6975,23 +7406,76 @@ class Engine:
             n["logs"].append("结构化报告：" + n["test_report_path"])
         self._emit("test.failed", n["id"], "%s：%s" % (code, signature))
 
-        # 环境缺失、超时和报告不可用没有安全回退目标，直接转人工。
-        if code in ("FAILED_ENV", "FAILED_TIMEOUT", "FAILED_REPORT_MISSING"):
+        # 环境缺失和报告不可用没有安全回退目标，直接转人工。测试超时不能
+        # 一概转人工：真实实现死循环/服务起不来超时，应带现场回退实现节点；
+        # 只有报告明确归属测试代码时才重写测试。
+        if code in ("FAILED_ENV", "FAILED_REPORT_MISSING"):
             self._set_status(n, "WAITING_HUMAN", n["message"])
             self.run["status"] = "WAITING_HUMAN"
             self._emit("human.escalated", n["id"],
                        "%s 不自动回退，已转人工处理" % code)
             return
 
-        if bool(((output or {}).get("test_report") or {}).get("owner_uncertain")):
-            n["logs"].append(
-                "? 归属不确定，先按测试缺陷处理；测试自愈耗尽后转人工，不回退实现")
+        owner_uncertain = bool(report.get("owner_uncertain"))
+        _task = self._task_of(n) or {}
+        frozen_locked = bool(_task.get("test_frozen")
+                             and not _task.get("testgen_only"))
+        if owner_uncertain:
+            # 证据不足时不能擅自判给实现或测试，否则会在两条自动修复路径之间
+            # 空转；直接转人工并保留报告，等待人工确认归属。
+            message = "测试失败但无法可靠判定归属（%s），已转人工确认" % signature
+            n["message"] = message
+            n["logs"].append("? 归属不确定：" + message)
+            n["gate"] = {"format": "pass", "compile": "skip",
+                         "review": "fail", "human": "pending"}
+            if frozen_locked:
+                n["test_phase"] = "approved"
+            self._set_status(n, "WAITING_HUMAN", message)
+            self.run["status"] = "WAITING_HUMAN"
+            self._emit("human.escalated", n["id"], message)
+            return
+
+        # 同一失败签名连续出现时，多轮重试只是放大成本，没有新证据。
+        recent = [item for item in history[-3:]
+                  if item.get("signature") == signature]
+        if len(recent) >= 3:
+            message = "同一失败签名连续出现 %d 次（%s），已熔断转人工" % (
+                len(recent), signature)
+            n["message"] = message
+            n["logs"].append("✗ " + message)
+            n["gate"] = {"format": "pass", "compile": "skip",
+                         "review": "fail", "human": "pending"}
+            if frozen_locked:
+                n["test_phase"] = "approved"
+            self._set_status(n, "WAITING_HUMAN", message)
+            self.run["status"] = "WAITING_HUMAN"
+            self._emit("test.circuit_open", n["id"], message)
+            return
+
+        # 冻结后的验收测试是需求契约，不能由测试节点自动改断言迁就实现。
+        # 只有失败能明确归因到实现时才回退实现；测试自身有问题必须人工确认。
+        if frozen_locked and owner != "implementation":
+            message = "冻结测试失败但无法归因到实现（%s），测试不可自动重写，已转人工" % signature
+            n["message"] = message
+            n["logs"].append("? " + message)
+            n["gate"] = {"format": "pass", "compile": "skip",
+                         "review": "fail", "human": "pending"}
+            # _store_test_result 会把阶段写成 complete；冻结失败转人工后仍保持
+            # approved，人工确认后重试应重新执行同一份冻结测试，而不是改测试。
+            n["test_phase"] = "approved"
+            self._set_status(n, "WAITING_HUMAN", message)
+            self.run["status"] = "WAITING_HUMAN"
+            self._emit("test.frozen_review", n["id"], message)
+            return
 
         # 测试代码自身错误（AttributeError/TypeError/语法错）只重写测试；
-        # 只有报告明确定位到实现（实现侧缺字段/返回值不符契约），才走实现回退。
-        # 不能仅因为同一个测试错误重复出现就改判实现，否则错误用例会让实现节点
-        # 在“重写测试 → 回退实现”之间空转，直到人工多次重跑后才熔断。
-        if code in ("FAILED_TEST", "FAILED_COVERAGE") and owner != "implementation":
+        # 报告明确归属实现的失败才走实现回退。归属不确定与冻结测试的
+        # 非实现失败已在上面转人工，避免在两条自动修复路径之间空转。
+        if (owner == "test" and not owner_uncertain) or \
+                ((code in ("FAILED_TEST", "FAILED_COVERAGE")
+                  and owner != "implementation" and not owner_uncertain)
+                 or (code == "FAILED_TIMEOUT" and owner == "test"
+                     and not owner_uncertain)):
             retries = int(n.get("test_gen_retries") or 0) + 1
             n["test_gen_retries"] = retries
             n["rework_context"] = tail
@@ -7063,12 +7547,7 @@ class Engine:
             self._emit("test.circuit_open", n["id"], message)
             return
 
-        target = None
-        for dep in n.get("deps") or []:
-            candidate = self.run["nodes"].get(dep)
-            if candidate and candidate.get("kind") == "implementation":
-                target = candidate
-                break
+        target = self._rollback_target_for_failure(n, tail)
         if target is None:
             self._set_status(n, "WAITING_HUMAN", "断言失败但找不到可回退的实现节点")
             self.run["status"] = "WAITING_HUMAN"
@@ -7077,13 +7556,19 @@ class Engine:
             return
         target["rework_context"] = tail
         impl_step = self._impl_step_for_failure(target, tail)
+        saved_steps_state = (list(target.get("steps_state") or [])
+                             if impl_step is not None else [])
+        self._reset_rollback_nodes(target["id"], n)
         if impl_step is not None:
             target["step_resume"] = impl_step
             target["step_fail_step"] = None
+            target["steps_state"] = saved_steps_state
         else:
             target.pop("step_resume", None)
             target.pop("step_fail_step", None)
-            target["steps_state"] = []
+        target.setdefault("logs", []).append(
+            "↻ 测试失败，按失败现场（%s）回退到 %s 定向重写（%d/%d）"
+            % (signature, target["id"], rollbacks, limit))
         target.setdefault("rework_history", []).append(dict(record, source_node=n["id"]))
         target["executing"] = False
         target.pop("exec_token", None)
@@ -7094,16 +7579,26 @@ class Engine:
         target["finished_at"] = None
         target["started_at"] = None
         target["branch_taken"] = None
-        target.setdefault("logs", []).append(
-            "↻ 测试断言失败，带失败测试源码片段定向重写（%d/%d）" % (rollbacks, limit))
         self._set_status(target, "READY", "按测试失败现场定向重写")
-        n["test_phase"] = "generate"
-        n["test_stage"] = ""
+        if frozen_locked:
+            # 冻结测试不允许重写；保留已冻结 staging，只重新执行。
+            n["test_phase"] = "approved"
+            n["test_review"] = {
+                "status": "approved",
+                "comment": "冻结测试固定不变，等待实现修复后重新执行",
+                "at": round(self.run["elapsed"], 2),
+            }
+        else:
+            n["test_phase"] = "generate"
+            n["test_stage"] = ""
         n["output"] = None
         n["steps_state"] = []
         n.pop("step_resume", None)
         n.pop("step_fail_step", None)
-        self._set_status(n, "PENDING", "等待实现修复后重新生成测试")
+        self._set_status(
+            n, "PENDING",
+            "等待实现修复后重新执行冻结测试" if frozen_locked
+            else "等待实现修复后重新生成测试")
         self._emit("test.rework", n["id"],
                    "断言失败，回退到实现节点 %s 并携带真实报错" % target["id"])
         self._sync_run_status()
@@ -7180,6 +7675,7 @@ class Engine:
         self._set_status(n, "SUCCESS", msg)
         n["logs"].append("✓ 节点完成，耗时 %.1fs" % n["duration"])
         self._materialize(n)
+        self._record_code_candidate(n)
         if self._review_required(n):
             self._open_review(n)
             if self._auto_approve_review(n):
@@ -7237,8 +7733,93 @@ class Engine:
             return True
         return bool(SETTINGS.public().get("any_active")) or bool(self._ai_for(n))
 
+    def _record_code_candidate(self, n):
+        """编码节点成功后固化完整工作区候选，供评审与测试只读消费。"""
+        if not isinstance(n, dict):
+            return None
+        task = self._task_of(n) or {}
+        kind = str(task.get("kind") or n.get("kind") or "").strip()
+        if kind not in self.CODE_WRITE_KINDS:
+            return None
+        ws = self.run.get("workspace") or ""
+        if not ws or not os.path.isdir(ws):
+            return None
+        candidate_id = "%s-att%d" % (n["id"], len(n.get("attempts") or []))
+        rel = ".autflow/code-candidates/" + candidate_id
+        root = _workspace_path(ws, rel)
+        try:
+            if os.path.isdir(root):
+                shutil.rmtree(root)
+            test_unit._copy_workspace(ws, root)
+        except Exception as exc:
+            self._agent_log(n["id"], "⚠ 候选快照生成失败：%s" % str(exc)[:240])
+            return None
+        files, joined = [], []
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = sorted(
+                d for d in dirnames
+                if d not in {".git", ".autflow", "__pycache__", "node_modules", ".venv", "venv"})
+            for name in sorted(filenames):
+                if name.endswith(".pyc"):
+                    continue
+                full = os.path.join(dirpath, name)
+                relpath = os.path.relpath(full, root).replace("\\", "/")
+                try:
+                    with open(full, "rb") as stream:
+                        data = stream.read()
+                except OSError:
+                    continue
+                digest = hashlib.sha256(data).hexdigest()
+                files.append({"path": relpath, "hash": digest,
+                              "bytes": len(data)})
+                joined.append("%s:%s" % (relpath, digest))
+        if not files:
+            self._agent_log(n["id"], "⚠ 候选快照为空，未记录候选")
+            return None
+        candidate = {
+            "id": candidate_id, "kind": "workspace-snapshot",
+            "root": rel, "root_abs": root,
+            "files": files, "file_count": len(files),
+            "hash": hashlib.sha256(
+                "\n".join(sorted(joined)).encode("utf-8")).hexdigest(),
+            "created_at": time.time(), "node_id": n.get("id"),
+            "node_name": n.get("name"), "task_id": task.get("id"),
+            "task_kind": kind,
+            "executor": "tool", "mode": self.run.get("mode"),
+        }
+        n["code_candidate"] = candidate
+        output = n.get("output")
+        if isinstance(output, dict):
+            output["code_candidate"] = candidate
+        n["logs"].append("◆ 已固化代码候选 %s（%d 文件，%s）"
+                         % (candidate_id, len(files), candidate["hash"][:12]))
+        return candidate
+
+    def _latest_code_candidate(self, node=None):
+        """取依赖链上最新的完整代码候选；没有候选时返回 None。"""
+        if not isinstance(node, dict):
+            return None
+        seen, stack = set(), list(node.get("deps") or [])
+        best = None
+        while stack:
+            nid = stack.pop(0)
+            if nid in seen:
+                continue
+            seen.add(nid)
+            source = self.run["nodes"].get(nid) or {}
+            stack.extend(source.get("deps") or [])
+            candidate = source.get("code_candidate")
+            if not isinstance(candidate, dict):
+                continue
+            if not os.path.isdir(candidate.get("root_abs") or ""):
+                continue
+            if best is None or float(candidate.get("created_at") or 0) > \
+                    float(best.get("created_at") or 0):
+                best = candidate
+        return best
+
     def _collect_review_scope(self, n):
-        """沿依赖往上收集要被评审的代码：文件真的从工作区读，读不到就记 missing。
+        """沿依赖往上收集要被评审的代码：优先读冻结候选，读不到就记 missing。
 
         只收有落点文件的节点（实现 / 接口 / 数据 / 骨架 / 测试），并按"实现优先"
         排序，保证关键的实现代码一定进得了评审材料。
@@ -7282,6 +7863,24 @@ class Engine:
                        "task_id": review_task.get("id")}
                       for text in review_acceptance]
         total = 0
+        # 评审读的是冻结候选：把本次实际读到的文件原样快照到
+        # .autflow/review-candidates/<node>-att<attempt>/，报告记录候选哈希。
+        # 调度器已禁止写节点与评审并发，这里仍冻结一份，保证人工复核时能
+        # 找回模型当时看到的那一版代码，而不是之后又变化的活工作区。
+        candidate_id = "%s-att%d" % (n["id"], len(n.get("attempts") or []))
+        candidate_rel = ".autflow/review-candidates/" + candidate_id
+        source_candidate = self._latest_code_candidate(n)
+        read_root = (source_candidate or {}).get("root_abs") or ws
+        candidate = {"id": candidate_id, "root": candidate_rel,
+                     "files": [], "hash": "", "stale": False}
+        if source_candidate:
+            candidate["source"] = {
+                "id": source_candidate.get("id"),
+                "root": source_candidate.get("root"),
+                "root_abs": source_candidate.get("root_abs"),
+                "hash": source_candidate.get("hash"),
+                "kind": source_candidate.get("kind"),
+            }
         for _prio, nid, src, task, paths in sources:
             nodes.append(nid)
             if not review_acceptance:
@@ -7294,7 +7893,7 @@ class Engine:
             for rel in paths:
                 if len(files) >= review_agent.MAX_FILES or total >= review_agent.MAX_CODE_CHARS:
                     break
-                target = _workspace_path(ws, rel) if ws else ""
+                target = _workspace_path(read_root, rel) if read_root else ""
                 code = _read_text(target) if target else None
                 if code is None:
                     missing.append({"path": rel, "node_id": nid,
@@ -7304,9 +7903,17 @@ class Engine:
                 body = code[:min(review_agent.MAX_FILE_CHARS,
                                  review_agent.MAX_CODE_CHARS - total)]
                 total += len(body)
+                digest = hashlib.sha256(code.encode("utf-8")).hexdigest()
+                snap_rel = candidate_rel + "/" + rel.replace("\\", "/").lstrip("/")
+                snap_target = _workspace_path(ws, snap_rel)
+                if snap_target:
+                    _write_text(snap_target, code)
+                candidate["files"].append({"path": rel, "hash": digest,
+                                           "snapshot": snap_rel})
                 files.append({"path": rel, "code": body, "full_code": code,
                               "lines": code.count("\n") + 1,
                               "bytes": len(code.encode("utf-8")),
+                              "hash": digest,
                               "node_id": nid, "node_name": src.get("name"),
                               "task_id": task.get("id")})
         spec = (self.run.get("definition") or {}).get("spec_snapshot") or {}
@@ -7314,9 +7921,21 @@ class Engine:
         if not acceptance:
             acceptance = [{"text": str(t), "node_id": n["id"], "task_id": task.get("id")}
                           for t in (task.get("acceptance") or []) if str(t).strip()]
+        if candidate["files"]:
+            joined = "".join(
+                "%s:%s\n" % (item["path"], item["hash"])
+                for item in sorted(candidate["files"], key=lambda x: x["path"]))
+            candidate["hash"] = hashlib.sha256(joined.encode("utf-8")).hexdigest()
+            # 检查冻结期间工作区是否被其他进程改动；若变了，评审仍基于
+            # 快照工作，但报告必须显式标记 stale 供人工判断。
+            for item in candidate["files"]:
+                current = _read_text(_workspace_path(ws, item["path"])) or ""
+                if hashlib.sha256(current.encode("utf-8")).hexdigest() != item["hash"]:
+                    candidate["stale"] = True
+                    break
         return {
             "files": files, "missing": missing, "acceptance": acceptance,
-            "review_nodes": nodes, "spec": spec,
+            "review_nodes": nodes, "spec": spec, "candidate": candidate,
             "constraints": list(spec.get("constraints") or []),
             "module": task.get("module") or n.get("module") or "",
             "task": {"id": task.get("id"), "title": task.get("title"),
@@ -7406,6 +8025,17 @@ class Engine:
                 "运行时未验证：" + r for r in degraded_reasons]
             self._agent_log(node["id"],
                             "上游未全部成功（%s），结论降级为 warn" % "；".join(degraded_reasons))
+        report["candidate"] = scope.get("candidate") or {}
+        candidate = report["candidate"]
+        if candidate.get("stale"):
+            self._agent_log(node["id"],
+                            "⚠ 评审期间工作区文件发生变化；本次结论只对冻结候选 %s 有效"
+                            % candidate.get("hash", "")[:12])
+            report["blocking"] = list(report.get("blocking") or []) + [
+                "评审期间工作区被修改，结论仅对候选 %s 有效"
+                % candidate.get("hash", "")[:12]]
+            if report.get("verdict") == "pass":
+                report["verdict"] = "warn"
         artifact = str(node.get("out_schema") or "review-v1")
         report["artifact"] = artifact
         if artifact == "verify-v1":
@@ -7517,7 +8147,7 @@ class Engine:
         return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
 
     # ---------------- 真实落盘：审的是文件，不是预览 ----------------
-    CODE_KINDS = ("implementation", "api", "data")
+    CODE_KINDS = ("implementation", "api", "data", "contract")
 
     def _writes_real_code(self):
         """真实模型 + 本地执行时由 ToolAgent 写文件；否则这里自己造可读文件。"""

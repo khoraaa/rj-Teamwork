@@ -18,9 +18,13 @@ import importlib.util
 import shlex
 import shutil
 import signal
+import socket
 import subprocess
 import sys
+import tempfile
 import time
+import urllib.error
+import urllib.request
 
 # 直接指向当前解释器：Windows 上 `python` 常被 Store 别名挡住（exit 9009）
 PYTHON = ('"%s"' % sys.executable) if " " in sys.executable else sys.executable
@@ -733,7 +737,8 @@ class ToolAgent:
 
     def __init__(self, client, settings, workspace, log=None, ai_id=None,
                  tools=None, system_prompt=None, allow_commands=True,
-                 run_tests=True, temperature=0.2, allowed_files=None):
+                 run_tests=True, temperature=0.2, allowed_files=None,
+                 readonly_prefixes=None, test_write_allowlist=None):
         self.client = client
         self.settings = settings
         self.ws = workspace
@@ -747,8 +752,34 @@ class ToolAgent:
         self.allowed_files = (None if allowed_files is None else
                               {str(path).replace("\\", "/").strip()
                                for path in allowed_files if str(path).strip()})
+        # 测试文件已生成/已放行后就是冻结验收契约：实现节点返工只许改
+        # 实现代码，不能顺手改测试把失败“修绿”。
+        self.readonly_prefixes = tuple(
+            str(path).replace("\\", "/").strip("/").lower()
+            for path in (readonly_prefixes or ()) if str(path).strip())
+        # 集成联调可以写自己声明的 tests/test_integration.py，但不能改已冻结的
+        # 既有单元测试；这个白名单只对测试路径生效。
+        self.test_write_allowlist = {
+            str(path).replace("\\", "/").strip("/").lower()
+            for path in (test_write_allowlist or ()) if str(path).strip()}
         # 测试生成需要更高的温度，避免每次失败后逐字重复同一份代码
         self.temperature = 0.2 if temperature is None else float(temperature)
+
+    def _readonly_error(self, path):
+        normalized = str(path or "").replace("\\", "/").strip("/").lower()
+        base = normalized.rsplit("/", 1)[-1]
+        if normalized in self.test_write_allowlist:
+            return ""
+        for prefix in self.readonly_prefixes:
+            if normalized == prefix or normalized.startswith(prefix.rstrip("/") + "/"):
+                return ("%s 属于已冻结的验收文件（%s），实现节点不能修改测试文件；"
+                        "请修改产品实现，让它真实通过测试。" % (normalized, prefix))
+        if normalized.startswith("tests/") or "/tests/" in ("/" + normalized) \
+                or base.startswith("test_") or base.endswith("_test.py"):
+            if self.readonly_prefixes:
+                return ("%s 是测试文件，已冻结；实现节点不能修改测试。"
+                        "请修改产品实现。" % normalized)
+        return ""
 
     # ---------------- 工具分发 ----------------
     def _exec_tool(self, name, args):
@@ -773,6 +804,9 @@ class ToolAgent:
             if name == "write_file":
                 path = args.get("path") or ""
                 content = str(args.get("content") or "")
+                readonly = self._readonly_error(path)
+                if readonly:
+                    raise ValueError(readonly)
                 placeholder = content.strip().lower().rstrip(";")
                 if placeholder in {"placeholder", "todo", "tbd", "待实现"}:
                     raise ValueError("拒绝用占位词覆盖任务文件：%s" % path)
@@ -797,6 +831,9 @@ class ToolAgent:
                 return {"ok": True, **info}
             if name == "edit_file":
                 path = args.get("path") or ""
+                readonly = self._readonly_error(path)
+                if readonly:
+                    raise ValueError(readonly)
                 old_text = str(args.get("old_text") or "")
                 new_text = str(args.get("new_text") or "")
                 if not old_text:
@@ -848,6 +885,219 @@ class ToolAgent:
         except Exception as exc:
             self.log("工具 %s 失败：%s" % (name, exc))
             return {"ok": False, "error": str(exc)}
+
+    def _runtime_smoke_error(self, rel, source):
+        """真实启动一次并做 HTTP 冒烟；在临时工作区副本里跑，隔离数据库。"""
+        low = str(source or "").lower()
+        if not any(key in low for key in ("httpserver", "serve_forever",
+                                          "basehttprequesthandler", "uvicorn.run",
+                                          "flask", "fastapi")):
+            return ""
+        default = 8000
+        explicit = re.search(
+            r"(?:server_address\s*=\s*\([^)]*?,\s*|"
+            r"\(\s*[\"'](?:127\.0\.0\.1|localhost|0\.0\.0\.0)[\"']\s*,\s*|"
+            r"\bport\s*=\s*|\bPORT\s*=\s*)(\d{2,5})",
+            str(source or ""))
+        if explicit:
+            try:
+                default = int(explicit.group(1))
+            except ValueError:
+                default = 8000
+        sock = socket.socket()
+        try:
+            sock.bind(("127.0.0.1", 0))
+            free_port = sock.getsockname()[1]
+        finally:
+            sock.close()
+        # 规格明确禁止端口配置时仍以默认端口启动；其余情况优先用动态端口。
+        reads_port_config = bool(re.search(
+            r"(?:os\.environ|os\.getenv|getenv\s*\(|argparse|add_argument|sys\.argv|"
+            r"--port)", str(source or "")))
+        probe_port = free_port if reads_port_config else default
+        # 先确认检测端口空闲。尤其不能把别的进程占着的默认端口当成
+        # 本次进程启动成功的证据；默认端口被占用就跳过启动冒烟。
+        check = socket.socket()
+        try:
+            check.bind(("127.0.0.1", probe_port))
+        except OSError:
+            check.close()
+            return ""
+        finally:
+            try:
+                check.close()
+            except OSError:
+                pass
+        probe_candidates = []
+        for candidate in (probe_port, default, free_port):
+            if candidate in probe_candidates:
+                continue
+            check = socket.socket()
+            try:
+                check.bind(("127.0.0.1", candidate))
+            except OSError:
+                continue
+            finally:
+                try:
+                    check.close()
+                except OSError:
+                    pass
+            probe_candidates.append(candidate)
+        temp = tempfile.mkdtemp(prefix="autflow_runtime_smoke_")
+        target = os.path.join(temp, rel.replace("/", os.sep))
+        proc = None
+        try:
+            shutil.copytree(self.ws.root, temp, dirs_exist_ok=True,
+                            ignore=shutil.ignore_patterns(
+                                ".git", ".autflow", ".venv", "node_modules",
+                                "__pycache__", ".pytest_cache", "*.pyc"))
+            env = dict(os.environ)
+            env.update({
+                "PORT": str(probe_port),
+                "NOTES_DB": os.path.join(temp, "notes.db"),
+                "AUTFLOW_DB": os.path.join(temp, "notes.db"),
+                "DATABASE_URL": "sqlite:///" + os.path.join(temp, "notes.db").replace("\\", "/"),
+                "PYTHONUNBUFFERED": "1",
+            })
+            proc = subprocess.Popen(
+                [sys.executable, target], cwd=temp, env=env,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, encoding="utf-8", errors="replace")
+            deadline = time.time() + 6
+            port = None
+            while time.time() < deadline:
+                if proc.poll() is not None:
+                    break
+                for candidate in probe_candidates:
+                    try:
+                        with socket.create_connection(("127.0.0.1", int(candidate)), 0.25):
+                            port = int(candidate)
+                            break
+                    except OSError:
+                        continue
+                if port:
+                    break
+                time.sleep(0.15)
+            if not port:
+                err = ""
+                try:
+                    if proc.poll() is None:
+                        proc.terminate()
+                    _out, err = proc.communicate(timeout=2)
+                except Exception:
+                    err = ""
+                return ("完成门槛未通过：%s 无法在 6 秒内真实启动（%s）"
+                        % (rel, (err or "进程未监听预期端口")[-500:]))
+            status = 0
+            for path in ("/", "/api/health", "/health"):
+                try:
+                    with urllib.request.urlopen(
+                            "http://127.0.0.1:%d%s" % (port, path), timeout=3) as resp:
+                        status = int(getattr(resp, "status", 0) or 0)
+                        resp.read(1024)
+                        if status:
+                            break
+                except urllib.error.HTTPError as exc:
+                    status = int(exc.code or 0)
+                    if status:
+                        break
+                except Exception:
+                    continue
+            if not status:
+                return ("完成门槛未通过：%s 已启动但 HTTP 冒烟请求没有响应" % rel)
+            return ""
+        except Exception as exc:
+            return "完成门槛未通过：%s 启动冒烟异常：%s" % (rel, exc)
+        finally:
+            try:
+                if proc and proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=2)
+                    except Exception:
+                        proc.kill()
+            except Exception:
+                pass
+            if proc:
+                for stream in (proc.stdout, proc.stderr):
+                    try:
+                        if stream:
+                            stream.close()
+                    except Exception:
+                        pass
+            shutil.rmtree(temp, ignore_errors=True)
+
+    def _completion_error(self, node, ctx):
+        """交付完成门槛：语法、导入、入口、重复定义、公开路由/符号、真实启动。"""
+        task = (ctx or {}).get("task") or {}
+        kind = self._effective_kind(node, ctx)
+        if kind not in ("implementation", "foundation", "design", "delivery",
+                        "api", "data", "contract", "integration"):
+            return ""
+        targets = [path for path in self._required_targets(node, ctx)
+                   if str(path).lower().endswith(".py")]
+        if not targets:
+            return ""
+        required_symbols = [str(x) for x in (task.get("required_symbols") or []) if str(x).strip()]
+        required_routes = [str(x) for x in (task.get("required_routes") or []) if str(x).strip()]
+        for rel in targets:
+            try:
+                text = str(self.ws.read(rel).get("content") or "")
+            except Exception as exc:
+                return "完成门槛未通过：无法读取目标文件 %s（%s）" % (rel, exc)
+            try:
+                tree = ast.parse(text)
+            except SyntaxError as exc:
+                return "完成门槛未通过：%s 语法错误（%s）" % (rel, exc)
+            seen = {}
+            for item in tree.body:
+                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    if item.name in seen:
+                        return ("完成门槛未通过：%s 中公开符号 %s 被重复定义（第 %d 行与第 %d 行），"
+                                "后续模块必须复用 Wave 0 的入口/helper，不得重新定义"
+                                % (rel, item.name, seen[item.name], item.lineno))
+                    seen[item.name] = item.lineno
+            for symbol in required_symbols:
+                if not re.search(r"(?m)^\s*(?:def|class)\s+%s\b|^\s*%s\s*="
+                                 % (re.escape(symbol), re.escape(symbol)), text):
+                    return ("完成门槛未通过：%s 缺少任务要求的公开符号/路由 %s"
+                            % (rel, symbol))
+            for route in required_routes:
+                if route not in text:
+                    return "完成门槛未通过：%s 缺少任务要求的公开路由 %s" % (rel, route)
+            if task.get("requires_runnable_entry"):
+                if not re.search(
+                        r"(?m)^\s*if\s+__name__\s*==\s*['\"]__main__['\"]|"
+                        r"serve_forever\s*\(|uvicorn\.run\s*\(|\.run\s*\(\s*host\s*=|"
+                        r"\bapp\.run\s*\(", text):
+                    return ("单文件入口完成门槛未通过：%s 没有任何可启动入口"
+                            "（需要 __main__ 入口或 serve_forever()/uvicorn.run()/app.run()，"
+                            "并实现任务要求的全部验收条款）。请补全后再 finish。" % rel)
+        # 真实 import 一个独立解释器；不能只靠正则或模型口头声明。
+        probe = (
+            "import importlib.util,sys\n"
+            "for rel in %r:\n"
+            " s=importlib.util.spec_from_file_location('autflow_probe',rel)\n"
+            " m=importlib.util.module_from_spec(s); s.loader.exec_module(m)\n"
+        ) % (targets,)
+        try:
+            res = subprocess.run([sys.executable, "-c", probe], cwd=self.ws.root,
+                                 capture_output=True, text=True, timeout=15,
+                                 encoding="utf-8", errors="replace")
+        except Exception as exc:
+            return "完成门槛未通过：目标文件导入检查异常（%s）" % exc
+        if res.returncode != 0:
+            return ("完成门槛未通过：目标文件无法导入（%s）"
+                    % (str(res.stderr or res.stdout or "")[-600:]))
+        for rel in targets:
+            try:
+                text = str(self.ws.read(rel).get("content") or "")
+            except Exception:
+                continue
+            smoke = self._runtime_smoke_error(rel, text)
+            if smoke:
+                return smoke
+        return ""
 
     def _public_symbol_removal_error(self, path, content):
         """返工时禁止删除仍被其它源码引用的公开函数/类/常量。
@@ -953,7 +1203,8 @@ class ToolAgent:
                     "你是 AutoFlow 的集成验收 Agent。此节点负责编写并运行集成/回归测试；"
                     "若测试暴露实现或装配缺陷，可在 app/、src/ 做最小修复，但不得削弱测试断言来换取通过。",
                     "任务声明的目标测试文件：%s。必须用 write_file 写出完整、可运行的测试"
-                    "（pytest + Flask test_client 或项目现有测试框架），覆盖任务列出的每条验收条款。"
+                    "（pytest 或项目现有测试框架；规格是单文件标准库脚本时用 subprocess "
+                    "启动 python <入口> 并走 HTTP 验证，不要假设 Flask/src 包），覆盖任务列出的每条验收条款。"
                     % "、".join(declared),
                     "上述测试文件以及 app/、src/、static/ 下的实现文件都可以修改；"
                     "测试失败时优先判断是实现缺失还是测试假设错误，修实现或按真实契约修正测试，"
@@ -1034,6 +1285,36 @@ class ToolAgent:
                                               task.get("estimate") or 3)]
         if task.get("files"):
             lines.append("目标文件：" + "、".join(task["files"]))
+        # 共享文件的读改写必须在一次完整视图上进行：把声明目标的当前全文
+        # 直接放进初始上下文，不能只给末尾若干行；模型仍可用 read_file 复核。
+        target_budget = 220000
+        for rel in (task.get("files") or []):
+            rel = str(rel).replace("\\", "/").strip()
+            if not rel:
+                continue
+            reader = getattr(self.ws, "read", None)
+            if not callable(reader):
+                continue
+            try:
+                loaded = reader(rel, limit=target_budget)
+            except (OSError, ValueError):
+                continue
+            content = str(loaded.get("content") or "")
+            if not content.strip():
+                continue
+            lines.extend([
+                "",
+                "## 目标文件当前完整内容：%s" % rel,
+                "（该文件当前共 %d 字符；编辑必须基于这份最新全文，保留已有公开函数/路由/入口）"
+                % len(content),
+                "```text",
+                content,
+                "```",
+            ])
+            target_budget -= len(content)
+            if target_budget <= 0:
+                lines.append("（目标文件总长超出上下文预算，后续目标请用 read_file 分段读取）")
+                break
         if self.allowed_files is not None:
             lines.append(
                 "允许写入的文件（仅限）：" + ("、".join(sorted(self.allowed_files)) or "（无）")
@@ -1119,7 +1400,8 @@ class ToolAgent:
                 if path.startswith("tests/")
                 or "test" in os.path.basename(path).lower()
             ]
-        if kind in ("implementation", "foundation", "design", "delivery"):
+        if kind in ("implementation", "foundation", "design", "delivery",
+                    "api", "data", "contract"):
             return files
         if kind == "integration" and files and node.get("task_id"):
             # 任务级集成节点声明了集成测试文件（如 T30 tests/test_integration.py），
@@ -1609,6 +1891,16 @@ class ToolAgent:
                         "refused": "finish_before_change",
                     }
                     self.log("finish 被拒绝：尚未修改目标文件")
+                if result.get("done") and required_targets:
+                    completion_error = self._completion_error(node, ctx)
+                    if completion_error:
+                        finish_refused += 1
+                        result = {
+                            "ok": False, "done": False,
+                            "error": completion_error,
+                            "refused": "completion_check",
+                        }
+                        self.log("finish 被拒绝：%s" % completion_error[:300])
                 if result.get("done"):
                     summary = result.get("summary") or ""
                     finished = {

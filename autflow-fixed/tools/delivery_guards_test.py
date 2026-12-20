@@ -1,0 +1,380 @@
+"""交付防线的单元测试：候选快照、冻结测试执行、失败归属和报告证据。"""
+import hashlib
+import os
+import shutil
+import sys
+import tempfile
+import time
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+import server  # noqa: E402
+import test_unit  # noqa: E402
+import tool_agent  # noqa: E402
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")
+
+
+def _write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as stream:
+        stream.write(text)
+
+
+def _read(path):
+    with open(path, "r", encoding="utf-8") as stream:
+        return stream.read()
+
+
+def _read_bytes(path):
+    with open(path, "rb") as stream:
+        return stream.read()
+
+
+class CandidateSnapshotTest(unittest.TestCase):
+    def setUp(self):
+        self.ws = tempfile.mkdtemp(prefix="candidate-ws-")
+        self.addCleanup(shutil.rmtree, self.ws, True)
+        _write(os.path.join(self.ws, "notes.py"), "VERSION = 1\n")
+        _write(os.path.join(self.ws, "tests", "test_m1.py"),
+               "def test_ac1():\n    assert True\n")
+        _write(os.path.join(self.ws, ".autflow", "runtime.txt"), "runtime\n")
+        _write(os.path.join(self.ws, "node_modules", "pkg.js"), "module\n")
+        self.engine = server.Engine()
+        self.engine.run = {
+            "run_id": "RUN-CAND", "status": "RUNNING", "mode": "llm",
+            "workspace": self.ws, "workspace_name": "candidate-ws",
+            "elapsed": 1.0, "events": [], "workflow": {}, "edges": [],
+            "tasks": [
+                {"id": "T1", "kind": "implementation", "files": ["notes.py"]},
+                {"id": "T2", "kind": "implementation", "files": ["notes.py"]},
+                {"id": "T3", "kind": "verification",
+                 "files": ["tests/test_m1.py"]},
+            ],
+            "nodes": {},
+        }
+
+    def _node(self, node_id, task_id="T1", deps=None):
+        node = {
+            "id": node_id, "name": node_id, "kind": "implementation",
+            "task_id": task_id, "status": "SUCCESS", "deps": list(deps or []),
+            "attempts": [{"result": "success"}], "logs": [], "output": {},
+        }
+        self.engine.run["nodes"][node_id] = node
+        return node
+
+    def test_records_workspace_snapshot_without_runtime_dirs(self):
+        node = self._node("N6")
+        candidate = self.engine._record_code_candidate(node)
+
+        self.assertIsNotNone(candidate)
+        self.assertEqual(candidate["id"], "N6-att1")
+        self.assertEqual(candidate["file_count"], 2)
+        paths = sorted(item["path"] for item in candidate["files"])
+        self.assertEqual(paths, ["notes.py", "tests/test_m1.py"])
+        self.assertEqual(candidate, node["code_candidate"])
+        self.assertEqual(candidate, node["output"]["code_candidate"])
+        self.assertTrue(os.path.isdir(candidate["root_abs"]))
+        self.assertTrue(candidate["root_abs"].startswith(
+            os.path.join(self.ws, ".autflow", "code-candidates")))
+
+        expected = "\n".join(sorted(
+            "%s:%s" % (item["path"], hashlib.sha256(
+                _read_bytes(os.path.join(self.ws, *item["path"].split("/")))
+            ).hexdigest())
+            for item in candidate["files"]))
+        self.assertEqual(candidate["hash"],
+                         hashlib.sha256(expected.encode("utf-8")).hexdigest())
+
+        # 候选是固化快照，后续活工作区改动不能反向污染它。
+        _write(os.path.join(self.ws, "notes.py"), "VERSION = 99\n")
+        self.assertEqual(_read(os.path.join(candidate["root_abs"], "notes.py")),
+                         "VERSION = 1\n")
+
+    def test_skips_non_code_write_task(self):
+        node = self._node("N8", task_id="T3")
+        node["kind"] = "verification"
+        self.assertIsNone(self.engine._record_code_candidate(node))
+        self.assertNotIn("code_candidate", node)
+
+    def test_latest_candidate_walks_dependencies_and_ignores_missing_roots(self):
+        first = self._node("N6", "T1")
+        second = self._node("N7", "T2", deps=["N6"])
+        self.engine._record_code_candidate(first)
+        time.sleep(0.01)
+        self.engine._record_code_candidate(second)
+        deleted = {
+            "id": "N97-att1", "root_abs": os.path.join(self.ws, "missing"),
+            "created_at": time.time() + 100,
+        }
+        self.engine.run["nodes"]["N97"] = {"deps": [], "code_candidate": deleted}
+        review = self._node("N8", "T3", deps=["N7", "N97"])
+        review["kind"] = "review"
+
+        latest = self.engine._latest_code_candidate(review)
+        self.assertEqual(latest["id"], "N7-att1")
+
+    def test_candidate_content_change_changes_hash(self):
+        node = self._node("N6")
+        before = self.engine._record_code_candidate(node)
+        _write(os.path.join(self.ws, "notes.py"), "VERSION = 2\n")
+        after = self.engine._record_code_candidate(node)
+        self.assertNotEqual(before["hash"], after["hash"])
+
+
+class ExecutionCopyTest(unittest.TestCase):
+    def setUp(self):
+        self.source = tempfile.mkdtemp(prefix="candidate-src-")
+        self.base = tempfile.mkdtemp(prefix="candidate-base-")
+        self.stage = tempfile.mkdtemp(prefix="candidate-stage-")
+        self.addCleanup(shutil.rmtree, self.source, True)
+        self.addCleanup(shutil.rmtree, self.base, True)
+        self.addCleanup(shutil.rmtree, self.stage, True)
+        _write(os.path.join(self.source, "app.py"), "SOURCE = 'frozen'\n")
+        _write(os.path.join(self.source, "old_test.py"), "OLD = True\n")
+        _write(os.path.join(self.base, "app.py"), "SOURCE = 'live'\n")
+        _write(os.path.join(self.stage, "tests", "test_new.py"),
+               "def test_new():\n    assert True\n")
+
+    def test_runs_in_base_workspace_using_frozen_source(self):
+        run_dir = test_unit._execution_copy(
+            self.source, self.stage, {"files": ["tests/test_new.py"]},
+            base_workspace=self.base)
+        self.addCleanup(shutil.rmtree, run_dir, True)
+
+        self.assertTrue(os.path.abspath(run_dir).startswith(
+            os.path.join(self.base, ".autflow", "test_exec")))
+        self.assertEqual(_read(os.path.join(run_dir, "app.py")),
+                         "SOURCE = 'frozen'\n")
+        self.assertEqual(_read(os.path.join(run_dir, "tests", "test_new.py")),
+                         "def test_new():\n    assert True\n")
+        self.assertTrue(os.path.isfile(os.path.join(run_dir, "old_test.py")))
+        self.assertEqual(_read(os.path.join(self.base, "app.py")),
+                         "SOURCE = 'live'\n")
+
+
+class FrozenFailureTest(unittest.TestCase):
+    def setUp(self):
+        self.engine = server.Engine()
+        self.stage = tempfile.mkdtemp(prefix="frozen-stage-")
+        self.addCleanup(shutil.rmtree, self.stage, True)
+        self._build(True)
+
+    def _build(self, frozen, owner="test", uncertain=False):
+        self.node = {
+            "id": "N8", "kind": "verification", "task_id": "T4",
+            "status": "RUNNING", "logs": [], "deps": ["N7"], "elapsed": 0,
+            "attempts": [{"result": "running"}],
+            "test_phase": "approved", "test_stage": "stage-from-freeze",
+            "test_review": {"status": "approved"}, "output": {},
+        }
+        self.impl = {
+            "id": "N7", "kind": "implementation", "task_id": "T1",
+            "status": "SUCCESS", "logs": [], "deps": [], "attempts": [],
+            "output": {"files": ["app.py"]},
+        }
+        self.engine.run = {
+            "run_id": "RUN-FROZEN", "status": "RUNNING", "elapsed": 1.0,
+            "nodes": {"N8": self.node, "N7": self.impl},
+            "events": [], "workflow": {}, "edges": [],
+            "tasks": [
+                {"id": "T4", "kind": "verification",
+                 "files": ["tests/test_m1.py"], "test_frozen": frozen},
+                {"id": "T1", "kind": "implementation", "files": ["app.py"]},
+            ],
+        }
+        self.owner = owner
+        self.uncertain = uncertain
+
+    def _failure(self):
+        output = "FAILED tests/test_m1.py::test_ac1 - AssertionError: boom\n"
+        report = {
+            "failure_owner": self.owner,
+            "failure_signature": "AssertionError: boom",
+            "owner_uncertain": self.uncertain,
+        }
+        return server.AgentResult.failure(
+            server.make_error("FAILED_ASSERTION", "断言失败"),
+            output={"output": output, "output_tail": output,
+                    "test_report": report})
+
+    def test_frozen_test_owned_failure_goes_to_human(self):
+        self.engine._handle_test_failure(self.node, self._failure())
+        self.assertEqual(self.node["status"], "WAITING_HUMAN")
+        self.assertEqual(self.node["test_phase"], "approved")
+        self.assertEqual(self.node["test_stage"], "stage-from-freeze")
+        self.assertIn("冻结测试失败", self.node["message"])
+        self.assertEqual(self.impl["status"], "SUCCESS")
+
+    def test_uncertain_frozen_failure_keeps_approved_stage(self):
+        self._build(True, owner="", uncertain=True)
+        self.engine._handle_test_failure(self.node, self._failure())
+        self.assertEqual(self.node["status"], "WAITING_HUMAN")
+        self.assertEqual(self.node["test_phase"], "approved")
+        self.assertEqual(self.node["test_stage"], "stage-from-freeze")
+        self.assertIn("无法可靠判定归属", self.node["message"])
+
+    def test_implementation_failure_rolls_back_but_keeps_frozen_stage(self):
+        self._build(True, owner="implementation")
+        self.engine._handle_test_failure(self.node, self._failure())
+        self.assertEqual(self.node["status"], "PENDING")
+        self.assertEqual(self.impl["status"], "READY")
+        self.assertEqual(self.node["test_phase"], "approved")
+        self.assertEqual(self.node["test_stage"], "stage-from-freeze")
+        self.assertEqual(self.node["test_review"]["status"], "approved")
+        self.assertIn("等待实现修复", self.node["message"])
+
+    def test_non_frozen_failure_still_allows_test_rewrite(self):
+        self._build(False, owner="test")
+        self.engine._handle_test_failure(self.node, self._failure())
+        self.assertEqual(self.node["status"], "PENDING")
+        self.assertEqual(self.node["test_phase"], "generate")
+        self.assertEqual(self.node["test_stage"], "")
+        self.assertEqual(self.node["test_gen_retries"], 1)
+
+
+class FrozenTestFilesTest(unittest.TestCase):
+    def setUp(self):
+        self.ws = tempfile.mkdtemp(prefix="freeze-ws-")
+        self.addCleanup(shutil.rmtree, self.ws, True)
+        self.stage = test_unit.stage_dir(self.ws, "N8", 1)
+        self.candidate = os.path.join(self.ws, ".autflow", "code-candidates",
+                                      "N7-att1")
+        self.node = {"id": "N8", "task_id": "T4"}
+        self.task = {"id": "T4", "files": ["tests/test_m1.py"]}
+        _write(os.path.join(self.stage, "tests", "test_m1.py"),
+               "def test_ac1():\n    assert True\n")
+        test_unit._write_manifest(self.stage, ["tests/test_m1.py"],
+                                  self.task, self.node)
+        test_unit._copy_workspace(self.ws, self.candidate)
+        _write(os.path.join(self.candidate, "tests", "test_m1.py"),
+               "def test_ac1():\n    assert True\n")
+        _write(os.path.join(self.candidate, "app.py"), "VALUE = 1\n")
+
+    def test_freeze_records_hash_and_detects_tampering(self):
+        result = test_unit.freeze_test_files(self.ws, self.stage, self.node)
+        self.assertTrue(result["ok"])
+        self.assertEqual(test_unit.frozen_test_changes(self.ws, self.task), [])
+
+        _write(os.path.join(self.ws, "tests", "test_m1.py"),
+               "def test_ac1():\n    assert 1 == 1\n")
+        changed = test_unit.frozen_test_changes(self.ws, self.task)
+        self.assertEqual(len(changed), 1)
+        self.assertIn("被修改", changed[0]["reason"])
+
+    def test_prepare_stage_reads_candidate_not_live_workspace(self):
+        test_unit.freeze_test_files(self.ws, self.stage, self.node)
+        _write(os.path.join(self.ws, "tests", "test_m1.py"),
+               "def test_ac1():\n    assert False\n")
+        _write(os.path.join(self.ws, "app.py"), "VALUE = 99\n")
+        self.candidate_stage = test_unit.prepare_frozen_test_stage(
+            self.ws, self.node, self.task, source_root=self.candidate)
+        self.addCleanup(shutil.rmtree, self.candidate_stage, True)
+        self.assertEqual(_read(os.path.join(self.candidate_stage,
+                                             "tests", "test_m1.py")),
+                         "def test_ac1():\n    assert True\n")
+        self.assertEqual(_read(os.path.join(self.candidate_stage, "app.py")),
+                         "VALUE = 1\n")
+
+
+class BuildReportTest(unittest.TestCase):
+    def test_failed_case_is_not_coverage_but_skipped_is_not_either(self):
+        task = {
+            "acceptance": ["创建", "查询"],
+            "files": ["tests/test_m1.py"],
+        }
+        cases = [
+            {"id": "t1", "case_id": "test_ac1_ok", "acceptance_id": "AC-1",
+             "status": "passed", "file": "tests/test_m1.py", "detail": ""},
+            {"id": "t2", "case_id": "test_ac2_fail", "acceptance_id": "AC-2",
+             "status": "failed", "file": "tests/test_m1.py",
+             "detail": "AssertionError: boom"},
+        ]
+        report = test_unit.build_report(task, cases, extra={
+            "execution": {"kind": "real", "runner": "pytest"}})
+        by_id = {item["acceptance_id"]: item for item in report["coverage"]}
+        self.assertEqual(by_id["AC-1"]["status"], "covered")
+        self.assertEqual(by_id["AC-2"]["status"], "uncovered")
+        self.assertTrue(by_id["AC-2"].get("failed"))
+        self.assertTrue(report["runtime_verified"])
+        self.assertEqual(report["execution"]["kind"], "real")
+        self.assertEqual(report["execution"]["executed_cases"], 2)
+
+    def test_mock_report_never_claims_runtime_verification(self):
+        task = {"acceptance": ["创建"], "files": ["tests/test_m1.py"]}
+        cases = [{"id": "t1", "case_id": "test_ac1_ok",
+                  "acceptance_id": "AC-1", "status": "passed",
+                  "file": "tests/test_m1.py", "detail": ""}]
+        report = test_unit.build_report(task, cases, extra={
+            "execution": {"kind": "mock", "runner": "mock", "mock": True}})
+        self.assertFalse(report["runtime_verified"])
+        self.assertEqual(report["execution"]["executed_cases"], 0)
+        self.assertTrue(report["mock"])
+
+    def test_empty_cases_or_unknown_runner_do_not_verify_runtime(self):
+        task = {"acceptance": ["创建"], "files": ["tests/test_m1.py"]}
+        empty = test_unit.build_report(task, [], extra={
+            "execution": {"kind": "real", "runner": "pytest"}})
+        self.assertFalse(empty["runtime_verified"])
+        unknown = test_unit.build_report(task, [{
+            "id": "t1", "case_id": "test_ac1_ok", "acceptance_id": "AC-1",
+            "status": "passed", "file": "tests/test_m1.py", "detail": ""}],
+            extra={"execution": {"kind": "unknown", "runner": "none"}})
+        self.assertFalse(unknown["runtime_verified"])
+
+
+class RuntimeSmokeTest(unittest.TestCase):
+    def _service(self, bind_expr):
+        return (
+            "from http.server import BaseHTTPRequestHandler, HTTPServer\n"
+            "class Handler(BaseHTTPRequestHandler):\n"
+            "    def do_GET(self):\n"
+            "        self.send_response(200)\n"
+            "        self.end_headers()\n"
+            "        self.wfile.write(b'ok')\n"
+            "    def log_message(self, *args):\n"
+            "        pass\n"
+            "HTTPServer(%s, Handler).serve_forever()\n" % bind_expr
+        )
+
+    def _free_port(self):
+        import socket
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        sock.close()
+        return port
+
+    def test_fixed_port_service_smokes_on_declared_port(self):
+        ws = tempfile.mkdtemp(prefix="smoke-fixed-")
+        self.addCleanup(shutil.rmtree, ws, True)
+        port = self._free_port()
+        _write(os.path.join(ws, "service.py"), self._service(
+            '("127.0.0.1", %d)' % port))
+        agent = tool_agent.ToolAgent(
+            None, None, tool_agent.Workspace(ws))
+        self.assertEqual(agent._runtime_smoke_error("service.py",
+                                                     _read(os.path.join(
+                                                         ws, "service.py"))), "")
+
+    def test_port_env_service_uses_dynamic_port(self):
+        ws = tempfile.mkdtemp(prefix="smoke-config-")
+        self.addCleanup(shutil.rmtree, ws, True)
+        _write(os.path.join(ws, "service.py"), self._service(
+            '("127.0.0.1", int(os.environ["PORT"]))'))
+        # 需要 os 导入；补在文件头，服务才能读取 PORT。
+        path = os.path.join(ws, "service.py")
+        _write(path, "import os\n" + _read(path))
+        agent = tool_agent.ToolAgent(
+            None, None, tool_agent.Workspace(ws))
+        self.assertEqual(agent._runtime_smoke_error("service.py", _read(path)),
+                         "")
+
+
+if __name__ == "__main__":
+    unittest.main()
