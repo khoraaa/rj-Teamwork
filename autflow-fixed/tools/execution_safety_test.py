@@ -124,6 +124,14 @@ class WorkspaceDispatchLockTest(unittest.TestCase):
             engine._dispatch_blocked_by_workspace(two, [dict(one, status="RUNNING")]),
             "")
 
+    def test_directory_prefix_writers_are_serialized(self):
+        engine = self.engine()
+        one = self.node("N7", "implementation", ["src/"])
+        two = self.node("N11", "implementation", ["./src/api/m1.py"])
+        self.assertEqual(
+            engine._dispatch_blocked_by_workspace(two, [dict(one, status="RUNNING")]),
+            "N7")
+
 
 class SingleFileModuleMustModifyTest(unittest.TestCase):
     def test_single_file_module_implementation_forces_an_edit(self):

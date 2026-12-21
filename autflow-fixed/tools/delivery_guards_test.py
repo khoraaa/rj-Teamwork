@@ -191,29 +191,40 @@ class FrozenFailureTest(unittest.TestCase):
         self.owner = owner
         self.uncertain = uncertain
 
-    def _failure(self):
-        output = "FAILED tests/test_m1.py::test_ac1 - AssertionError: boom\n"
+    def _failure(self, kind="AssertionError", code="FAILED_ASSERTION"):
+        output = "FAILED tests/test_m1.py::test_ac1 - %s: boom\n" % kind
         report = {
             "failure_owner": self.owner,
-            "failure_signature": "AssertionError: boom",
+            "failure_signature": "%s: boom" % kind,
             "owner_uncertain": self.uncertain,
         }
         return server.AgentResult.failure(
-            server.make_error("FAILED_ASSERTION", "断言失败"),
+            server.make_error(code, "断言失败"),
             output={"output": output, "output_tail": output,
                     "test_report": report})
 
-    def test_frozen_test_owned_failure_goes_to_human(self):
-        self.engine._handle_test_failure(self.node, self._failure())
+    def test_frozen_test_owned_non_assertion_failure_goes_to_human(self):
+        self.engine._handle_test_failure(
+            self.node, self._failure("TypeError", "FAILED_TEST"))
         self.assertEqual(self.node["status"], "WAITING_HUMAN")
         self.assertEqual(self.node["test_phase"], "approved")
         self.assertEqual(self.node["test_stage"], "stage-from-freeze")
         self.assertIn("冻结测试失败", self.node["message"])
         self.assertEqual(self.impl["status"], "SUCCESS")
 
+    def test_frozen_assertion_mismatch_rolls_back_even_if_owner_says_test(self):
+        self._build(True, owner="test")
+        self.engine._handle_test_failure(self.node, self._failure())
+        self.assertEqual(self.node["status"], "PENDING")
+        self.assertEqual(self.impl["status"], "READY")
+        self.assertEqual(self.node["test_phase"], "approved")
+        self.assertEqual(self.node["test_stage"], "stage-from-freeze")
+        self.assertIn("等待实现修复", self.node["message"])
+
     def test_uncertain_frozen_failure_keeps_approved_stage(self):
         self._build(True, owner="", uncertain=True)
-        self.engine._handle_test_failure(self.node, self._failure())
+        self.engine._handle_test_failure(
+            self.node, self._failure("TypeError", "FAILED_TEST"))
         self.assertEqual(self.node["status"], "WAITING_HUMAN")
         self.assertEqual(self.node["test_phase"], "approved")
         self.assertEqual(self.node["test_stage"], "stage-from-freeze")
@@ -280,6 +291,34 @@ class FrozenTestFilesTest(unittest.TestCase):
                          "def test_ac1():\n    assert True\n")
         self.assertEqual(_read(os.path.join(self.candidate_stage, "app.py")),
                          "VALUE = 1\n")
+
+    def test_declared_single_test_matches_per_ac_frozen_files(self):
+        """任务声明 tests/test_m4.py，冻结时却是 test_m4_ac1/ac2.py。"""
+        ws = tempfile.mkdtemp(prefix="freeze-ac-ws-")
+        self.addCleanup(shutil.rmtree, ws, True)
+        stage = test_unit.stage_dir(ws, "N22", 1)
+        files = ["tests/test_m4_ac1.py", "tests/test_m4_ac2.py"]
+        for rel in files:
+            _write(os.path.join(stage, *rel.split("/")),
+                   "def test_ac1():\n    assert True\n")
+        test_unit._write_manifest(
+            stage, files, {"id": "T18", "files": files},
+            {"id": "N22", "task_id": "T18"})
+        test_unit.freeze_test_files(ws, stage, {"id": "N22", "task_id": "T18"})
+        task = {"id": "T20", "files": ["tests/test_m4.py"],
+                "test_frozen": True}
+        self.assertEqual(test_unit.frozen_test_changes(ws, task), [])
+        prepared = test_unit.prepare_frozen_test_stage(
+            ws, {"id": "N24", "task_id": "T20"}, task)
+        self.addCleanup(shutil.rmtree, prepared, True)
+        manifest = test_unit.load_manifest(prepared)
+        self.assertEqual(sorted(manifest.get("files") or []), files)
+        _write(os.path.join(ws, "tests", "test_m4_ac1.py"),
+               "def test_ac1():\n    assert False\n")
+        changed = test_unit.frozen_test_changes(ws, task)
+        self.assertEqual(len(changed), 1)
+        self.assertIn("test_m4_ac1.py", changed[0]["path"])
+        self.assertIn("被修改", changed[0]["reason"])
 
 
 class BuildReportTest(unittest.TestCase):
@@ -414,6 +453,129 @@ class TestModuleScopeAndFrozenRepair(unittest.TestCase):
             self.ws, ["tests/test_m6.py"], "M6", ["src/m6/view.js"])
         self.assertTrue(problems)
         self.assertTrue(all("src.m6.app" in item for item in problems))
+
+    def test_entrypoint_mismatch_is_recognized_as_repairable(self):
+        samples = [
+            ("FAILED_TEST", "AssertionError: src/api/m1.py 未暴露 app 或 client"),
+            ("FAILED_TEST", "ImportError: cannot import name 'create_app' from 'src.api.m4'"),
+            ("FAILED_TEST", "Failed: 服务进程提前退出，退出码=0",
+             "未找到一键启动脚本 start.sh"),
+        ]
+        for item in samples:
+            code, sig = item[0], item[1]
+            context = item[2] if len(item) > 2 else ""
+            self.assertTrue(
+                test_unit.is_entrypoint_failure_repairable(code, sig, context),
+                sig)
+        self.assertFalse(test_unit.is_entrypoint_failure_repairable(
+            "FAILED_TEST", "AssertionError: 期望列表长度为 2，实际为 1"))
+
+    def test_frozen_entrypoint_failure_is_repaired_not_escalated(self):
+        engine = server.Engine()
+        node = {
+            "id": "N24", "kind": "verification", "task_id": "T20",
+            "status": "RUNNING", "logs": [], "deps": ["N23"],
+            "attempts": [{"result": "running"}],
+            "test_phase": "approved", "test_stage": "stage-frozen",
+        }
+        impl = {
+            "id": "N23", "kind": "implementation", "task_id": "T19",
+            "status": "SUCCESS", "logs": [], "deps": ["N22"], "attempts": [],
+        }
+        engine.run = {
+            "run_id": "RUN-ENTRY", "status": "RUNNING", "elapsed": 1.0,
+            "nodes": {"N24": node, "N23": impl}, "events": [],
+            "workflow": {}, "edges": [],
+            "tasks": [
+                {"id": "T20", "kind": "verification",
+                 "files": ["tests/test_m4.py"], "test_frozen": True},
+                {"id": "T19", "kind": "implementation",
+                 "files": ["src/api/m4.py"]},
+            ],
+            "stats": {"retries": 0},
+        }
+        failure = "ImportError: cannot import name 'create_app' from 'src.api.m4'"
+        report = {
+            "failure_owner": "test",
+            "failure_signature": "failed on setup with ImportError: cannot import name 'create_app' from 'src.api.m4'",
+            "output_tail": failure,
+        }
+        engine._handle_test_failure(
+            node, server.AgentResult.failure(
+                server.make_error("FAILED_TEST", failure),
+                output={"test_report": report, "output_tail": failure}))
+        self.assertEqual(node["status"], "PENDING")
+        self.assertEqual(node["test_phase"], "generate")
+        self.assertTrue(node.get("frozen_repair_pending"))
+        self.assertTrue(node.get("rework_context"))
+
+    def test_frozen_repair_pending_keeps_generate_phase_on_start(self):
+        engine = server.Engine()
+        node = {
+            "id": "N24", "type": "task", "kind": "verification", "role": "qa",
+            "task_id": "T20", "name": "T20 测试", "status": "PENDING",
+            "logs": [], "deps": [], "attempts": [], "duration": 0.0,
+            "timeout": 60, "test_timeout": 60, "test_phase": "generate",
+            "frozen_repair_pending": True,
+        }
+        engine.run = {
+            "run_id": "RUN-START", "status": "RUNNING", "elapsed": 1.0,
+            "nodes": {"N24": node}, "events": [], "workflow": {}, "edges": [],
+            "tasks": [
+                {"id": "T20", "kind": "verification",
+                 "files": ["tests/test_m4.py"], "test_frozen": True},
+            ],
+            "stats": {"retries": 0, "dispatched": 0, "human_waits": 0},
+        }
+        engine._start_node(node)
+        self.assertEqual(node["status"], "RUNNING")
+        self.assertEqual(node["test_phase"], "generate")
+
+    def test_frozen_entrypoint_repair_bypasses_stale_circuit_counts(self):
+        engine = server.Engine()
+        node = {
+            "id": "N24", "kind": "verification", "task_id": "T20",
+            "status": "RUNNING", "logs": [], "deps": ["N23"],
+            "attempts": [{"result": "running"}],
+            "test_phase": "approved", "test_stage": "stage-frozen",
+            "test_gen_retries": 5,
+            "failure_owner_history": [
+                {"signature": "failed on setup with ImportError", "owner": "test"},
+                {"signature": "failed on setup with ImportError", "owner": "test"},
+                {"signature": "failed on setup with ImportError", "owner": "test"},
+            ],
+        }
+        impl = {
+            "id": "N23", "kind": "implementation", "task_id": "T19",
+            "status": "SUCCESS", "logs": [], "deps": ["N22"], "attempts": [],
+        }
+        engine.run = {
+            "run_id": "RUN-CIRCUIT", "status": "RUNNING", "elapsed": 1.0,
+            "nodes": {"N24": node, "N23": impl}, "events": [],
+            "workflow": {}, "edges": [],
+            "tasks": [
+                {"id": "T20", "kind": "verification",
+                 "files": ["tests/test_m4.py"], "test_frozen": True},
+                {"id": "T19", "kind": "implementation",
+                 "files": ["src/api/m4.py"]},
+            ],
+            "stats": {"retries": 0},
+        }
+        failure = "ImportError: cannot import name 'create_app' from 'src.api.m4'"
+        report = {
+            "failure_owner": "test",
+            "failure_signature": "failed on setup with ImportError",
+            "output_tail": failure,
+        }
+        engine._handle_test_failure(
+            node, server.AgentResult.failure(
+                server.make_error("FAILED_TEST", failure),
+                output={"test_report": report, "output_tail": failure}))
+        self.assertEqual(node["status"], "PENDING")
+        self.assertEqual(node["test_phase"], "generate")
+        self.assertEqual(node.get("frozen_entrypoint_repairs"), 1)
+        self.assertEqual(node.get("test_gen_retries"), 0)
+        self.assertTrue(node.get("frozen_repair_pending"))
 
     def test_repairable_frozen_test_rewrites_instead_of_human(self):
         engine = server.Engine()

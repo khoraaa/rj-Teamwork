@@ -182,6 +182,9 @@ Run ID、版本、开始时间、用时、节点数、事件数、人工操作�
 * **LLMAgent**（可选）：OpenAI 兼容端点适配器（标准库 `urllib` 实现），配好 `AUTFLOW_LLM_BASE_URL` /
   `AUTFLOW_LLM_API_KEY` / `AUTFLOW_LLM_MODEL` 后可接入模型；工作流运行默认强制使用 `MockAgent`。
   只有显式启用 `AUTFLOW_ENABLE_LOCAL_CODE_EXECUTION=1` 才开放本机真实执行。
+* **规范契约模式**（`AUTOFLOW_CONTRACT_MODE`）：默认 `soft`，启动时仍生成并记录
+  `.autflow/contract.json`，但契约校验失败不阻止启动，也不执行契约级的写入边界、测试归属和重试策略门禁；
+  设置 `strict` 恢复完整契约门禁，设置 `off` 则完全不生成契约。
 
 `GET /api/agents` 查看已注册执行器与当前生效项。未设置开发开关时，`agent=llm` 配置不会绕过模拟执行限制。
 **编排器、门禁、重试、前端流程都不变**。

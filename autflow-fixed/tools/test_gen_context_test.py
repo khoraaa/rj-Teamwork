@@ -127,6 +127,23 @@ class PromptTest(unittest.TestCase):
         self.assertIn("placeholder", prompt)
         self.assertIn("tests/test_*.py", prompt)
 
+    def test_prompt_includes_contract_test_scope(self):
+        root = make_workspace()
+        agent = test_unit.TestGenAgent(None, {}, root)
+        task = {
+            "title": "待办修改", "acceptance": ["按 id 修改完成状态"],
+            "test_scope": {
+                "level": "module", "may_import_app": False,
+                "may_start_server": False,
+            },
+        }
+        prompt = agent._prompt({"id": "N19", "name": "模块测试"}, task)
+        self.assertIn("【测试范围（平台契约，强制）】", prompt)
+        self.assertIn("may_import_app=False", prompt)
+        self.assertIn("may_start_server=False", prompt)
+        self.assertIn("禁止 import src.app", prompt)
+        self.assertIn("禁止在测试中启动 HTTP 服务器", prompt)
+
 
 class WhitelistTest(unittest.TestCase):
     def test_only_tests_test_star_py_is_allowed(self):

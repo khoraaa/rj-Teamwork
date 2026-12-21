@@ -22,6 +22,9 @@ sys.path.insert(0, ROOT)
 import contract
 import server
 
+# 本文件验证强制契约门禁；实际运行默认 soft，测试内显式切换到 strict。
+server.CONTRACT_MODE = "strict"
+
 
 def demo_workflow():
     return {
@@ -170,6 +173,33 @@ class ContractRuntimeTest(unittest.TestCase):
             self.workspace, self.contract, ctask)
         self.assertTrue(any("禁止导入 tests.helper" in item for item in problems))
 
+    def test_scoped_test_steps_follow_contract_acceptance(self):
+        task = dict(self.workflow["tasks"][1])
+        task["steps"] = [
+            {
+                "title": "用例 AC-1：启动服务",
+                "how": "启动 python app.py 后走 HTTP",
+                "file": "tests/test_a.py",
+                "acceptance_id": "AC-1",
+                "assertion": "执行 python app.py 能启动 HTTP 服务",
+                "est_lines": 12,
+            },
+            {"title": "运行测试并记录证据", "acceptance_id": "",
+             "assertion": "退出码 0 且用例数大于 0"},
+        ]
+        ctask = contract.task_for_node(
+            self.contract, {"task_id": "T2"}, self.workflow["tasks"][1])
+        scoped = contract.scoped_task(task, self.contract, ctask)
+        case_steps = [s for s in scoped["steps"]
+                      if str(s.get("acceptance_id") or "").strip()]
+        self.assertEqual(["AC-1"], [s["acceptance_id"] for s in case_steps])
+        self.assertIn("模块", case_steps[0]["assertion"])
+        self.assertNotIn("启动 HTTP 服务", case_steps[0]["assertion"])
+        self.assertEqual(len(scoped["acceptance"]), len(case_steps))
+        self.assertTrue(any(
+            not str(s.get("acceptance_id") or "").strip()
+            for s in scoped["steps"]))
+
     def test_module_ac_cannot_require_app_entry(self):
         data = json.loads(json.dumps(self.contract))
         module_ac = next(a for a in data["acceptance"] if a["level"] == "module")
@@ -195,6 +225,30 @@ class ContractRuntimeTest(unittest.TestCase):
         self.assertTrue(contract.fresh_report(
             {"failure_signature": "new", "run_id": "RUN-1", "node_id": "N1",
              "attempt": 1}, "RUN-1", "N1", 1))
+
+    def test_soft_mode_still_guards_test_scope(self):
+        old_mode = server.CONTRACT_MODE
+        server.CONTRACT_MODE = "soft"
+        try:
+            test_file = os.path.join(self.workspace, "tests", "test_a.py")
+            with open(test_file, "w", encoding="utf-8") as fh:
+                fh.write("from src.app import create_app\n")
+            engine = self.engine()
+            task = dict(self.workflow["tasks"][1])
+            ctask = contract.task_for_node(self.contract, {"task_id": "T2"}, task)
+            node = {"id": "N2", "task_id": "T2"}
+            ctx = {"workspace": self.workspace, "task": task,
+                   "contract": self.contract, "contract_task": ctask}
+            failure = engine._contract_test_scope_failure(
+                node, ctx, {"test_files": ["tests/test_a.py"]})
+            self.assertIsNotNone(failure)
+            self.assertFalse(failure.ok)
+            self.assertEqual("test",
+                             failure.output["test_report"]["failure_owner"])
+            self.assertTrue(
+                failure.output["test_report"].get("test_repairable"))
+        finally:
+            server.CONTRACT_MODE = old_mode
 
     def test_start_rejects_invalid_contract(self):
         from unittest import mock

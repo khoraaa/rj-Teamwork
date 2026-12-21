@@ -39,11 +39,21 @@ MAX_OUTPUT = 8000
 MAX_AGENT_OUTPUT_TOKENS = 32768
 
 
-def code_artifact_error(path, content):
+def _test_source_path(path):
+    """测试生成阶段允许先写测试骨架，最终由 test_unit 统一验收。"""
+    norm = str(path or "").replace("\\", "/").strip("/").lower()
+    base = norm.rsplit("/", 1)[-1]
+    return (norm.startswith("tests/") or "/tests/" in "/" + norm
+            or base.startswith("test_") or base.endswith("_test.py"))
+
+
+def code_artifact_error(path, content, allow_placeholder=False):
     """返回 Python 产物的问题描述；合法时返回 None。
 
     只拦截“写入了文件但没有任何实现”的空壳：空内容、语法错误、只有
     文档字符串/注释，或只有 pass/.../NotImplementedError 这类占位语句。
+    allow_placeholder=True 时仅放行无实现骨架（语法仍必须正确），供测试
+    生成先搭结构再填充用例；最终交付由 test_unit 的测试文件验收把关。
     """
     norm = str(path or "").replace("\\", "/").strip()
     if not norm.lower().endswith(".py"):
@@ -77,6 +87,8 @@ def code_artifact_error(path, content):
                 if module.split(".", 1)[0] == "tests":
                     return ("产品代码不得导入测试模块 tests.*（%s）；"
                             "测试应由测试节点独立编写" % module)
+    if allow_placeholder:
+        return None
     substantive = False
     stack = list(tree.body)
     while stack:
@@ -762,7 +774,8 @@ class ToolAgent:
     def __init__(self, client, settings, workspace, log=None, ai_id=None,
                  tools=None, system_prompt=None, allow_commands=True,
                  run_tests=True, temperature=0.2, allowed_files=None,
-                 readonly_prefixes=None, test_write_allowlist=None):
+                 readonly_prefixes=None, test_write_allowlist=None,
+                 defer_test_validation=False):
         self.client = client
         self.settings = settings
         self.ws = workspace
@@ -788,6 +801,8 @@ class ToolAgent:
             for path in (test_write_allowlist or ()) if str(path).strip()}
         # 测试生成需要更高的温度，避免每次失败后逐字重复同一份代码
         self.temperature = 0.2 if temperature is None else float(temperature)
+        # 测试生成允许先落骨架、再用 edit_file 补全；最终仍由 test_unit 验收。
+        self.defer_test_validation = bool(defer_test_validation)
 
     def _readonly_error(self, path):
         normalized = str(path or "").replace("\\", "/").strip("/").lower()
@@ -804,6 +819,62 @@ class ToolAgent:
                 return ("%s 是测试文件，已冻结；实现节点不能修改测试。"
                         "请修改产品实现。" % normalized)
         return ""
+
+    def _interface_manifest(self, task):
+        """把目标文件依赖的本地模块真实导出接口交给模型，避免臆造符号。"""
+        task = task or {}
+        files = [str(path).replace("\\", "/").strip()
+                 for path in (task.get("files") or []) if str(path).strip()]
+        if not files:
+            return ""
+        step_target = str(task.get("step_target") or "").replace("\\", "/").strip()
+        siblings = [path for path in files if path != step_target] if step_target else []
+        try:
+            import test_unit
+            return test_unit.local_interface_manifest(
+                self.ws.root, files, include_files=siblings)
+        except Exception:
+            return ""
+
+    def _write_import_guard(self, path, content):
+        """写入前检查本地 import 名字：只读依赖缺失直接拒绝，可写依赖只提示。
+
+        返回 (hard_error, warning)。对于本次任务可同时写入的依赖模块，不硬拒绝，
+        而是把缺失名字和真实可用导出回传给模型，让它在同一轮对齐接口。
+        """
+        normalized = str(path or "").replace("\\", "/").strip()
+        if not normalized.lower().endswith(".py"):
+            return "", ""
+        try:
+            import test_unit
+            issues = test_unit.local_import_name_issues(
+                self.ws.root, normalized, content)
+        except Exception:
+            return "", ""
+        hard = []
+        warnings = []
+        for issue in issues[:4]:
+            module = issue.get("module") or ""
+            module_file = issue.get("module_file") or ""
+            missing = "、".join(issue.get("missing") or [])
+            available = "、".join((issue.get("available") or [])[:20]) or "（无可静态读取的公开导出）"
+            message = ("从 %s 导入了不存在的名字：%s（该模块真实可用：%s）。"
+                       "请按真实导出名实现或调用，禁止臆造名字。"
+                       % (module, missing, available))
+            writable = (self.allowed_files is not None
+                        and module_file in self.allowed_files)
+            if self.allowed_files is not None and not writable:
+                hard.append(message)
+            else:
+                warnings.append(message)
+        if hard:
+            return ("写入前接口检查未通过：%s。请改成该模块真实导出的名字；"
+                    "如果确需新符号，先在同一任务的实现步骤中补齐并保持接口一致。"
+                    % "；".join(hard[:3])), ""
+        if warnings:
+            return "", ("写入前接口检查提醒（相关模块本次也可写，请同步保持接口一致）：%s"
+                        % "；".join(warnings[:3]))
+        return "", ""
 
     # ---------------- 工具分发 ----------------
     def _exec_tool(self, name, args):
@@ -831,12 +902,17 @@ class ToolAgent:
                 readonly = self._readonly_error(path)
                 if readonly:
                     raise ValueError(readonly)
-                placeholder = content.strip().lower().rstrip(";")
-                if placeholder in {"placeholder", "todo", "tbd", "待实现"}:
-                    raise ValueError("拒绝用占位词覆盖任务文件：%s" % path)
-                if self._placeholder_test(path, content):
-                    raise ValueError("拒绝用空壳测试覆盖任务文件：%s" % path)
-                artifact_error = code_artifact_error(path, content)
+                defer_test = (self.defer_test_validation
+                              and _test_source_path(path)
+                              and not self._readonly_error(path))
+                if not defer_test:
+                    placeholder = content.strip().lower().rstrip(";")
+                    if placeholder in {"placeholder", "todo", "tbd", "待实现"}:
+                        raise ValueError("拒绝用占位词覆盖任务文件：%s" % path)
+                    if self._placeholder_test(path, content):
+                        raise ValueError("拒绝用空壳测试覆盖任务文件：%s" % path)
+                artifact_error = code_artifact_error(
+                    path, content, allow_placeholder=defer_test)
                 if artifact_error:
                     raise ValueError("拒绝写入空壳产物 %s：%s" % (path, artifact_error))
                 if self.allowed_files is not None:
@@ -847,12 +923,19 @@ class ToolAgent:
                             "不要创建临时、探针、笔记或文档文件；"
                             "需要验证请用 run_command。" %
                             ("、".join(sorted(self.allowed_files)) or "（无）", normalized))
+                import_error, import_warning = self._write_import_guard(path, content)
+                if import_error:
+                    raise ValueError(import_error)
                 removal_error = self._public_symbol_removal_error(path, content)
                 if removal_error:
                     raise ValueError(removal_error)
                 info = self.ws.write(args.get("path") or "", content)
                 self.log("写入 %s（%d 字节）" % (info["path"], info["bytes"]))
-                return {"ok": True, **info}
+                result = {"ok": True, **info}
+                if import_warning:
+                    self.log(import_warning)
+                    result["note"] = import_warning
+                return result
             if name == "edit_file":
                 path = args.get("path") or ""
                 readonly = self._readonly_error(path)
@@ -882,20 +965,32 @@ class ToolAgent:
                 if occurrences > 1:
                     raise ValueError("edit_file 的 old_text 出现 %d 次，请带上更多上下文使其只出现一次" % occurrences)
                 content = text.replace(old_text, new_text, 1)
-                placeholder = content.strip().lower().rstrip(";")
-                if placeholder in {"placeholder", "todo", "tbd", "待实现"}:
-                    raise ValueError("拒绝用占位词覆盖任务文件：%s" % path)
-                if self._placeholder_test(path, content):
-                    raise ValueError("拒绝用空壳测试覆盖任务文件：%s" % path)
-                artifact_error = code_artifact_error(path, content)
+                defer_test = (self.defer_test_validation
+                              and _test_source_path(path)
+                              and not self._readonly_error(path))
+                if not defer_test:
+                    placeholder = content.strip().lower().rstrip(";")
+                    if placeholder in {"placeholder", "todo", "tbd", "待实现"}:
+                        raise ValueError("拒绝用占位词覆盖任务文件：%s" % path)
+                    if self._placeholder_test(path, content):
+                        raise ValueError("拒绝用空壳测试覆盖任务文件：%s" % path)
+                artifact_error = code_artifact_error(
+                    path, content, allow_placeholder=defer_test)
                 if artifact_error:
                     raise ValueError("拒绝写入空壳产物 %s：%s" % (path, artifact_error))
+                import_error, import_warning = self._write_import_guard(path, content)
+                if import_error:
+                    raise ValueError(import_error)
                 removal_error = self._public_symbol_removal_error(path, content)
                 if removal_error:
                     raise ValueError(removal_error)
                 info = self.ws.write(path, content)
                 self.log("编辑 %s（%d 字节，局部替换）" % (info["path"], info["bytes"]))
-                return {"ok": True, **info}
+                result = {"ok": True, **info}
+                if import_warning:
+                    self.log(import_warning)
+                    result["note"] = import_warning
+                return result
             if name == "run_command":
                 if not self.allow_commands:
                     return {"ok": False, "error": "当前测试生成阶段禁止执行命令"}
@@ -1319,6 +1414,21 @@ class ToolAgent:
                                               task.get("estimate") or 3)]
         if task.get("files"):
             lines.append("目标文件：" + "、".join(task["files"]))
+        if task.get("step_target"):
+            lines.append(
+                "本子步骤主目标：%s。优先只修改这个文件；同一任务的其他目标文件"
+                "仅在接口必需时做最小同步，不要重写全部文件。"
+                % task["step_target"])
+        manifest = self._interface_manifest(task)
+        if manifest:
+            lines.extend([
+                "",
+                "## 相关模块真实导出接口（只读参考，调用前必须核对）",
+                "下面是从现有本地源码静态读取的真实导出名与公开签名。只能使用清单中"
+                "存在的名字；清单未列出某个名字时视为不存在，不要按常识臆造。"
+                "若与目标文件正文不一致，以正文为准。",
+                manifest,
+            ])
         # 共享文件的读改写必须在一次完整视图上进行：把声明目标的当前全文
         # 直接放进初始上下文，不能只给末尾若干行；模型仍可用 read_file 复核。
         target_budget = 220000

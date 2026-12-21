@@ -129,6 +129,31 @@ class ExecuteSemanticsTest(unittest.TestCase):
         self.assertEqual(result["status"], "FAILED_ENV")
         self.assertIn("fastapi", result["error"]["reason"])
 
+    def test_local_missing_module_is_import_failure_not_env(self):
+        self._stub({"code": 2,
+                    "output": "tests/test_m1.py:10: in <module>\n"
+                              "    from src.get_todos.service import get_todos\n"
+                              "E   ModuleNotFoundError: No module named 'src.get_todos'\n"
+                              "ERROR collecting tests/test_m1.py",
+                    "timeout": False, "duration_ms": 5})
+        result = test_unit.execute_test_unit(self.ws, self.stage, self.node, self.task)
+        self.assertEqual(result["status"], "FAILED_IMPORT")
+        self.assertIn("src.get_todos", result["error"]["reason"])
+        self.assertEqual(result["report"].get("failure_owner"), "test")
+        self.assertTrue(result["report"].get("test_repairable"))
+
+    def test_test_only_missing_symbol_is_test_failure_not_env(self):
+        self._stub({"code": 2,
+                    "output": "tests/test_m1.py:10: in <module>\n"
+                              "    from src.m1.service import TodoStore\n"
+                              "E   ImportError: cannot import name 'TodoStore' "
+                              "from 'src.m1.service'\n"
+                              "ERROR collecting tests/test_m1.py",
+                    "timeout": False, "duration_ms": 5})
+        result = test_unit.execute_test_unit(self.ws, self.stage, self.node, self.task)
+        self.assertEqual(result["status"], "FAILED_TEST")
+        self.assertNotEqual(result["status"], "FAILED_ENV")
+
     def test_pip_failure_is_env_with_pip_error(self):
         test_unit.environment_preflight = lambda *a, **k: {
             "missing_packages": ["fastapi"],

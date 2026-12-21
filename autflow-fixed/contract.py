@@ -919,6 +919,30 @@ def scoped_task(task: Dict[str, Any], contract: Optional[Dict[str, Any]],
     files = [_norm(p) for p in (scope.get("allowed_test_files") or []) if _norm(p)]
     if files:
         result["files"] = files
+    # 测试任务的“子步骤”同样必须收敛到契约验收范围。否则验收列表虽已
+    # 被替换为模块级 AC，原任务 steps 仍带着“启动服务/HTTP”等模块外步骤，
+    # 测试生成器会照着 steps 继续生成越界测试。
+    if items and contract_task.get("kind") == "testing":
+        test_file = files[0] if files else next(
+            (_norm(p) for p in (result.get("files") or []) if _norm(p)), "")
+        old_steps = [s for s in (result.get("steps") or []) if isinstance(s, dict)]
+        non_case = [s for s in old_steps
+                    if not str(s.get("acceptance_id") or "").strip()]
+        case_steps = []
+        for index, item in enumerate(items, 1):
+            statement = str(item.get("statement") or "").strip()
+            short = statement if len(statement) <= 60 else statement[:60] + "…"
+            case_steps.append({
+                "title": "用例 AC-%d：%s" % (index, short),
+                "how": ("写 %s::test_ac%d_case，上方标注 # acceptance: AC-%d，"
+                        "只断言这一条" % (test_file, index, index)),
+                "file": test_file,
+                "symbols": ["test_ac%d_case()" % index],
+                "acceptance_id": "AC-%d" % index,
+                "assertion": statement,
+                "est_lines": 12,
+            })
+        result["steps"] = case_steps + non_case
     return result
 
 
