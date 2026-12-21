@@ -942,6 +942,7 @@ table.att td{padding:3px 5px; color:#475569; border-bottom:1px solid #f1f5f9}
 /* ---------- 节点详情：标题行 + 编辑入口 ---------- */
 .dh-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
 .dh-top .btn { flex: none; }
+.dh-tools { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap; }
 .task-prose {
   font-size: 12px; line-height: 1.65; color: #334155;
   background: #f8fafc; border: 1px solid var(--line); border-radius: 8px;
@@ -950,13 +951,14 @@ table.att td{padding:3px 5px; color:#475569; border-bottom:1px solid #f1f5f9}
 .step-list { margin: 0; padding-left: 18px; }
 .step-list li { font-size: 12px; color: #475569; line-height: 1.6; margin-bottom: 7px; }
 .step-list li.step-item {
+  display: flex; align-items: flex-start; gap: 8px;
   cursor: pointer; border: 1px solid transparent; border-radius: 8px;
   padding: 4px 8px 4px 4px; transition: background .12s ease, border-color .12s ease;
 }
 .step-list li.step-item:hover { background: #f1f5f9; border-color: var(--line); }
-.step-list li .step-copy { min-width: 0; }
+.step-list li .step-copy { flex: 1; min-width: 0; }
 .step-list li .step-meta { color: #64748b; font-size: 11px; }
-.step-preview-btn { margin-top: 4px; }
+.step-preview-btn { flex: none; margin-top: 0; }
 .step-list li b { color: #1e293b; }
 .step-list li span { display: block; color: #64748b; }
 .step-list li .step-state {
@@ -1017,6 +1019,9 @@ table.att td{padding:3px 5px; color:#475569; border-bottom:1px solid #f1f5f9}
   margin: 0; padding: 14px 16px; max-height: calc(88vh - 150px); overflow: auto;
   background: #0f172a; color: #e2e8f0; font: 12px/1.6 ui-monospace, Consolas, monospace;
   white-space: pre; tab-size: 4;
+}
+.code-preview-dialog:has(#stepCodeActions:not([hidden])) .code-preview-body {
+  max-height: calc(88vh - 280px);
 }
 .chip.file { font-family: ui-monospace, Consolas, monospace; font-size: 11px; }
 .out-kv b { font-weight: 600; text-align: right; }

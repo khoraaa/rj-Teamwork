@@ -108,6 +108,16 @@ class ContractRuntimeTest(unittest.TestCase):
         self.assertTrue(tasks["T4"]["test_scope"]["may_import_app"])
         self.assertEqual("T3", self.contract["integration"]["assembly_task_id"])
 
+    def test_scoped_task_carries_module_public_api(self):
+        task = dict(self.workflow["tasks"][1])
+        ctask = contract.task_for_node(
+            self.contract, {"task_id": "T2"}, task)
+        scoped = contract.scoped_task(task, self.contract, ctask)
+        self.assertEqual("M1", scoped["module_id"])
+        self.assertEqual("backend", scoped["module_kind"])
+        self.assertIn("register_routes(app, db_path=None)",
+                      scoped["public_api"])
+
     def test_prepare_contract_writes_workspace_file(self):
         old_dir = server.WORKSPACES_DIR
         server.WORKSPACES_DIR = self.root

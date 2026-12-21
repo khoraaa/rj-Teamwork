@@ -230,7 +230,7 @@
   </div>
   <pre class="code-preview-body" id="stepCodeBody"></pre>
   <div class="code-preview-actions" id="stepCodeActions" hidden>
-    <label class="code-feedback-label" for="stepFeedback">人工反馈（重试时把这条要求和上一次的错误代码一起交给模型）</label>
+    <label class="code-feedback-label" id="stepFeedbackLabel" for="stepFeedback">人工反馈（重试时把这条要求和上一次的错误代码一起交给模型）</label>
     <textarea id="stepFeedback" class="code-feedback" rows="2"
       placeholder="例如：密码没加密，要用 bcrypt 哈希后再存库"></textarea>
     <textarea id="stepCodeEdit" class="code-feedback code-edit" rows="8" spellcheck="false" hidden></textarea>

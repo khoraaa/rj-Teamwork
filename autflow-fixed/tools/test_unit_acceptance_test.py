@@ -1895,6 +1895,53 @@ class EngineTestUnitIntegration(unittest.TestCase):
 
         self.assertEqual(recovered, first)
 
+    def test_run_state_store_recovers_newest_valid_temp_file(self):
+        path = os.path.join(self.data_dir.name, "state-tmp-test.json")
+        store = server.RunStateStore(path)
+        payload = {"run": {"run_id": "RUN-from-tmp", "status": "RUNNING"}}
+        older = path + ".1.tmp"
+        newer = path + ".2.tmp"
+        with open(older, "w", encoding="utf-8") as stream:
+            json.dump({"run": {"run_id": "RUN-older"}}, stream)
+        with open(newer, "w", encoding="utf-8") as stream:
+            json.dump(payload, stream)
+        os.utime(older, (100, 100))
+        os.utime(newer, (200, 200))
+
+        recovered = store.load()
+
+        self.assertEqual(recovered, payload)
+        with open(path, encoding="utf-8") as stream:
+            self.assertEqual(json.load(stream), payload)
+        self.assertFalse(os.path.exists(newer))
+
+    def test_run_state_store_prunes_stale_temp_files_when_main_is_valid(self):
+        path = os.path.join(self.data_dir.name, "state-prune-test.json")
+        store = server.RunStateStore(path)
+        payload = {"run": {"run_id": "RUN-main", "status": "RUNNING"}}
+        store.save(payload)
+        stale = path + ".999.tmp"
+        with open(stale, "w", encoding="utf-8") as stream:
+            json.dump({"run": {"run_id": "RUN-stale"}}, stream)
+        os.utime(stale, (0, 0))
+
+        store.save(payload)
+        self.assertFalse(os.path.exists(stale))
+
+    def test_same_format_error_escalates_to_human_on_second_attempt(self):
+        engine = server.ENGINE
+        node = {"id": "N-format", "kind": "coding", "status": "RUNNING",
+                "logs": [], "retry_count": 0, "max_retries": 3}
+        engine._fail(node, server.make_error(
+            "E-FORMAT", "代码生成失败：第 3 行 invalid syntax\n出错行：</final>"))
+        self.assertEqual("READY", node["status"])
+        self.assertEqual(1, node["format_failure_count"])
+        engine._fail(node, server.make_error(
+            "E-FORMAT", "代码生成失败：第 5 行 invalid syntax\n出错行：</final>"))
+        self.assertEqual("WAITING_HUMAN", node["status"])
+        self.assertEqual("same_signature", node["failure_route"]["reason"])
+        self.assertEqual(2, node["format_failure_count"])
+
     def test_mixed_success_and_skipped_dependencies_do_not_stall(self):
         run = server.ENGINE.run
         previous = {key: run.get(key) for key in ("nodes", "edges", "events", "seq")}
@@ -2804,6 +2851,69 @@ class TestAutoApproveSelftest(unittest.TestCase):
             settings.data = {"test_auto_approve": False}
             self.assertFalse(engine._auto_approve_setting())
 
+    def test_review_auto_approve_returns_fail_before_limit(self):
+        import server
+        engine = self._engine()
+        engine.run.update({"review_policy": "off", "elapsed": 0,
+                           "nodes": {}, "events": [], "seq": 0})
+        node = {"id": "R1", "kind": "review", "ai_review": True,
+                "status": "WAITING_REVIEW", "logs": [],
+                "ai_report": {"verdict": "fail", "score": 20}}
+        engine.run["nodes"]["R1"] = node
+        engine._default_return_target = lambda n: "N1"
+        calls = []
+        engine.return_review = lambda node_id, target, reason, by: (
+            calls.append(("return", target, by)) or (True, "ok"))
+        engine.approve_review = lambda node_id, comment, by: (
+            calls.append(("approve", comment, by)) or (True, "ok"))
+        with mock.patch.object(server, "SETTINGS") as settings:
+            settings.data = {"review_auto_approve": True,
+                             "review_auto_max_rounds": 1,
+                             "review_auto_min_score": 70,
+                             "review_auto_accept_unresolved": False}
+            self.assertTrue(engine._auto_resolve_review(node))
+        self.assertEqual([("return", "N1", "自动审核")], calls)
+        self.assertEqual(1, node["auto_review_rounds"])
+
+    def test_review_auto_resolve_accepts_unresolved_with_risk(self):
+        import server
+        engine = self._engine()
+        engine.run.update({"review_policy": "auto", "elapsed": 0,
+                           "nodes": {}, "events": [], "seq": 0})
+        node = {"id": "R2", "kind": "review", "ai_review": True,
+                "status": "WAITING_REVIEW", "logs": [],
+                "ai_report": {"verdict": "fail", "score": 20},
+                "auto_review_rounds": 0}
+        engine.run["nodes"]["R2"] = node
+        engine._default_return_target = lambda n: "N1"
+        calls = []
+        engine.approve_review = lambda node_id, comment, by: (
+            calls.append((comment, by)) or (True, "ok"))
+        with mock.patch.object(server, "SETTINGS") as settings:
+            settings.data = {"review_auto_approve": True,
+                             "review_auto_max_rounds": 0,
+                             "review_auto_accept_unresolved": True}
+            self.assertTrue(engine._auto_resolve_review(node))
+        self.assertTrue(node["auto_review_risk_accepted"])
+        self.assertIn("风险放行", calls[0][0])
+        self.assertEqual("自动审核（风险放行）", calls[0][1])
+
+    def test_review_per_feature_does_not_auto_return_fail(self):
+        import server
+        engine = self._engine()
+        engine.run.update({"review_policy": "per_feature", "elapsed": 0,
+                           "nodes": {}, "events": [], "seq": 0})
+        node = {"id": "R3", "kind": "review", "ai_review": True,
+                "status": "WAITING_REVIEW", "logs": [],
+                "ai_report": {"verdict": "fail", "score": 20}}
+        engine.approve_review = lambda *a, **k: self.fail("不应自动放行")
+        engine.return_review = lambda *a, **k: self.fail("不应自动退回")
+        with mock.patch.object(server, "SETTINGS") as settings:
+            settings.data = {"review_auto_approve": True,
+                             "review_auto_max_rounds": 2,
+                             "review_auto_accept_unresolved": True}
+            self.assertFalse(engine._auto_resolve_review(node))
+
 
     def test_generation_branch_auto_approves_green_selftest(self):
         import server
@@ -3017,6 +3127,30 @@ class CodeStepGuardRegressionTest(unittest.TestCase):
         self.assertIn("空壳产物", result["error"])
         self.assertFalse(os.path.exists(
             os.path.join(self.workspace.root, "src", "service.py")))
+
+    def test_write_tool_strips_dsml_control_tags_before_writing(self):
+        agent = ToolAgent(None, {"max_steps": 2}, self.workspace, run_tests=False)
+        result = agent._exec_tool("write_file", {
+            "path": "src/clean.py",
+            "content": ("def value():\n    return 1\n</final>\n"
+                        '<parameter name="x">\n')})
+        self.assertTrue(result["ok"], result.get("error"))
+        with open(os.path.join(self.workspace.root, "src", "clean.py"),
+                  encoding="utf-8") as stream:
+            written = stream.read()
+        self.assertNotIn("</final>", written)
+        self.assertNotIn("<parameter", written)
+        self.assertIn("return 1", written)
+
+    def test_generated_code_cleaner_strips_dsml_control_tags_per_line(self):
+        import server
+        text = ('def value():\n    return 1\n</final>\n'
+                '<parameter name="x">\n    return 2\n')
+        cleaned = server._strip_dsml_control_tags(text)
+        self.assertNotIn("</final>", cleaned)
+        self.assertNotIn("<parameter", cleaned)
+        self.assertIn("return 1", cleaned)
+        self.assertIn("return 2", cleaned)
 
     def test_missing_targets_treats_stub_as_missing(self):
         self.workspace.write("src/service.py", "class Service:\n    pass\n")
@@ -3296,6 +3430,144 @@ class PrematureFinishRefusalTest(unittest.TestCase):
             self.assertIn("return a + b", workspace.read("src/a.py")["content"])
         finally:
             shutil.rmtree(root, ignore_errors=True)
+
+
+class ReadOnlyLoopGuardTest(unittest.TestCase):
+    """连续只读不写不能在 14 步里空转；要强制写并保留可诊断摘要。"""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="autflow-readonly-")
+        self.workspace = Workspace(os.path.join(self.root, "workspace")).ensure()
+        self.workspace.write(
+            "notes.py", "def hello():\n    return 'hi'\n")
+        self.node = {
+            "id": "N9", "name": "启动与首页实现", "kind": "implementation",
+            "out_schema": "code-result-v1",
+        }
+        self.task = {
+            "id": "T5", "files": ["notes.py"], "title": "启动与首页",
+            "what": "补上首页路由", "how": "",
+        }
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def test_read_only_loop_forces_edit_and_stops_early_with_trace(self):
+        class FakeClient:
+            def __init__(self):
+                self.calls = 0
+                self.tool_choices = []
+
+            def chat(self, messages, tools=None, timeout=60, ai_id=None,
+                     tool_choice=None, max_tokens=None):
+                self.calls += 1
+                self.tool_choices.append(tool_choice)
+                return {
+                    "content": "",
+                    "tool_calls": [{
+                        "id": "read-%d" % self.calls,
+                        "name": "read_file",
+                        "arguments": {"path": "notes.py"},
+                    }],
+                    "usage": {"in": 1, "out": 1},
+                }
+
+        client = FakeClient()
+        result = ToolAgent(
+            client, {"max_steps": 14, "model": "fake"},
+            self.workspace, run_tests=False,
+        ).run(self.node, {"task": self.task, "must_modify": True, "attempt": 1})
+
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error"]["code"], "E-NOWRITE")
+        self.assertEqual(client.calls, 4)
+        self.assertEqual(client.tool_choices[2], {
+            "type": "function",
+            "function": {"name": "edit_file"},
+        })
+        trace = result["output"]["tool_trace"]
+        self.assertEqual(len(trace), 4)
+        self.assertEqual(trace[0]["tool"], "read_file")
+        self.assertEqual(trace[0]["arguments"], {"path": "notes.py"})
+        self.assertIn("read_file", result["output"]["tool_trace_summary"])
+        self.assertIn("没有修改任何任务目标文件", result["error"]["reason"])
+
+    def test_forced_edit_breaks_read_loop_and_reaches_finish(self):
+        class FakeClient:
+            def __init__(self):
+                self.calls = 0
+                self.tool_choices = []
+
+            def chat(self, messages, tools=None, timeout=60, ai_id=None,
+                     tool_choice=None, max_tokens=None):
+                self.calls += 1
+                self.tool_choices.append(tool_choice)
+                if self.calls <= 2:
+                    tool = {
+                        "id": "read-%d" % self.calls, "name": "read_file",
+                        "arguments": {"path": "notes.py"},
+                    }
+                elif self.calls == 3:
+                    tool = {
+                        "id": "edit-1", "name": "edit_file",
+                        "arguments": {
+                            "path": "notes.py",
+                            "old_text": "return 'hi'",
+                            "new_text": "return 'hello'",
+                        },
+                    }
+                else:
+                    tool = {
+                        "id": "finish-1", "name": "finish",
+                        "arguments": {"summary": "补上首页路由",
+                                      "files": ["notes.py"]},
+                    }
+                return {
+                    "content": "",
+                    "tool_calls": [tool],
+                    "usage": {"in": 1, "out": 1},
+                }
+
+        client = FakeClient()
+        result = ToolAgent(
+            client, {"max_steps": 6, "model": "fake"},
+            self.workspace, run_tests=False,
+        ).run(self.node, {"task": self.task, "must_modify": True, "attempt": 1})
+
+        self.assertTrue(result["ok"], result.get("error"))
+        self.assertEqual(client.calls, 4)
+        self.assertEqual(client.tool_choices[2], {
+            "type": "function",
+            "function": {"name": "edit_file"},
+        })
+        self.assertIn("return 'hello'",
+                      self.workspace.read("notes.py")["content"])
+        self.assertEqual(
+            [item["tool"] for item in result["output"]["tool_trace"]],
+            ["read_file", "read_file", "edit_file", "finish"])
+
+    def test_no_write_prompt_skips_test_reading_and_fills_target_placeholder(self):
+        agent = ToolAgent(
+            None, {"max_steps": 2, "model": "fake"},
+            self.workspace, run_tests=False,
+        )
+        prompt = agent._user_prompt(self.node, {
+            "task": self.task,
+            "rework_context": "当前子步骤没有写入或修改目标文件，不能报告完成",
+            "rework": {"round": 2, "note": "目标文件是【填绝对路径】。"},
+        })
+        self.assertIn("目标文件是notes.py", prompt)
+        self.assertIn("禁止再读取测试", prompt)
+        self.assertNotIn("先检查失败用例", prompt)
+
+
+class NowriteErrorClassificationTest(unittest.TestCase):
+    def test_nowrite_is_retryable_agent_error(self):
+        import server
+        error = server.make_error("E-NOWRITE", "模型只读未写")
+        self.assertEqual(error["category"], "agent")
+        self.assertEqual(error["label"], "未产生有效写入")
+        self.assertTrue(error["retryable"])
 
 
 class ToolCallThinkingTest(unittest.TestCase):

@@ -118,34 +118,11 @@ def decide_test_failure(
             restore_approved=bool(frozen_locked),
         )
 
-    # 4. 冻结测试的入口假设错了：只允许测试生成器按真实接口重写。
-    if (frozen_locked and entrypoint_repair and owner == "test"
-            and code in ("FAILED_TEST", "FAILED_IMPORT")):
-        next_repairs = int(frozen_repairs or 0) + 1
-        if next_repairs > 2:
-            result = human(
-                "entrypoint_limit",
-                "冻结测试入口修复已达上限（%s），已转人工" % signature,
-                circuit=True,
-                restore_approved=True,
-            )
-            result["frozen_repairs"] = next_repairs
-            return result
-        return {
-            "action": "test_rewrite",
-            "reason": "entrypoint",
-            "message": "",
-            "owner": "test",
-            "gate": {},
-            "circuit": False,
-            "restore_approved": False,
-            "same_count": same_count,
-            "signature": signature,
-            "category": category,
-            "test_retries": 0,
-            "frozen_repairs": next_repairs,
-            "frozen_repair": True,
-        }
+    # 4. 冻结测试是只读契约：入口猜错、测试自身错误都不能自动重写，
+    #    否则会在“重新生成测试 → 自测失败 → 撤回到旧冻结文件”之间死循环。
+    #    能归因到实现的断言失败在下面改判并回退实现；其余冻结测试失败
+    #    一律交人工确认。保留 entrypoint_repair/frozen_repairs 参数是为了
+    #    兼容旧调用方，但它们不再触发测试重写。
 
     # 5. 同签名反复出现：没有新证据的自动重试只会放大成本。
     if same_count >= same_limit:
@@ -158,13 +135,13 @@ def decide_test_failure(
         )
 
     # 6. 冻结测试的断言不通过，是“实现没满足验收”的典型证据。
-    if (frozen_locked and not frozen_repairable
+    if (frozen_locked
             and code in ("FAILED_TEST", "FAILED_ASSERTION", "FAILED_COVERAGE")
             and diag_class == "ASSERTION_MISMATCH"):
         owner = "implementation"
 
-    # 7. 冻结测试明确归因给测试、但测试不可重写：转人工。
-    if frozen_locked and not frozen_repairable and owner != "implementation":
+    # 7. 冻结测试已锁定：任何归不到实现的失败都转人工，不再重写测试。
+    if frozen_locked and owner != "implementation":
         return human(
             "frozen_unattributable",
             "冻结测试失败但无法归因到实现（%s），测试不可自动重写，已转人工"

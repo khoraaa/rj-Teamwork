@@ -51,6 +51,63 @@ class InterfaceManifestTest(unittest.TestCase):
         self.assertIn("validate", issues[0]["available"])
 
 
+class DesignInterfaceManifestTest(unittest.TestCase):
+    def _workspace(self):
+        root = tempfile.mkdtemp(prefix="design-interface-")
+        os.makedirs(os.path.join(root, "docs"))
+        with open(os.path.join(root, "docs", "design-api-m3.md"), "w",
+                  encoding="utf-8") as stream:
+            stream.write(
+                "# M3\n\n```json\n"
+                '{"endpoints": [{"id": "PUT /api/notes/{id}", '
+                '"method": "put", "path": "/api/notes/{id}", '
+                '"name": "update_note", "summary": "更新笔记"}]}\n```\n')
+        with open(os.path.join(root, "docs", "design-api-m2.md"), "w",
+                  encoding="utf-8") as stream:
+            stream.write(
+                "# M2\n\n```json\n"
+                '{"endpoints": [{"id": "GET /api/notes", '
+                '"method": "get", "path": "/api/notes", '
+                '"name": "list_notes"}]}\n```\n')
+        return root
+
+    def test_manifest_filters_module_and_keeps_public_api(self):
+        root = self._workspace()
+        text = test_unit._design_interface_manifest(root, {
+            "module_id": "m3",
+            "public_api": ["register_routes(app, db_path=None)"],
+        })
+        self.assertIn("register_routes(app, db_path=None)", text)
+        self.assertIn("PUT /api/notes/{id}", text)
+        self.assertIn("update_note", text)
+        self.assertNotIn("GET /api/notes", text)
+
+    def test_manifest_absent_when_no_design_docs(self):
+        root = tempfile.mkdtemp(prefix="design-interface-empty-")
+        self.assertEqual("", test_unit._design_interface_manifest(
+            root, {"module_id": "m3"}))
+
+    def test_test_gen_prompt_injects_design_interface_manifest(self):
+        root = self._workspace()
+        agent = test_unit.TestGenAgent(None, {}, root)
+        task = {
+            "id": "T3", "module_id": "m3", "files": ["tests/test_m3.py"],
+            "acceptance": ["更新笔记接口可用"],
+            "public_api": ["register_routes(app, db_path=None)"],
+            "module_kind": "backend",
+            "test_scope": {"level": "module", "may_import_app": False,
+                           "may_start_server": False},
+        }
+        prompt = agent._prompt(
+            {"id": "N3", "task_id": "T3"}, task,
+            criteria=[{"id": "AC-1", "text": "更新笔记接口可用",
+                       "files": ["tests/test_m3.py"],
+                       "source": "SPEC/M3/acceptance/1"}])
+        self.assertIn("设计公开接口清单", prompt)
+        self.assertIn("PUT /api/notes/{id}", prompt)
+        self.assertIn("register_routes(app, db_path=None)", prompt)
+
+
 class WriteGuardTest(unittest.TestCase):
     def _agent(self, root, allowed_files):
         return tool_agent.ToolAgent(

@@ -39,6 +39,31 @@ MAX_OUTPUT = 8000
 MAX_AGENT_OUTPUT_TOKENS = 32768
 
 
+_CONTROL_TAG_RE = re.compile(
+    r"</?(?:final_answer|final|parameter|function|tool_call|invoke)"
+    r"(?:\s[^<>]*)?>", re.I)
+
+
+def _strip_control_tags(text):
+    """剥离模型写进文件正文的 DSML/工具调用控制标签。
+
+    ToolAgent 走的是 write_file 参数落盘，不经过 _generate_step_code 的清洗；
+    </final>、<parameter> 这类漏出的标签会直接写进源码，随后语法门连续报
+    “第 N 行 invalid syntax”，并且重试时把同一段脏正文再送一遍。
+    """
+    if not isinstance(text, str):
+        return text
+    out = []
+    for line in text.splitlines():
+        if "\uff5cDSML\uff5c" in line or "\uff5cend▁of▁sentence\uff5c" in line:
+            continue
+        cleaned = _CONTROL_TAG_RE.sub("", line)
+        if line.strip() and not cleaned.strip():
+            continue
+        out.append(cleaned)
+    return "\n".join(out)
+
+
 def _test_source_path(path):
     """测试生成阶段允许先写测试骨架，最终由 test_unit 统一验收。"""
     norm = str(path or "").replace("\\", "/").strip("/").lower()
@@ -765,6 +790,55 @@ def _accepts_temperature(chat):
     return _accepts_param(chat, "temperature")
 
 
+_SECRET_ARG_RE = re.compile(
+    r"(?i)((?:api[_-]?key|access[_-]?token|token|secret|password)\s*[=:]\s*)\S+")
+
+
+def _safe_tool_arguments(name, args):
+    """给执行日志/失败摘要用的安全参数副本：不落盘正文、不泄露密钥。"""
+    if not isinstance(args, dict):
+        return {"type": type(args).__name__}
+    if name == "write_file":
+        return {"path": str(args.get("path") or ""),
+                "content_chars": len(str(args.get("content") or ""))}
+    if name == "edit_file":
+        return {"path": str(args.get("path") or ""),
+                "old_chars": len(str(args.get("old_text") or "")),
+                "new_chars": len(str(args.get("new_text") or ""))}
+    if name in ("read_file", "list_files"):
+        return {"path": str(args.get("path") or "")}
+    if name == "run_command":
+        command = str(args.get("command") or "").replace("\n", " ")
+        return {"command": _SECRET_ARG_RE.sub(r"\1***", command)[:300]}
+    if name == "finish":
+        return {"summary": str(args.get("summary") or "")[:200],
+                "files": [str(p) for p in (args.get("files") or [])][:20],
+                "blocked": bool(args.get("blocked"))}
+    return {str(k): str(v)[:120] for k, v in list(args.items())[:8]}
+
+
+def _tool_call_text(name, safe_args):
+    if safe_args.get("path"):
+        return "%s %s" % (name, safe_args["path"])
+    if name == "run_command" and safe_args.get("command"):
+        return "run_command %s" % safe_args["command"][:120]
+    if name == "finish":
+        return "finish"
+    return str(name)
+
+
+def _tool_trace_summary(trace, limit=6):
+    """把最近工具调用压成一行人可读摘要，供转人工/失败现场使用。"""
+    if not trace:
+        return "（无工具调用）"
+    parts = []
+    for item in trace[-limit:]:
+        label = _tool_call_text(str(item.get("tool") or ""),
+                                item.get("arguments") or {})
+        parts.append("%s%s" % (label, "✓" if item.get("ok") else "✗"))
+    return " → ".join(parts)
+
+
 class ToolAgent:
     """工具型 Agent。"""
     """带工具的编码执行器。run() 返回 {ok, output, error}，由编排器转成节点状态。"""
@@ -898,7 +972,7 @@ class ToolAgent:
                 return {"ok": True, **info}
             if name == "write_file":
                 path = args.get("path") or ""
-                content = str(args.get("content") or "")
+                content = _strip_control_tags(str(args.get("content") or ""))
                 readonly = self._readonly_error(path)
                 if readonly:
                     raise ValueError(readonly)
@@ -942,7 +1016,7 @@ class ToolAgent:
                 if readonly:
                     raise ValueError(readonly)
                 old_text = str(args.get("old_text") or "")
-                new_text = str(args.get("new_text") or "")
+                new_text = _strip_control_tags(str(args.get("new_text") or ""))
                 if not old_text:
                     raise ValueError("edit_file 需要非空的 old_text（必须与文件现有内容逐字一致）")
                 if old_text == new_text:
@@ -1010,6 +1084,10 @@ class ToolAgent:
 
     def _runtime_smoke_error(self, rel, source):
         """真实启动一次并做 HTTP 冒烟；在临时工作区副本里跑，隔离数据库。"""
+        # 测试文件由 pytest 执行，不是可独立监听端口的服务入口；否则集成测试
+        # 只要源码里出现 flask/http.server 等字样，就会被误判为启动失败。
+        if _test_source_path(rel):
+            return ""
         low = str(source or "").lower()
         if not any(key in low for key in ("httpserver", "serve_forever",
                                           "basehttprequesthandler", "uvicorn.run",
@@ -1413,7 +1491,7 @@ class ToolAgent:
                   "优先级：%s，预估 %s 人日" % (task.get("priority") or "P1",
                                               task.get("estimate") or 3)]
         if task.get("files"):
-            lines.append("目标文件：" + "、".join(task["files"]))
+            lines.append("目标文件（本轮必须实际写入）：" + "、".join(task["files"]))
         if task.get("step_target"):
             lines.append(
                 "本子步骤主目标：%s。优先只修改这个文件；同一任务的其他目标文件"
@@ -1468,6 +1546,11 @@ class ToolAgent:
             lines.extend("- " + str(a) for a in task["acceptance"][:8])
         rework = ctx.get("rework") or {}
         rework_note = str(rework.get("note") or "").strip()
+        target_text = "、".join(
+            str(path) for path in (task.get("files") or []) if str(path).strip())
+        if rework_note and target_text and "【填绝对路径】" in rework_note:
+            # 人工意见里的占位符由真实任务目标替换，避免模型把提示词本身当路径。
+            rework_note = rework_note.replace("【填绝对路径】", target_text)
         if rework_note:
             lines.append("")
             lines.append("## 人工退回意见（第 %s 轮，必须落实）"
@@ -1488,22 +1571,44 @@ class ToolAgent:
                 rework,
             ])
         if rework or rework_note:
-            lines.extend([
-                "",
-                "## 自主诊断与修复要求",
-                "先检查失败用例、对应实现和相关上下文，判断最可能的根因，并形成简短、具体的修复方案；"
-                "不要把猜测当事实，也不要只根据意见或错误文本盲目改代码。",
-                "然后在隔离工作区实施最小修复，运行失败用例及相关回归测试；若仍失败，"
-                "根据新的失败证据重新诊断并修正，不要重复原样重试。",
-                "返工时必须保留现有公开函数名、参数签名、返回字段、状态枚举和常量取值，"
-                "不要顺手改名或改结构；如果失败原因是测试要求的行为实现缺失，只补行为，不改接口。"
-                "对已有的大文件只用 edit_file 做针对性的局部替换，不要整文件重写；"
-                "修改完成后用 py_compile 和一次 import 自检，确认任务内各文件相互一致。",
-                "调用 finish 时，summary 必须简洁说明“根因、修复、验证结果”；"
-                "notes 记录无法确认的原因或仍未解决的风险。没有实际运行测试时不得声称测试通过。",
-                "如果根因无法确认、修复存在风险或验证仍失败，调用 finish 并设置 blocked=true，"
-                "说明原因；不要把未解决的返工报告为成功。",
-            ])
+            feedback_text = rework + "\n" + rework_note
+            no_write_feedback = any(marker in feedback_text for marker in (
+                "没有写入或修改目标文件",
+                "没有修改任何任务目标文件",
+                "未修改任何任务目标文件",
+                "没写入任何文件",
+                "没有产生有效写入",
+                "no file was modified",
+            ))
+            if no_write_feedback:
+                # 这类失败不是断言不匹配。目标全文已在上面，继续读测试/搜索项目
+                # 只会把步数耗尽；必须把“直接写入”提升为唯一动作。
+                lines.extend([
+                    "",
+                    "## 本轮唯一目标：立即实际写入",
+                    "上一轮失败原因是模型没有修改目标文件，不是测试断言失败。"
+                    "目标文件当前全文已经在上方，禁止再读取测试、调用 list_files 或搜索整个项目。",
+                    "下一步必须直接调用 edit_file（old_text 逐字取自上方目标文件全文）"
+                    "或 write_file，实际修改：%s。" % (target_text or "任务目标文件"),
+                    "只输出分析文字、只读文件或调用 finish 都视为未完成。",
+                ])
+            else:
+                lines.extend([
+                    "",
+                    "## 自主诊断与修复要求",
+                    "先检查失败用例、对应实现和相关上下文，判断最可能的根因，并形成简短、具体的修复方案；"
+                    "不要把猜测当事实，也不要只根据意见或错误文本盲目改代码。",
+                    "然后在隔离工作区实施最小修复，运行失败用例及相关回归测试；若仍失败，"
+                    "根据新的失败证据重新诊断并修正，不要重复原样重试。",
+                    "返工时必须保留现有公开函数名、参数签名、返回字段、状态枚举和常量取值，"
+                    "不要顺手改名或改结构；如果失败原因是测试要求的行为实现缺失，只补行为，不改接口。"
+                    "对已有的大文件只用 edit_file 做针对性的局部替换，不要整文件重写；"
+                    "修改完成后用 py_compile 和一次 import 自检，确认任务内各文件相互一致。",
+                    "调用 finish 时，summary 必须简洁说明“根因、修复、验证结果”；"
+                    "notes 记录无法确认的原因或仍未解决的风险。没有实际运行测试时不得声称测试通过。",
+                    "如果根因无法确认、修复存在风险或验证仍失败，调用 finish 并设置 blocked=true，"
+                    "说明原因；不要把未解决的返工报告为成功。",
+                ])
         lines.append("")
         lines.append("## 工作区现状")
         # 隐藏目录（.autflow/.pytest_cache/.git 等）的产物不占正文预算；
@@ -1694,6 +1799,10 @@ class ToolAgent:
         verified_command = ""
         no_tool_turns = 0
         last_missing_hint = None
+        tool_trace = []
+        no_write_steps = 0
+        force_write_hint_sent = False
+        no_write_step_limit = 4
         output_budget = max(int(self.settings.get("max_tokens") or 4096),
                             int((ctx or {}).get("min_output_tokens") or 0))
         output_budget_cap = max(MAX_AGENT_OUTPUT_TOKENS, output_budget)
@@ -1720,6 +1829,35 @@ class ToolAgent:
                             path for path, meta in current.items()
                             if not str(path).startswith(".")
                             and before.get(path, {}).get("sha256") != meta.get("sha256")})
+                # 上一轮模型调用之后有没有真正改到目标任务文件。连续只读不是
+                # “正在认真分析”，而是典型的工具循环；必须在耗尽步数前干预。
+                if steps > 1:
+                    if changed_targets_before:
+                        no_write_steps = 0
+                        force_write_hint_sent = False
+                    else:
+                        no_write_steps += 1
+                if (steps > 1 and required_targets and not changed_targets_before
+                        and not verified_ok and no_write_steps >= no_write_step_limit):
+                    target_text = "、".join(required_targets)
+                    trace_text = _tool_trace_summary(tool_trace, 8)
+                    reason = (
+                        "模型连续 %d 步只读/分析，没有修改任何任务目标文件（%s）。"
+                        "最近工具调用：%s。已提前停止，请按此摘要直接修改目标文件。"
+                        % (no_write_steps, target_text, trace_text))
+                    self.log("✗ " + reason[:600])
+                    return {
+                        "ok": False,
+                        "error": {"code": "E-NOWRITE", "reason": reason},
+                        "output": {
+                            "artifact": node.get("out_schema") or "code-result-v1",
+                            "steps": steps,
+                            "required_files": list(required_targets),
+                            "tool_trace": tool_trace[-14:],
+                            "tool_trace_summary": trace_text,
+                            "transcript": transcript,
+                        },
+                    }
                 if missing_before:
                     hint = "、".join(missing_before)
                     if hint != last_missing_hint:
@@ -1756,6 +1894,25 @@ class ToolAgent:
                             ),
                         })
                         last_missing_hint = hint
+                force_write_due_to_reads = (
+                    steps > 1 and required_targets and not missing_before
+                    and not changed_targets_before and not verified_ok
+                    and no_write_steps >= 2
+                    and (must_modify or rework_required))
+                if force_write_due_to_reads and not force_write_hint_sent:
+                    messages.append({
+                        "role": "user",
+                        "content": (
+                            "已连续 %d 步只读未写。目标文件当前全文就在上文，"
+                            "不要再读取测试或搜索项目；下一步必须直接调用 edit_file "
+                            "修改：%s（旧文本必须来自上方全文），或调用 write_file 覆盖该文件。"
+                            "只输出分析文字或调用 finish 都视为未完成。"
+                            % (no_write_steps, "、".join(required_targets))
+                        ),
+                    })
+                    force_write_hint_sent = True
+                    self.log("连续 %d 步只读未写，下一轮强制调用写工具"
+                             % no_write_steps)
                 tool_choice = None
                 tool_names = {item.get("name") for item in self.tools}
                 # 第一轮不要强制只允许 write_file：返工/联调任务必须先能
@@ -1766,10 +1923,22 @@ class ToolAgent:
                                  or (rework_required and not changed_targets_before)
                                  or (must_modify and not changed_targets_before))
                 if pending_write:
-                    # 已有目标文件的返工/修改不做工具强制：让模型先 read_file，
-                    # 再用 edit_file 局部替换（整文件 write_file 重写几十 KB 必被截断）。
-                    # 只有目标文件根本还不存在、且已过第一轮时，才强制 write_file。
-                    if missing_before and steps > 1 and self.tools and "write_file" in tool_names:
+                    # 已有目标文件的返工/修改：先允许一两轮读取；若连续只读，
+                    # 就强制 edit_file 做局部修改，避免把 14 步全耗在读测试上。
+                    # 目标文件根本还不存在时，第二轮起强制 write_file。
+                    if (force_write_due_to_reads and self.tools
+                            and "edit_file" in tool_names):
+                        tool_choice = {
+                            "type": "function",
+                            "function": {"name": "edit_file"},
+                        }
+                    elif (force_write_due_to_reads and self.tools
+                          and "write_file" in tool_names):
+                        tool_choice = {
+                            "type": "function",
+                            "function": {"name": "write_file"},
+                        }
+                    elif missing_before and steps > 1 and self.tools and "write_file" in tool_names:
                         tool_choice = {
                             "type": "function",
                             "function": {"name": "write_file"},
@@ -1816,6 +1985,15 @@ class ToolAgent:
             calls = res.get("tool_calls") or []
             if content:
                 transcript.append(content[:600])
+            if calls:
+                self.log("第 %d 步工具调用：%s" % (
+                    steps,
+                    "；".join(
+                        _tool_call_text(str(c.get("name") or ""),
+                                        _safe_tool_arguments(
+                                            str(c.get("name") or ""),
+                                            c.get("arguments") or {}))
+                        for c in calls)))
             truncated_round = res.get("finish") == "length"
             budget_raised = False
             if truncated_round and output_budget < output_budget_cap:
@@ -2023,6 +2201,8 @@ class ToolAgent:
                                     "artifact": node.get("out_schema") or "code-result-v1",
                                     "steps": steps,
                                     "tool_errors": tool_errors[-5:],
+                                    "tool_trace": tool_trace[-14:],
+                                    "tool_trace_summary": _tool_trace_summary(tool_trace, 8),
                                 },
                             }
                 if (name in ("write_file", "edit_file") and result.get("ok")
@@ -2080,6 +2260,15 @@ class ToolAgent:
                         "notes": result.get("notes") or "",
                         "blocked": bool(result.get("blocked")),
                     }
+                trace_entry = {
+                    "step": steps,
+                    "tool": name,
+                    "arguments": _safe_tool_arguments(name, args),
+                    "ok": bool(result.get("ok")),
+                }
+                if result.get("error"):
+                    trace_entry["error"] = str(result.get("error"))[:300]
+                tool_trace.append(trace_entry)
                 messages.append({
                     "role": "tool",
                     "tool_call_id": call.get("id") or "call_%d" % i,
@@ -2100,6 +2289,12 @@ class ToolAgent:
                     written_paths.append(fallback_target)
                     invalid_write_calls = 0
                     empty_write_calls = 0
+                    tool_trace.append({
+                        "step": steps, "tool": "write_file",
+                        "arguments": {"path": fallback_target,
+                                      "content_chars": int(fallback.get("bytes") or 0)},
+                        "ok": True,
+                    })
                     self.log("✓ 兼容模式写入 %s（%d 字节）"
                              % (fallback_target, int(fallback.get("bytes") or 0)))
                     if not self._missing_targets(required_targets):
@@ -2112,6 +2307,12 @@ class ToolAgent:
                         "step": steps,
                         "tool": "plain_file_fallback",
                         "error": str(fallback.get("error") or "兼容生成失败")[:500],
+                    })
+                    tool_trace.append({
+                        "step": steps, "tool": "plain_file_fallback",
+                        "arguments": {"path": fallback_target},
+                        "ok": False,
+                        "error": str(fallback.get("error") or "兼容生成失败")[:300],
                     })
                     self.log("兼容模式未产出有效正文：%s"
                              % str(fallback.get("error") or "未知原因")[:300])
@@ -2182,6 +2383,7 @@ class ToolAgent:
             }
 
         if rework_required and required_targets and not changed_targets and not verified_ok:
+            trace_text = _tool_trace_summary(tool_trace, 8)
             return {
                 "ok": False,
                 "output": {
@@ -2192,14 +2394,21 @@ class ToolAgent:
                     "suggested_file": rework_target,
                     "transcript": transcript[-3:],
                     "tool_errors": tool_errors[-8:],
+                    "tool_trace": tool_trace[-14:],
+                    "tool_trace_summary": trace_text,
                 },
                 "error": {
-                    "code": "E-AGENT",
-                    "reason": "返工没有修改任何任务目标文件，不能报告修复成功",
+                    "code": "E-NOWRITE",
+                    "reason": (
+                        "返工没有修改任何任务目标文件，不能报告修复成功。"
+                        "最近工具调用：%s。请直接修改目标文件，不要继续只读。"
+                        % trace_text
+                    ),
                 },
             }
 
         if must_modify and required_targets and not changed_targets and not verified_ok:
+            trace_text = _tool_trace_summary(tool_trace, 8)
             return {
                 "ok": False,
                 "output": {
@@ -2209,10 +2418,16 @@ class ToolAgent:
                     "required_files": required_targets,
                     "transcript": transcript[-3:],
                     "tool_errors": tool_errors[-8:],
+                    "tool_trace": tool_trace[-14:],
+                    "tool_trace_summary": trace_text,
                 },
                 "error": {
-                    "code": "FAILED_TEST" if kind == "verification" else "E-AGENT",
-                    "reason": "当前子步骤没有写入或修改目标文件，不能报告完成",
+                    "code": "E-NOWRITE",
+                    "reason": (
+                        "当前子步骤没有写入或修改目标文件，不能报告完成。"
+                        "最近工具调用：%s。请直接修改目标文件，不要继续只读。"
+                        % trace_text
+                    ),
                 },
             }
 
@@ -2227,10 +2442,17 @@ class ToolAgent:
                     "files": [],
                 }
             else:
-                return {"ok": False, "output": {"artifact": node.get("out_schema") or "code-result-v1",
-                                                "steps": steps},
-                        "error": {"code": "E-AGENT",
-                                  "reason": "模型跑了 %d 步但没写入任何文件" % steps}}
+                trace_text = _tool_trace_summary(tool_trace, 8)
+                return {"ok": False,
+                        "output": {"artifact": node.get("out_schema") or "code-result-v1",
+                                   "steps": steps,
+                                   "required_files": list(required_targets),
+                                   "tool_trace": tool_trace[-14:],
+                                   "tool_trace_summary": trace_text,
+                                   "transcript": transcript[-3:]},
+                        "error": {"code": "E-NOWRITE",
+                                  "reason": "模型跑了 %d 步但没写入任何文件。最近工具调用：%s"
+                                            % (steps, trace_text)}}
 
         files = changed or list((finished or {}).get("files") or [])
         if not files and required_targets and not missing_targets:
@@ -2251,6 +2473,9 @@ class ToolAgent:
             base["written_files"] = written_paths
         if tool_errors:
             base["tool_errors"] = tool_errors[-8:]
+        if tool_trace:
+            base["tool_trace"] = tool_trace[-14:]
+            base["tool_trace_summary"] = _tool_trace_summary(tool_trace, 8)
 
         # 产物按节点**声明**的 schema 产出，而不是按 kind 猜：
         # 猜错 schema 会被格式门拦下并触发无意义重试。
