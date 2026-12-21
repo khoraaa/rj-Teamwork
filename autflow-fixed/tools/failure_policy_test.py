@@ -86,19 +86,24 @@ class FailurePolicyTest(unittest.TestCase):
         self.assertEqual(result["action"], "human")
         self.assertEqual(result["reason"], "frozen_unattributable")
 
-    def test_entrypoint_repair_rewrites_then_opens_circuit(self):
-        first = decide(owner="test", frozen_locked=True,
-                       entrypoint_repair=True, frozen_repairs=0,
-                       error_code="FAILED_TEST")
-        self.assertEqual(first["action"], "test_rewrite")
-        self.assertEqual(first["reason"], "entrypoint")
-        self.assertEqual(first["frozen_repairs"], 1)
-        last = decide(owner="test", frozen_locked=True,
-                      entrypoint_repair=True, frozen_repairs=2,
-                      error_code="FAILED_TEST")
-        self.assertEqual(last["action"], "human")
-        self.assertEqual(last["reason"], "entrypoint_limit")
-        self.assertEqual(last["frozen_repairs"], 3)
+    def test_frozen_entrypoint_mismatch_goes_human_without_rewrite(self):
+        result = decide(owner="test", frozen_locked=True,
+                        entrypoint_repair=True, frozen_repairs=0,
+                        error_code="FAILED_IMPORT",
+                        diag_class="TEST_CODE_ERROR")
+        self.assertEqual(result["action"], "human")
+        self.assertEqual(result["reason"], "frozen_unattributable")
+        self.assertTrue(result["restore_approved"])
+        self.assertNotIn("frozen_repairs", result)
+
+    def test_frozen_repairable_flag_cannot_bypass_readonly(self):
+        result = decide(owner="test", frozen_locked=True,
+                        frozen_repairable=True,
+                        entrypoint_repair=True,
+                        error_code="FAILED_IMPORT",
+                        diag_class="TEST_CODE_ERROR")
+        self.assertEqual(result["action"], "human")
+        self.assertEqual(result["reason"], "frozen_unattributable")
 
     def test_same_signature_opens_circuit(self):
         history = [{"signature": "same"}, {"signature": "same"},

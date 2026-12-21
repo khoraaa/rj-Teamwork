@@ -1651,7 +1651,7 @@ function renderDetail(force) {
     <div class="detail-head">
       <div class="dh-top">
         <div class="dh-name">${esc(n.name)}</div>
-        ${nodeEditButton(n)}
+        <div class="dh-tools">${nodeEditButton(n)}${nodeCodeButton(n)}</div>
       </div>
       <div class="dh-sub">
         <span class="mono">${esc(n.id)}</span>
@@ -2333,7 +2333,9 @@ function taskBlock(n) {
             stLabel ? ' <span class="step-state" data-s="' + esc(stStatus) + '">' + stLabel + '</span>' : ''}</b>${
             st.how ? '<span>' + esc(st.how) + '</span>' : ''}${
             meta.length ? '<span class="step-meta">' + esc(meta.join(' · ')) + '</span>' : ''}${
-            stState && stState.feedback ? '<span class="step-meta">反馈：' + esc(stState.feedback) + '</span>' : ''}</div></li>`;
+            stState && stState.feedback ? '<span class="step-meta">反馈：' + esc(stState.feedback) + '</span>' : ''}</div>
+          <button class="btn sm ghost step-preview-btn" type="button"
+            onclick="previewStepCode('${esc(t.id)}', ${i})">查看代码</button></li>`;
       }).join('')}</ol>` : ''}
     <div class="section-title">验收条款</div>
     <div class="task-acceptance">${taskAcceptanceHTML(t)}</div>` : '';
@@ -2422,7 +2424,22 @@ function gotoTask(tid) {
   if (hit) selectNode(hit.id);
 }
 
-const codePreview = { code: '', path: '', taskId: '', stepIndex: 0, wholeMode: false };
+const codePreview = {
+  code: '', path: '', taskId: '', stepIndex: 0, wholeMode: false,
+  nodePreview: false, nodeId: '',
+};
+
+function nodeCodeButton(n) {
+  if (!n || !n.task_id || n.kind === 'verification' || n.type === 'approval') return '';
+  return `<button class="btn sm" type="button" onclick="openNodeCode('${esc(n.id)}')"
+    title="读取本次运行工作区里当前已生成的代码（只读）">查看当前生成代码</button>`;
+}
+
+function openNodeCode(nodeId, wantedFile) {
+  const n = (app.nodeById || {})[nodeId];
+  if (!n || !n.task_id) return;
+  return openStepCode(n.task_id, -1, true, wantedFile || '', nodeId);
+}
 
 function previewStepOf(taskId, stepIndex) {
   const task = ((app.def && app.def.tasks) || []).find(t => t.id === taskId);
@@ -2450,10 +2467,12 @@ function previewWholeCode(taskId, stepIndex) {
 }
 
 function previewPickFile(path) {
-  return openStepCode(codePreview.taskId, codePreview.stepIndex, true, path);
+  return openStepCode(codePreview.taskId, codePreview.stepIndex, true, path,
+                      codePreview.nodePreview ? codePreview.nodeId : '');
 }
 
 function togglePreviewWhole() {
+  if (codePreview.nodePreview) return;
   return openStepCode(codePreview.taskId, codePreview.stepIndex,
                       !codePreview.wholeMode, codePreview.path || '');
 }
@@ -2475,24 +2494,30 @@ function previewFileTabs(files, active) {
   });
 }
 
-async function openStepCode(taskId, stepIndex, whole, wantedFile) {
+async function openStepCode(taskId, stepIndex, whole, wantedFile, nodeId) {
+  const nodeMode = !!nodeId;
   const dialog = $('#stepCodeDialog');
   const path = $('#stepCodePath');
   const status = $('#stepCodeStatus');
   const kind = $('#stepCodeKind');
   const title = $('#stepCodeTitle');
   const body = $('#stepCodeBody');
-  const step = previewStepOf(taskId, stepIndex) || {};
+  const step = nodeMode ? {} : (previewStepOf(taskId, stepIndex) || {});
+  const wholeBtn = $('#stepCodeWhole');
   codePreview.taskId = taskId;
   codePreview.stepIndex = stepIndex;
   codePreview.wholeMode = !!whole;
-  title.textContent = whole ? '完整文件' : (step.title || '子步骤代码');
+  codePreview.nodePreview = nodeMode;
+  codePreview.nodeId = nodeId || '';
+  title.textContent = nodeMode ? '当前生成代码'
+    : (whole ? '完整文件' : (step.title || '子步骤代码'));
   path.textContent = wantedFile || (whole ? '正在读取文件列表…' : '正在确定目标文件…');
   status.textContent = whole ? '正在读取完整文件…' : '正在读取这一步的代码…';
   kind.textContent = '';
   body.textContent = '';
   codePreview.code = '';
-  if (!whole) previewFileTabs([], '');
+  if (wholeBtn) wholeBtn.hidden = nodeMode;
+  previewFileTabs([], '');
   if (!dialog.open) dialog.showModal();
   try {
     const payload = {
@@ -2505,7 +2530,8 @@ async function openStepCode(taskId, stepIndex, whole, wantedFile) {
       path.textContent = result.path || '代码不可用';
       status.textContent = result.message || '读取代码失败';
       codePreview.path = result.path || '';
-      previewSetupActions(taskId, stepIndex, whole, null);
+      if (nodeMode) previewSetupNodeActions(nodeId, null);
+      else previewSetupActions(taskId, stepIndex, whole, null);
       if (whole) previewFileTabs(result.task_files || [], result.path);
       return;
     }
@@ -2513,7 +2539,9 @@ async function openStepCode(taskId, stepIndex, whole, wantedFile) {
     path.textContent = result.path;
     if (whole) previewFileTabs(result.task_files || [], result.path);
     else previewFileTabs([], '');
-    const note = '来自本次运行的工作区 · 节点执行时生成 · 只读';
+    const note = nodeMode
+      ? '来自本次运行的工作区 · 当前已生成 · 只读'
+      : '来自本次运行的工作区 · 节点执行时生成 · 只读';
     const slice = result.slice || null;
     const lines = codePreview.code.split('\n').length;
     if (whole) {
@@ -2528,9 +2556,12 @@ async function openStepCode(taskId, stepIndex, whole, wantedFile) {
     }
     if (result.truncated) status.textContent += ' · 文件较大，已截断';
     previewRender();
-    previewSetupActions(taskId, stepIndex, whole, result);
+    if (nodeMode) previewSetupNodeActions(nodeId, result);
+    else previewSetupActions(taskId, stepIndex, whole, result);
   } catch (error) {
     status.textContent = '请求失败：' + (error && error.message ? error.message : '网络错误');
+    if (nodeMode) previewSetupNodeActions(nodeId, null);
+    else previewSetupActions(taskId, stepIndex, whole, null);
   }
 }
 
@@ -2542,23 +2573,64 @@ function previewSetupActions(taskId, stepIndex, whole, result) {
   const box = $('#stepCodeActions');
   if (!box) return;
   const node = previewReviewNode(taskId);
+  const wholeBtn = $('#stepCodeWhole');
+  if (wholeBtn) wholeBtn.hidden = false;
   codePreview.nodeId = node ? node.id : '';
   const show = !!node && !whole && result && result.ok && stepIndex >= 0;
   box.hidden = !show;
   if (!show) return;
+  const label = $('#stepFeedbackLabel');
+  if (label) label.textContent = '人工反馈（重试时把这条要求和上一次的错误代码一起交给模型）';
   const feedback = $('#stepFeedback');
   const edit = $('#stepCodeEdit');
-  if (feedback) feedback.value = '';
+  if (feedback) {
+    feedback.value = '';
+    feedback.placeholder = '例如：密码没加密，要用 bcrypt 哈希后再存库';
+  }
   if (edit) { edit.value = result.code || ''; edit.hidden = true; }
   const msg = $('#stepCodeMsg');
   if (msg) msg.textContent = '';
   const save = $('#btnStepSave');
   const editBtn = $('#btnStepEdit');
+  const retry = $('#btnStepRetry');
   if (save) save.hidden = true;
   if (editBtn) editBtn.hidden = false;
+  if (retry) retry.textContent = '按反馈重试';
+}
+
+function previewSetupNodeActions(nodeId, result) {
+  const box = $('#stepCodeActions');
+  if (!box) return;
+  const node = (app.nodeById || {})[nodeId] || {};
+  const canRework = !!(result && result.ok && node.id
+    && node.kind !== 'verification'
+    && ['WAITING_REVIEW', 'FAILED', 'WAITING_HUMAN', 'UNCERTAIN'].indexOf(node.status) >= 0);
+  box.hidden = !canRework;
+  if (!canRework) return;
+  const label = $('#stepFeedbackLabel');
+  if (label) label.textContent = node.status === 'WAITING_REVIEW'
+    ? '人工备注（提交后退回当前编码节点重写，会连同当前代码和上一轮现场一起交给模型）'
+    : '人工备注（提交后重跑当前编码节点，并连同上一轮现场一起交给模型）';
+  const feedback = $('#stepFeedback');
+  if (feedback) {
+    feedback.value = '';
+    feedback.placeholder = '写清要改哪一段、改成什么；不用自己改源码';
+  }
+  const edit = $('#stepCodeEdit');
+  if (edit) edit.hidden = true;
+  const msg = $('#stepCodeMsg');
+  if (msg) msg.textContent = '';
+  const save = $('#btnStepSave');
+  const editBtn = $('#btnStepEdit');
+  const retry = $('#btnStepRetry');
+  if (save) save.hidden = true;
+  if (editBtn) editBtn.hidden = true;
+  if (retry) retry.textContent = node.status === 'WAITING_REVIEW'
+    ? '按备注退回修改' : '按备注重试';
 }
 
 function previewToggleEdit() {
+  if (codePreview.nodePreview) return;
   const edit = $('#stepCodeEdit');
   const save = $('#btnStepSave');
   const editBtn = $('#btnStepEdit');
@@ -2569,7 +2641,41 @@ function previewToggleEdit() {
   if (!edit.hidden) edit.focus();
 }
 
+async function previewNodeFeedback() {
+  const msg = $('#stepCodeMsg');
+  const feedback = ($('#stepFeedback') && $('#stepFeedback').value || '').trim();
+  const id = codePreview.nodeId;
+  if (!id) return;
+  if (!feedback) {
+    if (msg) msg.textContent = '先写一句要改什么，再提交。';
+    return;
+  }
+  const node = (app.nodeById || {})[id] || {};
+  const isReview = node.status === 'WAITING_REVIEW';
+  if (msg) msg.textContent = isReview ? '正在按备注退回修改…' : '正在按备注重跑…';
+  try {
+    const result = isReview
+      ? await api('/api/nodes/' + encodeURIComponent(id) + '/review_return', {
+          target: id, reason: feedback
+        })
+      : await api('/api/nodes/' + encodeURIComponent(id) + '/retry', {
+          feedback: feedback
+        });
+    if (!result || result.ok === false) {
+      if (msg) msg.textContent = (result && result.message) || '提交失败';
+      return;
+    }
+    const dialog = $('#stepCodeDialog');
+    if (dialog && dialog.open) dialog.close();
+    toast(isReview ? '已按备注退回编码节点重写' : '已按备注重跑编码节点');
+    await refresh();
+  } catch (error) {
+    if (msg) msg.textContent = '请求失败：' + (error && error.message ? error.message : '网络错误');
+  }
+}
+
 async function previewRetryStep() {
+  if (codePreview.nodePreview) return previewNodeFeedback();
   const msg = $('#stepCodeMsg');
   const feedback = ($('#stepFeedback') && $('#stepFeedback').value || '').trim();
   if (!codePreview.nodeId) return;
@@ -2594,6 +2700,7 @@ async function previewRetryStep() {
 }
 
 async function previewSaveStep() {
+  if (codePreview.nodePreview) return;
   const msg = $('#stepCodeMsg');
   const edit = $('#stepCodeEdit');
   if (!codePreview.nodeId || !edit) return;
@@ -5318,6 +5425,9 @@ async function openDeliver(runId) {
     app.deliver = m;
     renderDeliver(m);
     await checkDeliverService();
+    if (m.ready && m.service_preview && !app.deliverServe) {
+      await startDeliverServe();
+    }
   } catch (e) {
     $('#deliverStage').innerHTML = '<div class="empty">加载成果失败：'
       + esc(e && e.message ? e.message : e) + '</div>';

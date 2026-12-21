@@ -916,6 +916,15 @@ def scoped_task(task: Dict[str, Any], contract: Optional[Dict[str, Any]],
         result["acceptance"] = [a.get("statement") for a in items]
         result["acceptance_sources"] = [a.get("acceptance_id") for a in items]
     scope = contract_task.get("test_scope") or {}
+    # 把该模块在契约里登记的公开入口一起交给测试生成器。此前只有 src 实际
+    # 实现代码能看到内部函数，实现前冻结测试只能猜名字，最容易把测试写成
+    # 对私有 handler 的假设。模块级 API 的公开入口是模块级契约的一部分。
+    module_id = str(contract_task.get("module_id") or "").strip().upper()
+    module = next((m for m in (contract.get("modules") or [])
+                   if str(m.get("module_id") or "").strip().upper() == module_id), None)
+    if module:
+        result["public_api"] = list(module.get("public_api") or [])
+        result["module_kind"] = str(module.get("kind") or "")
     files = [_norm(p) for p in (scope.get("allowed_test_files") or []) if _norm(p)]
     if files:
         result["files"] = files

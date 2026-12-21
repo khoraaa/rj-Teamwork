@@ -344,6 +344,37 @@ class BuildReportTest(unittest.TestCase):
         self.assertEqual(report["execution"]["kind"], "real")
         self.assertEqual(report["execution"]["executed_cases"], 2)
 
+    def test_spec_string_assertion_is_attributed_to_implementation(self):
+        task = {
+            "acceptance": [
+                "重复归还返回 HTTP 409，error 字段必须包含“已归还”"],
+            "files": ["tests/test_m4.py"],
+        }
+        detail = ("AssertionError: assert '已归还' in "
+                  "'该借阅记录已于 2024-02-03 归还，不能重复归还'")
+        cases = [{
+            "id": "t1", "case_id": "test_ac1", "acceptance_id": "AC-1",
+            "status": "failed", "file": "tests/test_m4.py",
+            "detail": detail, "traceback": detail, "owner": "",
+        }]
+        report = test_unit.build_report(task, cases)
+        self.assertEqual(report["failure_owner"], "implementation")
+        self.assertFalse(report.get("owner_uncertain"))
+        self.assertEqual(report["attribution"], "spec_assertion")
+        self.assertEqual(report["spec_assertion"]["expected"], "已归还")
+
+    def test_unspecified_string_assertion_stays_uncertain(self):
+        task = {"acceptance": ["创建成功"], "files": ["tests/test_m1.py"]}
+        detail = "AssertionError: assert '内部调试格式' in 'other'"
+        cases = [{
+            "id": "t1", "case_id": "test_ac1", "acceptance_id": "AC-1",
+            "status": "failed", "file": "tests/test_m1.py",
+            "detail": detail, "traceback": detail, "owner": "",
+        }]
+        report = test_unit.build_report(task, cases)
+        self.assertEqual(report["failure_owner"], "test")
+        self.assertTrue(report.get("owner_uncertain"))
+
     def test_mock_report_never_claims_runtime_verification(self):
         task = {"acceptance": ["创建"], "files": ["tests/test_m1.py"]}
         cases = [{"id": "t1", "case_id": "test_ac1_ok",
@@ -470,7 +501,7 @@ class TestModuleScopeAndFrozenRepair(unittest.TestCase):
         self.assertFalse(test_unit.is_entrypoint_failure_repairable(
             "FAILED_TEST", "AssertionError: 期望列表长度为 2，实际为 1"))
 
-    def test_frozen_entrypoint_failure_is_repaired_not_escalated(self):
+    def test_frozen_entrypoint_failure_goes_human_without_rewrite(self):
         engine = server.Engine()
         node = {
             "id": "N24", "kind": "verification", "task_id": "T20",
@@ -504,12 +535,12 @@ class TestModuleScopeAndFrozenRepair(unittest.TestCase):
             node, server.AgentResult.failure(
                 server.make_error("FAILED_TEST", failure),
                 output={"test_report": report, "output_tail": failure}))
-        self.assertEqual(node["status"], "PENDING")
-        self.assertEqual(node["test_phase"], "generate")
-        self.assertTrue(node.get("frozen_repair_pending"))
-        self.assertTrue(node.get("rework_context"))
+        self.assertEqual(node["status"], "WAITING_HUMAN")
+        self.assertEqual(node["test_phase"], "approved")
+        self.assertFalse(node.get("frozen_repair_pending"))
+        self.assertEqual(impl["status"], "SUCCESS")
 
-    def test_frozen_repair_pending_keeps_generate_phase_on_start(self):
+    def test_frozen_phase_is_forced_approved_on_start(self):
         engine = server.Engine()
         node = {
             "id": "N24", "type": "task", "kind": "verification", "role": "qa",
@@ -529,9 +560,9 @@ class TestModuleScopeAndFrozenRepair(unittest.TestCase):
         }
         engine._start_node(node)
         self.assertEqual(node["status"], "RUNNING")
-        self.assertEqual(node["test_phase"], "generate")
+        self.assertEqual(node["test_phase"], "approved")
 
-    def test_frozen_entrypoint_repair_bypasses_stale_circuit_counts(self):
+    def test_frozen_entrypoint_failure_still_respects_same_signature_circuit(self):
         engine = server.Engine()
         node = {
             "id": "N24", "kind": "verification", "task_id": "T20",
@@ -571,13 +602,13 @@ class TestModuleScopeAndFrozenRepair(unittest.TestCase):
             node, server.AgentResult.failure(
                 server.make_error("FAILED_TEST", failure),
                 output={"test_report": report, "output_tail": failure}))
-        self.assertEqual(node["status"], "PENDING")
-        self.assertEqual(node["test_phase"], "generate")
-        self.assertEqual(node.get("frozen_entrypoint_repairs"), 1)
-        self.assertEqual(node.get("test_gen_retries"), 0)
-        self.assertTrue(node.get("frozen_repair_pending"))
+        self.assertEqual(node["status"], "WAITING_HUMAN")
+        self.assertEqual(node["test_phase"], "approved")
+        self.assertFalse(node.get("frozen_repair_pending"))
+        self.assertEqual(node.get("failure_route", {}).get("reason"),
+                         "same_signature")
 
-    def test_repairable_frozen_test_rewrites_instead_of_human(self):
+    def test_repairable_frozen_test_goes_human_instead_of_rewrite(self):
         engine = server.Engine()
         node = {
             "id": "N35", "kind": "verification", "task_id": "T31",
@@ -612,9 +643,9 @@ class TestModuleScopeAndFrozenRepair(unittest.TestCase):
             node, server.AgentResult.failure(
                 server.make_error("FAILED_TEST", failure),
                 output={"test_report": report, "output_tail": failure}))
-        self.assertEqual(node["status"], "PENDING")
-        self.assertEqual(node["test_phase"], "generate")
-        self.assertTrue(node.get("frozen_repair_pending"))
+        self.assertEqual(node["status"], "WAITING_HUMAN")
+        self.assertEqual(node["test_phase"], "approved")
+        self.assertFalse(node.get("frozen_repair_pending"))
         self.assertEqual(impl["status"], "SUCCESS")
 
 

@@ -1531,6 +1531,58 @@ def failure_owner(detail, workspace=""):
     return ""
 
 
+_ASSERT_LITERAL_RE = re.compile(
+    r"""('(?:\\.|[^'\\])*')|("(?:\\.|[^"\\])*")""")
+
+
+def _assertion_literals(text):
+    """提取断言期望值中的字符串字面量（解码常见转义）。"""
+    values = []
+    for match in _ASSERT_LITERAL_RE.finditer(str(text or "")):
+        raw = match.group(1) or match.group(2) or ""
+        if len(raw) < 2:
+            continue
+        try:
+            value = ast.literal_eval(raw)
+        except (SyntaxError, ValueError):
+            value = raw[1:-1]
+        if len(value.strip()) >= 2:
+            values.append(value)
+    return values
+
+
+def _spec_string_assertion(failed_cases, task):
+    """失败断言是否在比较“规格条款里明确要求出现的字符串”。
+
+    典型现场：`AssertionError: assert '已归还' in '该借阅记录已于 ... 归还'`。
+    这种断言只有测试帧，按 traceback 会被判成归属不明；但期望字符串逐字
+    出现在验收条款里，说明测试是在检查业务输出，失败根因是实现没满足规格。
+    这类失败应归因实现并回退编码，不能反复重写正确的冻结测试。
+
+    只检查断言行比较符左侧的期望值，且字面量必须出现在本任务的验收条款中，
+    避免把测试自己构造 fixture 的普通断言也误判成实现缺陷。
+    """
+    criteria = [str(item.get("text") or "")
+                for item in acceptance_spec(task or {})]
+    if not criteria:
+        return ""
+    spec_text = "\n".join(criteria)
+    for case in failed_cases or []:
+        if not isinstance(case, dict):
+            continue
+        blob = "%s\n%s" % (case.get("detail") or "", case.get("traceback") or "")
+        for line in blob.splitlines():
+            if not re.search(r"(?:^|\bE\s+)assert\b|AssertionError", line):
+                continue
+            match = re.search(
+                r"assert\s+(.+?)\s*(?:==|!=|\bin\b|\bnot in\b)\s*", line)
+            expected_part = match.group(1) if match else line
+            for value in _assertion_literals(expected_part):
+                if value in spec_text:
+                    return value
+    return ""
+
+
 def _xml_cases(path, workspace=""):
     if not os.path.isfile(path):
         return []
@@ -1666,9 +1718,17 @@ def build_report(task, cases, collect_errors=0, error_code="", extra=None):
     failed = [item for item in cases if item.get("status") == "failed"]
     if failed:
         owners = [item.get("owner") for item in failed if item.get("owner")]
+        spec_literal = _spec_string_assertion(failed, task)
         # 只要有一条失败能定位到实现，就按实现缺陷处理，避免“实现 bug 反复重写测试”。
         if "implementation" in owners:
             payload["failure_owner"] = "implementation"
+        elif spec_literal:
+            # 断言在检查验收条款明确要求的字符串（只有测试帧、没有 src 帧）。
+            # 这是规格驱动的行为断言，归因实现，避免 owner_uncertain 直接转人工。
+            payload["failure_owner"] = "implementation"
+            payload["owner_uncertain"] = False
+            payload["attribution"] = "spec_assertion"
+            payload["spec_assertion"] = {"expected": spec_literal}
         else:
             # 归属不明时按测试缺陷处理，先重写测试，避免实现节点被空转回退；
             # 连续 3 次测试自愈仍失败后转人工。
@@ -2848,6 +2908,102 @@ def _design_docs_context(workspace, task, limit=6000):
             total += len(text) + len(name) + 20
             break
     return "\n\n".join(blocks)
+
+
+def _design_interface_manifest(workspace, task, limit=3200):
+    """从设计文档的 JSON 契约里提取本模块的公开接口清单。
+
+    测试生成器此前只能看到“当前实现里的函数”或自己猜内部 handler 名。
+    实现前冻结测试时还没有实现可看，最终测试又必须使用规格明确声明的入口。
+    这里把设计文档里已声明的 HTTP 路由、公开函数签名和模块契约 public_api
+    汇总成一份确定清单，供 TestGenAgent 直接引用。
+    """
+    root = os.path.abspath(workspace)
+    task = task or {}
+    doc_dir = os.path.join(root, "docs")
+    if not os.path.isdir(doc_dir):
+        return ""
+    try:
+        docs = sorted(name for name in os.listdir(doc_dir)
+                      if re.match(r"design.*\.md$", name, re.I))
+    except OSError:
+        return ""
+    module_id = str(task.get("module_id") or "").strip().lower()
+    whole_project = module_id in ("", "app", "int")
+    if not whole_project:
+        pattern = re.compile(r"(?:^|[-_])%s(?:[-_.]|$)" % re.escape(module_id))
+        docs = [name for name in docs if pattern.search(name.lower()) or
+                module_id in _read_text(os.path.join(doc_dir, name)).lower()[:4000]]
+    lines = []
+    seen = set()
+    public_api = [str(item).strip() for item in (task.get("public_api") or [])
+                  if str(item).strip()]
+    if public_api:
+        lines.append("契约登记的模块公开入口（必须优先使用）：")
+        lines.extend("- " + item for item in public_api)
+    blocks_total = 0
+    for name in docs:
+        text = _read_text(os.path.join(doc_dir, name))
+        for match in re.finditer(r"```json\s*(\{.*?\})\s*```", text, re.S):
+            try:
+                data = json.loads(match.group(1))
+            except (ValueError, TypeError):
+                continue
+            if not isinstance(data, dict):
+                continue
+            endpoints = data.get("endpoints") or data.get("interfaces") or []
+            if isinstance(endpoints, dict):
+                endpoints = list(endpoints.values())
+            if not isinstance(endpoints, list):
+                continue
+            for item in endpoints:
+                if not isinstance(item, dict):
+                    continue
+                method = str(item.get("method") or "").strip().upper()
+                path = str(item.get("path") or "").strip()
+                signature = str(item.get("signature") or "").strip()
+                name_text = str(item.get("name") or item.get("id") or "").strip()
+                if method and path:
+                    key = "http " + method + " " + path
+                    text_line = "%s %s" % (method, path)
+                elif signature:
+                    key = "sig " + signature
+                    text_line = signature
+                elif name_text:
+                    key = "name " + name_text
+                    text_line = name_text
+                else:
+                    continue
+                if key in seen:
+                    continue
+                seen.add(key)
+                detail = []
+                if name_text and name_text not in text_line:
+                    detail.append(name_text)
+                kind = str(item.get("kind") or "").strip()
+                if kind:
+                    detail.append(kind)
+                summary = str(item.get("summary") or "").strip()
+                if summary:
+                    detail.append(summary[:80])
+                lines.append("- %s（%s；来源 docs/%s）" % (
+                    text_line, "；".join(detail) or "设计契约", name))
+                blocks_total += 1
+                if blocks_total >= 28:
+                    break
+            if blocks_total >= 28:
+                break
+        if blocks_total >= 28:
+            break
+    if not lines:
+        return ""
+    lines.insert(0, "【设计公开接口清单（只能用清单内入口，禁止猜内部 handler 名）】")
+    while len("\n".join(lines)) > limit and lines:
+        lines.pop()
+    if len(lines) > 11:
+        lines = lines[:11]
+        lines.append("- …（清单过长已截断，请用 read_file 读取设计文档核对）")
+    return "\n".join(lines)
 
 
 def _business_context(workspace, limit=None, priority_files=None):
@@ -4383,6 +4539,8 @@ class TestGenAgent:
             self.workspace, limit=code_limit, priority_files=priority_files)
         design_docs = _design_docs_context(
             self.workspace, task, limit=4500 if step_mode else 7000)
+        interface_manifest = _design_interface_manifest(
+            self.workspace, task, limit=2600 if step_mode else 3600)
         node_test = (str(task.get("test_runner") or "").lower() == "node"
                      or any(str(path).lower().endswith((".test.js", ".test.mjs",
                                                        ".spec.js", ".spec.mjs"))
@@ -4429,6 +4587,8 @@ class TestGenAgent:
                     design_docs,
                     "",
                 ])
+            if interface_manifest:
+                lines.extend([interface_manifest, ""])
             lines.append("【验收条件】")
             lines.extend("- %s：%s（出处：%s）" %
                          (item["id"], item["text"], item["source"])
@@ -4465,6 +4625,8 @@ class TestGenAgent:
                 design_docs,
                 "",
             ])
+        if interface_manifest:
+            lines.extend([interface_manifest, ""])
         lines.append("【验收条件（AC）全文】")
         lines.extend("- %s：%s（出处：%s）" % (item["id"], item["text"], item["source"])
                      for item in criteria)
@@ -4483,8 +4645,10 @@ class TestGenAgent:
                 "例如不得臆造 src/m6/app.py、src/m1/app.py 之类入口。",
                 "3. 本模块没有 Python 实现文件时，不要 import src.mX.* 或 src.api.mX.*；"
                 "按设计文档验证本模块真实交付的文件（例如 JS/CSS 源码或契约声明的入口）。",
-                "4. 不得在测试文件里自建 Flask/WSGI 应用、路由或存储来冒充产品入口"
-                "（与第 25 条一致）；产品入口不存在时应让测试真实失败。",
+                "4. 不得在测试文件里自建路由、处理逻辑或存储来冒充产品入口"
+                "（与第 25 条一致）；但用 `Flask(__name__)` 建空应用并调用本模块"
+                "契约公开的 `register_routes(app, db_path=None)`，再用 test_client 请求"
+                "设计文档声明的路由，是允许的模块级黑盒调用方式。",
             ])
         test_scope = task.get("test_scope") or {}
         if isinstance(test_scope, dict) and test_scope:
@@ -4507,6 +4671,25 @@ class TestGenAgent:
                     "类或 handler。若确实需要启动完整应用，说明该用例属于集成/端到端任务，"
                     "当前模块级测试必须按模块公开入口重写。")
             lines.extend(scope_lines)
+        lines.extend([
+            "",
+            "【公开接口清单与调用方式（强制）】",
+            "上面的“契约公开入口”“设计公开接口清单”“真实公开接口”是唯一允许的调用面；"
+            "接口清单里没有的函数名、handler 名、模块路径一律不得猜测或引用。",
+            "1. may_start_server=true 时：优先用规格/契约给出的启动命令启动真实产品服务，"
+            "用随机端口发真实 HTTP 请求验证，不得用 test_client 或假服务替代。",
+            "2. 模块级测试（may_start_server=false）且设计清单里有 HTTP 路由时："
+            "必须只 import 本模块实现文件，调用契约公开入口 "
+            "`register_routes(app, db_path=None)` 把真实路由注册到 `Flask(__name__)` 上，"
+            "再用 app.test_client() 请求设计文档声明的路由；不得写 @app.route、"
+            "do_GET/do_POST、路由分发或任何业务逻辑。这是模块级黑盒验证，不是伪造产品。",
+            "3. 没有 register_routes 时：只能调用上面明确列出的公开函数/类签名；"
+            "例如前端函数必须按清单里的确切函数名和参数调用。",
+            "4. 禁止尝试 patch_todo/update_todo/update_todo_status 这类未在清单出现的名字，"
+            "也不能用 getattr 扫描模块猜可调用对象；导入/调用不存在的公开入口应让测试"
+            "按真实 ImportError/AttributeError 失败，而不是改成内部实现或跳过。",
+            "5. 实现前冻结测试必须按本清单写接口调用，不能等实现出现后再改接口假设。",
+        ])
         pre_impl = bool(task.get("testgen_only"))
         if pre_impl:
             lines.extend([
@@ -4604,10 +4787,13 @@ class TestGenAgent:
             "禁止在测试文件里实现路由分发、字段校验、CRUD、存储更新等业务逻辑，"
             "禁止定义 _apply_put/_handle_post/_route_* 之类 helper 来伪造请求-响应，"
             "再断言自己造出来的状态码和响应体；这类测试即使全绿也不证明产品行为。"
-            "如果产品没有实现该入口，应让测试真实调用并失败，而不是在测试里补实现。",
+            "如果产品没有实现该入口，应让测试真实调用并失败，而不是在测试里补实现。"
+            "模块级测试允许 Flask(__name__) + 契约公开的 register_routes + test_client，"
+            "但不得自己写 @app.route 或业务逻辑。",
             "26. 不得假设被测模块暴露 app/client/create_app/TestClient；只有【真实公开接口】"
-            "或设计文档明确列出这些名字时才可使用。否则按真实公开函数、类或 handler 调用，"
-            "并用返回的状态码与响应体验证验收语义。",
+            "、【契约公开入口】、【设计公开接口清单】或设计文档明确列出这些名字时才可使用。"
+            "模块级 HTTP 测试按上一条用 Flask(__name__) 挂载 register_routes 后的 test_client；"
+            "否则按真实公开函数、类或契约 handler 调用，并用返回值验证验收语义。",
             "27. 如果任务实现文件清单不包含 start.sh、app 入口或可运行服务脚本，测试不得要求"
             "这些不存在的一键启动入口；应先按模块真实公开入口验证。系统启动/页面级联调由"
             "集成验收任务覆盖。",

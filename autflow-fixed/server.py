@@ -2423,20 +2423,123 @@ def _deliverable_layout(ws_dir, files):
         kind, entry = "web", web_entry
     else:
         kind, entry = "other", ""
+    service_preview = False
+    if entry and kind in ("python", "node"):
+        try:
+            with open(os.path.join(ws_dir, entry), encoding="utf-8", errors="ignore") as fh:
+                source = fh.read(200000)
+            service_preview = any(token in source for token in (
+                "serve_forever(", "HTTPServer", "ThreadingHTTPServer",
+                "Flask(", "FastAPI(", "uvicorn.run", "app.run(",
+                "http.createServer(", ".listen(",
+            ))
+        except OSError:
+            service_preview = False
     return {
         "kind": kind, "entry": entry, "web_entry": web_entry,
         "python_entry": py_entry, "node_entry": node_entry,
+        "service_preview": service_preview,
         "readme": readme, "readme_text": readme_text, "commands": commands,
     }
 
 
-def _deliverable_tests(nodes):
+def _deliverable_contract_acceptance(nodes, contract, manual_pending):
+    """按契约的 verified_by_task_id 汇总验收，避免重复统计整模块 acceptance 清单。"""
+    items = contract.get("acceptance") if isinstance(contract, dict) else []
+    if not isinstance(items, list) or not items:
+        return []
+    node_by_task = {}
+    for node in nodes or []:
+        if isinstance(node, dict) and node.get("task_id"):
+            node_by_task[str(node.get("task_id"))] = node
+    task_by_id = {}
+    for task in (contract.get("tasks") or []):
+        if isinstance(task, dict) and task.get("task_id"):
+            task_by_id[str(task.get("task_id"))] = task
+    manual_ids = {str(item.get("acceptance_id") or "")
+                  for item in (manual_pending or [])}
+    rows = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        aid = str(item.get("acceptance_id") or "").strip()
+        if not aid:
+            continue
+        vid = str(item.get("verified_by_task_id") or "").strip()
+        node = node_by_task.get(vid) or {}
+        task = task_by_id.get(vid) or {}
+        report = node.get("test_report") if isinstance(node.get("test_report"), dict) else {}
+        cases = report.get("cases") if isinstance(report.get("cases"), list) else []
+        ids = task.get("acceptance_ids") if isinstance(task.get("acceptance_ids"), list) else []
+        labels = {aid}
+        try:
+            labels.add("AC-%d" % (ids.index(aid) + 1))
+        except ValueError:
+            pass
+        relevant = [
+            c for c in cases
+            if isinstance(c, dict)
+            and str(c.get("acceptance_id") or "").strip() in labels
+        ]
+        row = {"passed": 0, "failed": 0, "skipped": 0, "manual": 0}
+        for case in relevant:
+            status = str(case.get("status") or "").lower()
+            if status == "passed":
+                row["passed"] += 1
+            elif status == "skipped":
+                if test_unit.is_manual_verification_case(case):
+                    row["manual"] += 1
+                else:
+                    row["skipped"] += 1
+            else:
+                row["failed"] += 1
+        if relevant:
+            if row["failed"]:
+                state = "failed"
+            elif row["passed"]:
+                state = "passed"
+            elif row["manual"]:
+                state = "manual"
+            else:
+                state = "skipped"
+        else:
+            # 集成任务没有逐条用例明细，只有最终全量测试汇总；
+            # 成功且全量通过时，视为该任务负责的验收集成条款已通过。
+            output = node.get("output") if isinstance(node.get("output"), dict) else {}
+            out_total = int(output.get("total") or 0)
+            out_passed = int(output.get("passed") or 0)
+            if (out_total > 0 and out_passed >= out_total
+                    and str(node.get("status") or "").upper() == "SUCCESS"):
+                state = "passed"
+                row["passed"] = 1
+            elif item.get("manual") or aid in manual_ids:
+                state = "manual"
+                row["manual"] = 1
+            else:
+                state = "missing"
+        rows.append({
+            "node_id": node.get("id") or vid,
+            "node": node.get("name") or vid or node.get("id"),
+            "id": aid,
+            "text": str(item.get("statement") or item.get("text") or ""),
+            "status": state,
+            "passed": row["passed"], "failed": row["failed"],
+            "skipped": row["skipped"], "manual": row["manual"],
+        })
+    return rows
+
+
+def _deliverable_tests(nodes, contract=None):
     """汇总测试节点、验收条款覆盖情况与总数，供成果展示页使用。"""
     tests = []
     acceptance = []
     totals = {"passed": 0, "failed": 0, "skipped": 0, "collect_errors": 0,
               "manual_pending": 0, "nodes": 0}
     all_manual_pending = []
+    contract_acceptance = (
+        isinstance(contract, dict) and isinstance(contract.get("acceptance"), list)
+        and bool(contract.get("acceptance"))
+    )
     for node in nodes or []:
         if not isinstance(node, dict):
             continue
@@ -2446,6 +2549,10 @@ def _deliverable_tests(nodes):
             continue
         summary = report.get("summary") if isinstance(report.get("summary"), dict) else {}
         cases = report.get("cases") if isinstance(report.get("cases"), list) else []
+        execution = report.get("execution") if isinstance(report.get("execution"), dict) else {}
+        if execution.get("real_tests") is False and not cases:
+            # 验收测试冻结只做范围检查，不执行用例；旧 collect_errors 不是测试失败。
+            continue
         p = int(summary.get("passed") or 0)
         f = int(summary.get("failed") or 0)
         s = int(summary.get("skipped") or 0)
@@ -2511,6 +2618,8 @@ def _deliverable_tests(nodes):
                 for c in cases if isinstance(c, dict)
             ],
         })
+        if contract_acceptance:
+            continue
         per = {}
         for case in cases:
             if not isinstance(case, dict):
@@ -2549,6 +2658,9 @@ def _deliverable_tests(nodes):
                 "passed": row["passed"], "failed": row["failed"],
                 "skipped": row["skipped"], "manual": row.get("manual", 0),
             })
+    if contract_acceptance:
+        acceptance = _deliverable_contract_acceptance(
+            nodes, contract, all_manual_pending)
     return tests, acceptance, totals, all_manual_pending
 
 
@@ -2564,7 +2676,15 @@ def _deliverable_manifest(run_id, ws_dir, run_obj, nodes):
             continue
         file_rows.append({"path": rel, "name": rel.rsplit("/", 1)[-1],
                           "size": size, "ext": os.path.splitext(rel)[1].lower()})
-    tests, acceptance, totals, manual_pending = _deliverable_tests(nodes)
+    contract = (run_obj or {}).get("contract")
+    if not isinstance(contract, dict):
+        try:
+            with open(os.path.join(ws_dir, ".autflow", "contract.json"),
+                      encoding="utf-8") as fh:
+                contract = json.load(fh)
+        except (OSError, ValueError):
+            contract = None
+    tests, acceptance, totals, manual_pending = _deliverable_tests(nodes, contract)
     status = str((run_obj or {}).get("status") or "")
     failed_tests = int(totals.get("failed") or 0) + int(totals.get("collect_errors") or 0)
     missing_acceptance = sum(1 for item in acceptance
@@ -2598,6 +2718,7 @@ def _deliverable_manifest(run_id, ws_dir, run_obj, nodes):
         "web_entry": layout["web_entry"], "python_entry": layout["python_entry"],
         "node_entry": layout["node_entry"],
         "node_available": bool(shutil.which("node")),
+        "service_preview": bool(layout.get("service_preview")),
         "preview_url": preview_url,
         "download_url": "/api/runs/%s/download" % run_id,
         "execute_url": "/api/runs/%s/execute" % run_id,
@@ -2990,22 +3111,27 @@ def _fix_future_import_order(code):
     return "\n".join(kept[:before] + futures + [""] + kept[before:])
 
 
+_DSML_CONTROL_TAG = re.compile(
+    r"</?(?:final_answer|final|br|parameter|function|tool_call|invoke)"
+    r"(?:\s[^<>]*)?>", re.I)
+
+
 def _strip_dsml_control_tags(code):
-    """移除偶发漏进正文的 DSML 控制标签行；普通代码行保持原样。"""
+    """移除偶发漏进正文的 DSML 控制标签行；普通代码行保持原样。
+
+    模型偶尔把工具调用的包装标签写进文件正文：早期只处理 final/final_answer，
+    实际还出现过 </final> 与 <parameter>，导致语法门报“第 N 行 invalid syntax”
+    并在同一输出上反复失败。所有已知标签统一在这里按行剥离。
+    """
     if not isinstance(code, str):
         return code
     drop_tokens = ("\uff5cDSML\uff5c",
                    "\uff5cend▁of▁sentence\uff5c")
-    tags = tuple(chr(60) + tag + chr(62) for tag in (
-        "/final_answer", "final_answer", "/final", "final",
-        "/br", "br"))
     out = []
     for line in code.splitlines():
         if any(token in line for token in drop_tokens):
             continue
-        cleaned = line
-        for tag in tags:
-            cleaned = cleaned.replace(tag, "")
+        cleaned = _DSML_CONTROL_TAG.sub("", line)
         if line.strip() and not cleaned.strip():
             continue
         out.append(cleaned)
@@ -4019,6 +4145,9 @@ AGENT_ERR = {
     "E-NETWORK": {"category": "network", "label": "网络/服务", "retryable": True},
     "E-QUOTA":   {"category": "quota",   "label": "模型额度", "retryable": False},
     "E-AGENT":   {"category": "agent",   "label": "执行器",   "retryable": False},
+    # 模型只读/只分析，没实际改动任务目标文件：通常是上下文或循环问题，
+    # 带工具调用摘要做一次自动重试，而不是直接转人工。
+    "E-NOWRITE": {"category": "agent",   "label": "未产生有效写入", "retryable": True},
     # 同一上下文连续重跑拿到逐字相同的输出：不是暂时性故障，重试只会重复失败
     "E-STALL":   {"category": "stall",   "label": "重试无变化", "retryable": False},
     # 阶段 3 测试单元的稳定分级；这些错误都由测试单元逻辑决定回退目标。
@@ -4457,6 +4586,7 @@ class RunStateStore:
                         except OSError:
                             pass
                 os.replace(tmp, self.path)
+                self._prune_temp_files()
             finally:
                 for stale in (tmp, backup_tmp):
                     try:
@@ -4464,19 +4594,78 @@ class RunStateStore:
                     except OSError:
                         pass
 
+    def _temp_candidates(self):
+        """列出本状态文件遗留的写入中间文件，最新的在前。"""
+        folder = os.path.dirname(self.path) or "."
+        base = os.path.basename(self.path) + "."
+        found = []
+        try:
+            for name in os.listdir(folder):
+                if not (name.startswith(base) and name.endswith(".tmp")):
+                    continue
+                if name.startswith(base + "bak."):
+                    continue
+                full = os.path.join(folder, name)
+                try:
+                    found.append((os.path.getmtime(full), full))
+                except OSError:
+                    continue
+        except OSError:
+            return []
+        found.sort(reverse=True)
+        return [item[1] for item in found]
+
+    def _prune_temp_files(self, keep="", max_age=3600.0):
+        """删除超过 max_age 秒的遗留中间文件；keep 指向正在恢复/刚被替换的文件。"""
+        cutoff = time.time() - max_age
+        for full in self._temp_candidates():
+            if full == keep:
+                continue
+            try:
+                if os.path.getmtime(full) >= cutoff:
+                    continue
+                os.remove(full)
+            except OSError:
+                pass
+
     def load(self):
         with self.lock:
-            for candidate in (self.path, self.path + ".bak"):
+            # 主文件正常时它就是已提交状态；主文件损坏/缺失时，先尝试最近的 .tmp，
+            # 再退回 .bak。save() 先 fsync 临时文件再 os.replace，所以一个可解析的
+            # .tmp 就是完整快照；之前 load() 完全忽略它们，导致崩溃后明明有最新数据
+            # 却从旧 .bak 恢复。
+            try:
+                with open(self.path, encoding="utf-8") as f:
+                    data = json.load(f)
+                return data
+            except Exception:
+                pass
+            for candidate in self._temp_candidates():
                 try:
                     with open(candidate, encoding="utf-8") as f:
-                        return json.load(f)
+                        data = json.load(f)
+                    if not isinstance(data, dict):
+                        continue
+                    # 把可解析的最新临时文件提升为主文件，后续 save 会继续维护 .bak。
+                    try:
+                        os.replace(candidate, self.path)
+                    except OSError:
+                        pass
+                    return data
                 except Exception:
                     continue
+            try:
+                with open(self.path + ".bak", encoding="utf-8") as f:
+                    data = json.load(f)
+                return data
+            except Exception:
+                pass
             return None
 
     def clear(self):
         with self.lock:
-            for candidate in (self.path, self.path + ".bak"):
+            for candidate in ([self.path, self.path + ".bak"]
+                              + self._temp_candidates()):
                 try:
                     os.remove(candidate)
                 except OSError:
@@ -5449,6 +5638,8 @@ class Engine:
         target["rework_context"] = ("人工要求从 %s 回到编码环节重试。\n%s"
                                     % (n.get("name") or n["id"], evidence)).strip()[:4000]
         target["message"] = "人工要求回到编码环节，等待重新编码"
+        target.pop("format_failure_signature", None)
+        target.pop("format_failure_count", None)
         target.setdefault("logs", []).append("↩ 人工要求回到编码环节，第 %d 轮" % rounds)
         self._set_status(target, "READY", target["message"])
         n["rework"] = {"note": note,
@@ -5512,6 +5703,9 @@ class Engine:
             if n.get("status") == "UNCERTAIN":
                 # 崩溃恢复后的“无变化”计数不代表模型真的重复失败；显式重试一次。
                 n["retry_unchanged"] = 0
+            # 人工重试可能刚换过模型/参数；格式熔断必须从这里重新计数。
+            n.pop("format_failure_signature", None)
+            n.pop("format_failure_count", None)
             signature = self._workspace_signature(n)
             changed = bool(signature) and signature != n.get("retry_signature")
             n["retry_signature"] = signature
@@ -5849,13 +6043,10 @@ class Engine:
         n.pop("exec_started", None)
         if n.get("kind") == "verification":
             task = self._task_of(n) or {}
-            if (task.get("test_frozen") and not task.get("testgen_only")
-                    and not n.get("frozen_repair_pending")):
+            if task.get("test_frozen") and not task.get("testgen_only"):
                 # 冻结测试任务只能执行已冻结的测试，不能进入 TestGenAgent 重新
                 # 生成并覆盖工作区里的冻结文件。旧运行恢复时也按任务定义纠正。
-                # 例外：已经进入“按真实接口重写并重新冻结”的修复轮时，
-                # 必须让 test_phase=generate 生效，否则修复分支会被这里覆盖回
-                # approved，导致每轮都重跑同一份坏测试直到熔断。
+                # 冻结后没有例外：测试入口猜错、测试自身错误都只能人工处理。
                 n["test_phase"] = "approved"
                 n["test_review"] = {
                     "status": "approved",
@@ -7605,26 +7796,6 @@ class Engine:
                     out = selftest.get("output") or {}
                     n["output"] = out
                     n["test_stage"] = out.get("test_stage") or n.get("test_stage")
-                    if n.get("frozen_repair_pending"):
-                        try:
-                            frozen = test_unit.freeze_test_files(
-                                self.run.get("workspace") or "",
-                                n.get("test_stage") or "", n)
-                            n["test_files"] = [item["path"] for item in frozen["files"]]
-                            n["frozen_tests"] = frozen["files"]
-                            n["frozen_repair_pending"] = False
-                            n["logs"].append(
-                                "✓ 修复后的冻结测试已重新登记：%s"
-                                % "、".join(item["path"] for item in frozen["files"]))
-                        except (OSError, ValueError) as exc:
-                            n["logs"].append("✗ 修复后的冻结测试重新登记失败：%s" % exc)
-                            message = "修复后的冻结测试重新登记失败：%s" % exc
-                            n["test_phase"] = "approved"
-                            n["gate"] = {"format": "pass", "compile": "skip",
-                                         "review": "fail", "human": "pending"}
-                            self._set_status(n, "WAITING_HUMAN", message)
-                            self.run["status"] = "WAITING_HUMAN"
-                            return
                     self._store_test_result(n, out)
                     n["test_review"] = {
                         "status": "auto",
@@ -8083,10 +8254,17 @@ class Engine:
         signature = test_unit.normalize_signature(
             report.get("failure_signature") or tail or reason, reason)
         diag = test_unit.diagnose_failure(code, tail, reason, report)
+        _task = self._task_of(n) or {}
+        # 冻结测试是只读契约。只有实现前、尚未冻结的测试生成任务还能按真实
+        # 接口重写；冻结后的任务无论入口猜错还是测试自身有错，都不自动重写。
+        frozen_locked = bool(_task.get("test_frozen")
+                             and not _task.get("testgen_only"))
         # 冻结验收测试如果是“猜错了公开入口/启动脚本”（例如测试假设模块暴露
         # app/client/create_app，而真实实现暴露 handler 或 create_api），属于
-        # 测试生成错误，按真实接口重写并重新冻结；不能永远卡在人工。
-        if (owner == "test" and not report.get("test_repairable")
+        # 测试生成错误，只在测试尚未冻结时按真实接口重写并重新冻结；不能
+        # 永远卡在人工，也不能在冻结后反复改测试制造死循环。
+        if (not frozen_locked and owner == "test"
+                and not report.get("test_repairable")
                 and test_unit.is_entrypoint_failure_repairable(
                     code, signature, "\n".join([tail, reason]))):
             report = dict(report)
@@ -8125,20 +8303,10 @@ class Engine:
             n["logs"].append("结构化报告：" + n["test_report_path"])
         self._emit("test.failed", n["id"], "%s：%s" % (code, signature))
 
-        _task = self._task_of(n) or {}
-        frozen_locked = bool(_task.get("test_frozen")
-                             and not _task.get("testgen_only")
-                             and not testgen_failure)
         owner_uncertain = bool(report.get("owner_uncertain"))
-        frozen_repairable = bool(
-            frozen_locked and owner == "test" and not owner_uncertain
-            and report.get("test_repairable")
-            and code in ("FAILED_TEST", "FAILED_IMPORT"))
-        entrypoint_repair = bool(
-            frozen_locked and owner == "test"
-            and code in ("FAILED_TEST", "FAILED_IMPORT")
-            and test_unit.is_entrypoint_failure_repairable(
-                code, signature, tail + "\n" + str(reason or "")))
+        # 冻结测试不再有任何自动重写路径；保留函数参数以兼容旧调用方。
+        frozen_repairable = False
+        entrypoint_repair = False
         rollback_target = self._rollback_target_for_failure(n, tail)
         rollback_limit = int(test_unit.DEFAULT_MAX_ROLLBACKS
                              if n.get("max_rollbacks") is None
@@ -8194,8 +8362,6 @@ class Engine:
                 n["test_gen_retries"] = int(decision["test_retries"])
             if decision.get("rollbacks") is not None:
                 n["rollback_count"] = int(decision["rollbacks"])
-            if decision.get("frozen_repairs") is not None:
-                n["frozen_entrypoint_repairs"] = int(decision["frozen_repairs"])
             n.pop("frozen_repair_pending", None)
             self._set_status(n, "WAITING_HUMAN",
                              message if reason_code != "environment"
@@ -8211,34 +8377,8 @@ class Engine:
             return
 
         if decision.get("action") == "test_rewrite":
-            if decision.get("reason") == "entrypoint":
-                repairs = int(decision.get("frozen_repairs") or 0)
-                n["frozen_entrypoint_repairs"] = repairs
-                n["test_gen_retries"] = 0
-                n["frozen_repair_pending"] = True
-                n["rework_context"] = tail
-                n.pop("step_resume", None)
-                n.pop("step_fail_step", None)
-                n["test_phase"] = "generate"
-                n["test_stage"] = ""
-                n["test_review"] = {
-                    "status": "retry", "comment": signature,
-                    "at": round(self.run.get("elapsed") or 0, 2),
-                }
-                n["logs"].append(
-                    "↻ 冻结测试入口假设与真实接口不一致（%s），按真实接口重写并"
-                    "重新冻结（%d/2）" % (signature, repairs))
-                self._set_status(n, "PENDING",
-                                 "等待按真实接口重写并重新冻结测试")
-                self._emit("test.rework", n["id"],
-                           "冻结测试入口假设不匹配，按真实接口重写测试")
-                return
             retries = int(decision.get("test_retries") or 0)
             n["test_gen_retries"] = retries
-            if decision.get("frozen_repair") or frozen_repairable:
-                n["frozen_repair_pending"] = True
-                n["logs"].append("↻ 冻结测试自身引用错误（%s），允许按模块边界"
-                                 "修复测试并重新冻结" % signature)
             n["rework_context"] = tail
             n.setdefault("test_gen_history", []).append({
                 "count": retries,
@@ -8411,24 +8551,109 @@ class Engine:
         self._record_code_candidate(n)
         if self._review_required(n):
             self._open_review(n)
-            if self._auto_approve_review(n):
-                # 放宽档：AI 已经给出"通过"结论时不再让人点一次，
-                # 只有 warn/fail 才真正停下来等人工拍板。
-                n["logs"].append("→ AI 评审通过，自动放行（review_auto_approve）")
-                self.approve_review(n["id"], comment="AI 评审通过，自动放行",
-                                    by="自动审核")
+            self._auto_resolve_review(n)
 
-    def _auto_approve_review(self, n):
-        """review_auto_approve 开关（默认开）：AI 评审 verdict=pass 时自动通过。"""
+    def _review_auto_approve_setting(self):
         try:
             data = getattr(SETTINGS, "data", {}) or {}
-            enabled = bool(data.get("review_auto_approve", True))
+            return bool(data.get("review_auto_approve", True))
         except Exception:
-            enabled = True
-        if not enabled or not self._is_code_review_node(n):
+            return True
+
+    def _auto_approve_review(self, n):
+        """评审通过时是否自动放行（保留给 per_feature 档的宽松开关）。"""
+        if not self._review_auto_approve_setting() or not self._is_code_review_node(n):
             return False
         report = n.get("ai_report") or {}
         return str(report.get("verdict") or "").lower() == "pass"
+
+    def _auto_review_full(self):
+        """当前运行是否允许 AI 评审节点无人值守裁决。
+
+        per_feature/step 是人工审核语义，warn/fail 必须停到人；off/risk/auto
+        是无人审核语义，评审节点也应由 AI 结论自动放行或自动返工。
+        """
+        policy = (self.run.get("review_policy") or "off").strip().lower()
+        return policy in ("off", "risk", "auto")
+
+    def _auto_review_rounds(self):
+        try:
+            data = getattr(SETTINGS, "data", {}) or {}
+            return max(0, int(data.get("review_auto_max_rounds", 2)))
+        except Exception:
+            return 2
+
+    def _review_has_critical(self, report):
+        report = report or {}
+        static = report.get("static") or {}
+        if int(static.get("syntax_errors") or 0):
+            return True
+        return any(str(item.get("severity") or "").lower() == "critical"
+                   for item in (report.get("findings") or [])
+                   if isinstance(item, dict))
+
+    def _auto_resolve_review(self, n):
+        """自动处理 AI 评审结论，避免全流程卡在 WAITING_REVIEW。
+
+        pass 一律自动通过；off/risk/auto 档下，warn 达到阈值且无 critical 也通过，
+        warn 低分或 fail 先自动退回实现重写（最多 review_auto_max_rounds 轮），
+        到达上限后按 review_auto_accept_unresolved（默认开）带风险放行并留痕，
+        否则停下等人工。per_feature/step 档仍只有 pass 自动放行。
+        """
+        if not self._is_code_review_node(n) or not self._review_auto_approve_setting():
+            return False
+        report = n.get("ai_report") or {}
+        if not report:
+            return False
+        verdict = str(report.get("verdict") or "").lower()
+        if verdict == "pass":
+            ok, _ = self.approve_review(
+                n["id"], comment="AI 评审通过，自动放行", by="自动审核")
+            if ok:
+                n["logs"].append("→ AI 评审通过，自动放行（review_auto_approve）")
+            return ok
+        if not self._auto_review_full():
+            return False
+        try:
+            data = getattr(SETTINGS, "data", {}) or {}
+            min_score = int(data.get("review_auto_min_score", 70))
+            accept_unresolved = bool(data.get("review_auto_accept_unresolved", True))
+        except Exception:
+            min_score, accept_unresolved = 70, True
+        score = int(report.get("score") or 0)
+        critical = self._review_has_critical(report)
+        if verdict == "warn" and score >= min_score and not critical:
+            ok, _ = self.approve_review(
+                n["id"], comment="AI 评审 warn（%d 分）达到自动通过阈值，自动放行" % score,
+                by="自动审核")
+            if ok:
+                n["logs"].append("→ AI 评审 warn（%d 分）达到阈值且无 critical，自动放行" % score)
+            return ok
+        rounds = int(n.get("auto_review_rounds") or 0)
+        limit = self._auto_review_rounds()
+        target = self._default_return_target(n)
+        reason = review_agent.digest(report, 4) or ("AI 评审结论 %s" % verdict)
+        if rounds < limit and target and target != n["id"]:
+            n["auto_review_rounds"] = rounds + 1
+            ok, _ = self.return_review(
+                n["id"], target, reason, by="自动审核")
+            if ok:
+                n["logs"].append(
+                    "→ AI 评审 %s（%d 分），自动退回 %s 重写（第 %d/%d 轮）"
+                    % (verdict, score, target, rounds + 1, limit))
+                return ok
+            n["auto_review_rounds"] = rounds
+        if accept_unresolved:
+            n["auto_review_risk_accepted"] = True
+            n["logs"].append(
+                "⚠ AI 评审 %s（%d 分）已自动返工，仍未达到通过线；"
+                "自动审核按配置带风险放行，请人工复核" % (verdict, score))
+            ok, _ = self.approve_review(
+                n["id"],
+                comment="自动审核：AI 仍判 %s（%d 分），带风险放行" % (verdict, score),
+                by="自动审核（风险放行）")
+            return ok
+        return False
 
     def _clear_failure_state(self, n):
         """节点成功后清掉失败现场与自动修复计数。
@@ -8442,6 +8667,8 @@ class Engine:
         n.pop("step_fail_step", None)
         n.pop("frozen_repair_pending", None)
         n.pop("retry_signature", None)
+        n.pop("format_failure_signature", None)
+        n.pop("format_failure_count", None)
         n["rework"] = {}
         n["diagnosis"] = {}
         n["failure_route"] = {}
@@ -8871,7 +9098,7 @@ class Engine:
         if self._is_code_review_node(n):
             return bool(n.get("ai_report")) and self._ai_review_policy() != "off"
         policy = (self.run.get("review_policy") or "off").strip().lower()
-        if policy == "off":
+        if policy in ("off", "auto"):
             return False
         if n.get("type") != "agent":
             return False
@@ -9603,6 +9830,39 @@ class Engine:
         reason = error.get("reason", "")
         n["message"] = "%s：%s" % (label, reason)
         self._set_status(n, "FAILED", n["message"])
+
+        if code == "E-FORMAT":
+            # 同一格式错误连续出现时，重试只是把同一段脏输出再送一遍。
+            # 先把行号归一化，再按“错误码+错误正文”做同签名熔断；人工换模型或
+            # 调整输出后重试会清掉计数（见 _manual_retry/_clear_failure_state）。
+            normalized = re.sub(r"第\s*\d+\s*行", "第N行", reason)
+            normalized = re.sub(r"\s+", " ", normalized).strip()
+            format_signature = ("E-FORMAT|" + normalized)[:320]
+            same_count = int(n.get("format_failure_count") or 0) + 1
+            if n.get("format_failure_signature") != format_signature:
+                same_count = 1
+            n["format_failure_signature"] = format_signature
+            n["format_failure_count"] = same_count
+            if same_count >= 2:
+                n["failure_route"] = {
+                    "action": "human",
+                    "reason": "same_signature",
+                    "owner": "agent",
+                    "category": "AGENT_ERROR",
+                    "signature": format_signature,
+                    "same_count": same_count,
+                    "message": "同一格式错误连续出现，停止自动重试",
+                    "at": round(self.run.get("elapsed") or 0, 2),
+                }
+                n["retry_count"] = int(n.get("retry_count") or 0)
+                self._set_status(
+                    n, "WAITING_HUMAN",
+                    "同一格式错误连续 %d 次（%s），已熔断并转人工；请换模型或检查输出"
+                    % (same_count, format_signature[:160]))
+                self.run["status"] = "WAITING_HUMAN"
+                self._emit("human.escalated", n["id"],
+                           "同一格式错误连续出现，已停止自动重试并转人工")
+                return
 
         if self._controlled_rollback(n, error, failure_output):
             return
