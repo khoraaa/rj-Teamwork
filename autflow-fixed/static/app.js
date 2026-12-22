@@ -1913,6 +1913,16 @@ function approvalReviewHTML(n) {
       <button type="button" class="btn sm ghost approval-check-detail"
         onclick="openApprovalChecklistDetail('${esc(n.id)}',${i})">查看细节</button></li>`).join('')}</ul>`;
   const isRequirementReview = /需求|任务/.test(String(n.name || ''));
+  const isContractReview = !!n.contract_gate;
+  const contractBlock = isContractReview
+    ? `<details class="approval-task-list" open>
+        <summary>项目冻结契约${n.contract_hash ? ' · ' + esc(String(n.contract_hash).slice(0, 12)) : ''}</summary>
+        <div class="approval-review-note" style="white-space:pre-wrap">${esc(n.contract_summary || '未提供契约摘要')}</div>
+      </details>`
+    : '';
+  const actionNote = isContractReview
+    ? '通过后 PRD/验收/设计/测试/编码才会启动；退回将终止本次运行，请修改规格或契约后重新规划。'
+    : '请结合以上检查项和前置结果决定通过或退回；退回时请填写具体修改意见。';
   let taskList = '';
   if (isRequirementReview) {
     const tasks = taskRows();
@@ -1959,11 +1969,12 @@ function approvalReviewHTML(n) {
   return `<div class="approval-review">
     <div class="approval-review-label">本次需要你核对</div>
     ${checklist}
+    ${contractBlock}
     ${taskList}
     ${testExecutorNote}
     <div class="approval-review-label">前置审核依据</div>
     ${evidenceHTML}
-    <div class="approval-review-note">请结合以上检查项和前置结果决定通过或退回；退回时请填写具体修改意见。</div>
+    <div class="approval-review-note">${esc(actionNote)}</div>
   </div>`;
 }
 
@@ -3718,10 +3729,20 @@ function syncSpecButtons() {
   const p = $('#btnSpecPlan');
   if (p) {
     p.textContent = app.preview ? '就按这个编排' : '分解并编排';
-    p.disabled = busy;
-    p.title = app.preview
-      ? '把预览的这张图保存成草稿（可编辑、可发布）'
-      : '按已保存的规格和当前模板生成 DAG 草稿';
+    const spec = (app.specs || []).find(s => s.id === app.specId) || {};
+    const reqStatus = spec.requirements_status || '';
+    const needsReview = !!reqStatus && reqStatus !== 'frozen';
+    const previewBlocked = !!(app.preview
+      && (app.preview.contract_problems || []).length);
+    p.disabled = busy || (!app.preview && !app.specId) || needsReview || previewBlocked;
+    p.title = previewBlocked
+      ? '契约校验未通过：先按冲突修订规格，再重新分解预览'
+      : (needsReview
+        ? '这份规格的需求还没冻结（当前 ' + (reqStatus === 'stale' ? '待重开' : '草稿')
+          + '）：先冻结需求再编排'
+        : (app.preview
+          ? '把预览的这张图保存成草稿（可编辑、可发布）'
+          : '按已保存的规格和当前模板生成 DAG 草稿'));
   }
   const s = $('#btnSpecSave');
   if (s) s.disabled = !!app.preview;
@@ -4140,7 +4161,9 @@ async function previewSpec() {
     startPreview(r);
     app.specTemplate = template;
     renderSpecTplDesc();
-    note.textContent = `预览中 · ${r.tasks.length} 条任务 → ${g.nodes || 0} 节点 · ${tplName} · 尚未保存`;
+    const cps = r.contract_problems || [];
+    note.textContent = `预览中 · ${r.tasks.length} 条任务 → ${g.nodes || 0} 节点 · ${tplName} · 尚未保存`
+      + (cps.length ? ` · 契约校验未通过 ${cps.length} 项` : '');
     setFoot(`预览「${specName}」× ${tplName} · ${g.nodes || 0} 节点 / ${g.edges || 0} 边 · 未保存，可点「取消分解预览」撤回`);
   } catch (e) {
     note.textContent = '分解预览失败：' + (e && e.message ? e.message : e);
@@ -4156,7 +4179,8 @@ function startPreview(r) {
   const wasPreviewing = !!app.preview;
   app.preview = {
     spec: r.spec || {}, definition: def, tasks: r.tasks || [],
-    trace: r.trace || [], stats: r.stats || {}, template: r.template
+    trace: r.trace || [], stats: r.stats || {}, template: r.template,
+    contract_problems: r.contract_problems || []
   };
   app.tasks = r.tasks || [];
   if (!wasPreviewing) app.previewMode = app.mode;   // 只在首次进入预览时记住原模式（换模板重画不算）
@@ -4174,7 +4198,9 @@ function startPreview(r) {
   app.edges = (def.edges || []).map(e => ({
     source: e.source, target: e.target, label: e.label || '', active: true
   }));
-  renderTasks({ tasks: r.tasks, stats: r.stats, trace: r.trace });
+  const trace = (r.contract_problems || []).map(p => '契约校验未通过：' + p)
+    .concat(r.trace || []);
+  renderTasks({ tasks: r.tasks, stats: r.stats, trace: trace });
   syncSpecButtons();
   render();
 }
@@ -4285,7 +4311,12 @@ async function planSpec() {
     const template = (tplSel && tplSel.value) || app.specTemplate || 'default';
     const r = await api('/api/specs/' + encodeURIComponent(app.specId) + '/plan',
                         { template });
-    if (!r.ok) { note.textContent = r.message || '编排失败'; return; }
+    if (!r.ok) {
+      const errs = Array.isArray(r.errors) ? r.errors : [];
+      note.textContent = (r.message || '编排失败')
+        + (errs.length ? '：' + errs.join('；') : '');
+      return;
+    }
     if (app.preview) {            // 落库成功后预览就变成正式草稿，撤掉预览壳
       app.preview = null;
       app.mode = app.previewMode || 'view';
@@ -4740,13 +4771,17 @@ function syncRequirementsConversionButton() {
   const btn = $('#btnRequirementsToSpec');
   if (!btn) return;
   const session = app.discuss && app.discuss.session;
+  const problems = (session && session.contract_problems) || [];
   const hasDocument = !!(session && session.status === 'done'
-    && session.mode === 'requirements' && session.requirements);
+    && session.mode === 'requirements' && session.requirements
+    && !problems.length);
   btn.disabled = !hasDocument;
   if (!hasDocument) {
-    btn.title = (session && session.status === 'needs_decision')
-      ? '还有未关闭的阻断批注或待确认问题：先答决策卡'
-      : '先让需求讨论收敛（三条门禁全绿才会出现可冻结文档）';
+    btn.title = (session && session.status === 'done' && problems.length)
+      ? `契约校验未通过（${problems.length} 项）：先按冲突修订`
+      : ((session && session.status === 'needs_decision')
+        ? '还有未关闭的阻断批注、待确认问题或契约冲突：先处理决策卡'
+        : '先让需求讨论收敛（三条门禁全绿且契约 0 冲突才会出现可冻结文档）');
   } else {
     const meta = (session.requirements || {}).requirements || {};
     const ver = meta.version || 1;
@@ -4889,13 +4924,22 @@ function renderDiscuss(s) {
       const ver = meta.version || 1;
       const decisions = meta.decisions || [];
       const acTotal = (doc.modules || []).reduce((n, m) => n + (m.acceptance || []).length, 0);
+      const problems = s.contract_problems || [];
+      const contractOk = !problems.length;
       box.innerHTML = `<div class="dis-done">
-          <b>需求文档已冻结 v${ver}</b>：${(s.minutes || []).length} 条发言 ·
+          <b>${contractOk ? '契约校验通过，需求文档待冻结' : '契约校验未通过'}
+            v${ver}</b>：${(s.minutes || []).length} 条发言 ·
           ${(doc.modules || []).length} 个模块 · ${acTotal} 条验收 ·
           ${decisions.length} 条人工决策
           ${s.usage && s.usage.prompt_tokens ? `<span class="dis-usage">token ${s.usage.prompt_tokens}↑ ${s.usage.completion_tokens}↓</span>` : ''}
         </div>
         <div class="trace-line">· 门禁：无未关闭阻断批注 / ${acTotal} 条验收都写明了怎么验证 / 无待确认问题</div>
+        <div class="trace-line">· 契约：${contractOk ? '通过（0 个冲突）'
+          : `未通过（${problems.length} 个冲突）`}</div>
+        ${problems.length ? `<div class="dis-err"><b>验收与规格路由冲突</b>：
+          <ul class="dis-findings">${problems.map(p => `<li>${esc(p)}</li>`).join('')}</ul>
+          <div class="dis-hint">点「让 AI 按冲突修订」把冲突回传给 AI；0 冲突后才允许冻结。</div>
+        </div>` : ''}
         ${(s.trace || []).map(t => `<div class="trace-line">· ${esc(t)}</div>`).join('')}
         <div class="requirements-preview">
           <h3>${esc(doc.name || '需求文档')}</h3>
@@ -4916,9 +4960,13 @@ function renderDiscuss(s) {
           </details>
         </div>
         <div class="dis-actions">
-          <button class="btn primary dis-freeze" onclick="freezeRequirements()">冻结为规格</button>
+          ${contractOk
+            ? `<button class="btn primary dis-freeze" onclick="freezeRequirements()">冻结为规格</button>`
+            : `<button class="btn primary" onclick="reqNudgePM()">让 AI 按冲突修订</button>`}
           <button class="btn ghost" onclick="reopenRequirements()">重开再讨论</button>
-          <span class="panel-note">冻结写进规格库 v${ver}；重开要写原因，只重审涉及的那几处</span>
+          <span class="panel-note">${contractOk
+            ? '冻结写进规格库 v' + ver + '；重开要写原因，只重审涉及的那几处'
+            : '冲突未清零，冻结按钮已禁用；重开或让 AI 修订后重新校验'}</span>
         </div>`;
       log.appendChild(box);
       log.scrollTop = log.scrollHeight;
@@ -5006,16 +5054,24 @@ function discussApplyButton() {
 function reqDecisionHTML(s) {
   const card = s.decision_card || {};
   const items = card.items || [];
+  const humanItems = items.filter(it => it.kind !== 'contract');
   const counts = (s.gate || {}).counts || card.counts || {};
-  const blockers = card.blockers || [];
+  const problems = s.contract_problems || card.contract_problems || [];
+  const blockers = (card.blockers || []).filter(b => !problems.includes(b.detail || ''));
+  const head = problems.length
+    ? `<b>契约校验未通过</b>：仍有 ${problems.length} 个冲突未清零`
+      + (humanItems.length ? `，另有 ${humanItems.length} 个门禁问题待答。` : '。')
+    : `<b>待人工决策</b>：草案卡在 ${humanItems.length} 个问题上，`
+      + '答完自动重跑门禁、够了就冻结。';
   return `<div class="dis-err">
-      <b>待人工决策</b>：草案卡在 ${items.length} 个问题上，答完自动重跑门禁、够了就冻结。
+      ${head}
       <div class="dis-hint">${esc(s.stage || '')}</div>
     </div>
+    ${problems.length ? `<ul class="dis-findings contract-problems">${problems.map(p => `<li>${esc(p)}</li>`).join('')}</ul>` : ''}
     <div class="trace-line">· 门禁计数：未关闭阻断 ${counts.open_blocking || 0} · 验收缺验证 ${counts.acceptance_bad || 0}/${counts.acceptance_total || 0} · 待确认问题 ${counts.open_questions || 0}</div>
     ${blockers.length ? `<ul class="dis-findings">${blockers.slice(0, 12).map(b => `<li>${esc(b.detail || '')}</li>`).join('')}</ul>` : ''}
-    <div class="req-card">
-      ${items.map(it => `<div class="req-card-item" data-key="${esc(it.id)}">
+    ${humanItems.length ? `<div class="req-card">
+      ${humanItems.map(it => `<div class="req-card-item" data-key="${esc(it.id)}">
         <div class="req-q"><code>${esc(it.id)}</code> ${esc(it.question || '')}
           ${it.level ? `<span class="req-level">${esc(it.level)}</span>` : ''}</div>
         ${(it.options || []).length ? `<select class="req-opt">
@@ -5025,16 +5081,16 @@ function reqDecisionHTML(s) {
         <input class="req-free" type="text"
                placeholder="${esc(it.default ? '默认：' + it.default : '写清你的决定，会写进需求文档的决策记录')}">
       </div>`).join('')}
-    </div>
+    </div>` : '<div class="panel-note">没有待答的门禁问题；先处理契约冲突或让 AI 再修一轮。</div>'}
     ${(card.overflow && card.overflow.comments) ? `<div class="dis-hint">卡片只列了前 ${items.length} 项，另外还有 ${card.overflow.comments} 条同类阻断没展开；可以逐条改，也可以直接接受剩余风险。</div>` : ''}
     <div class="dis-actions">
-      <button class="btn primary" onclick="reqSubmitDecisions()">提交决策并重跑门禁</button>
-      ${items.some(it => it.default) ? `<button class="btn" onclick="reqAcceptDefaults()"
+      ${humanItems.length ? `<button class="btn primary" onclick="reqSubmitDecisions()">提交决策并重跑门禁</button>` : ''}
+      ${humanItems.some(it => it.default) ? `<button class="btn" onclick="reqAcceptDefaults()"
         title="所有带建议默认值的问题都按默认值接受，只留下没有默认值的让你逐条定">按默认值接受可接受的</button>` : ''}
-      <button class="btn ghost" onclick="reqAcceptRisk()"
-        title="把还开着的阻断项一次接受为已知风险，写进决策记录后重跑门禁">接受剩余风险并继续</button>
-      <button class="btn ghost" onclick="reqNudgePM()">让产品经理再改一轮</button>
-      <span class="panel-note">阻断项只有两条路：改掉，或你拍板；没有第三种</span>
+      ${humanItems.length ? `<button class="btn ghost" onclick="reqAcceptRisk()"
+        title="把还开着的阻断项一次接受为已知风险，写进决策记录后重跑门禁">接受剩余风险并继续</button>` : ''}
+      <button class="btn ghost" onclick="reqNudgePM()">${problems.length ? '让 AI 按冲突修订' : '让产品经理再改一轮'}</button>
+      <span class="panel-note">阻断项只有两条路：改掉，或你拍板；契约冲突必须修订到 0 才允许冻结</span>
     </div>`;
 }
 
@@ -5102,7 +5158,15 @@ async function freezeRequirements() {
   if (btn) { btn.disabled = true; btn.textContent = '写入中…'; }
   try {
     const r = await api('/api/plan/' + encodeURIComponent(sid), {});
-    if (!r.ok) { toast(r.message || '冻结失败', true); return; }
+    if (!r.ok) {
+      const errs = Array.isArray(r.errors) ? r.errors : [];
+      const msg = (r.message || '冻结失败') + (errs.length ? '：' + errs.join('；') : '');
+      const note = $('#importNote');
+      if (note) note.textContent = msg;
+      toast(msg, true);
+      refreshDiscuss();
+      return;
+    }
     if (r.spec && r.spec.id) app.discuss.specId = r.spec.id;
     toast(r.message || '已冻结为规格');
     await loadSpecs(r.spec && r.spec.id);

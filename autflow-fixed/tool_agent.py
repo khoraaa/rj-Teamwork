@@ -26,6 +26,11 @@ import time
 import urllib.error
 import urllib.request
 
+try:
+    import contract as _contract_mod
+except Exception:  # pragma: no cover
+    _contract_mod = None
+
 # 直接指向当前解释器：Windows 上 `python` 常被 Store 别名挡住（exit 9009）
 PYTHON = ('"%s"' % sys.executable) if " " in sys.executable else sys.executable
 
@@ -61,7 +66,12 @@ def _strip_control_tags(text):
         if line.strip() and not cleaned.strip():
             continue
         out.append(cleaned)
-    return "\n".join(out)
+    cleaned_text = "\n".join(out)
+    # splitlines()/join 会丢掉文件末尾换行，导致后续 edit_file 找不到带换行的
+    # old_text；清理控制标签时保留原有的尾换行形态。
+    if cleaned_text and text.endswith("\n"):
+        cleaned_text += "\n"
+    return cleaned_text
 
 
 def _test_source_path(path):
@@ -1609,6 +1619,14 @@ class ToolAgent:
                     "如果根因无法确认、修复存在风险或验证仍失败，调用 finish 并设置 blocked=true，"
                     "说明原因；不要把未解决的返工报告为成功。",
                 ])
+        contract_text = ""
+        if _contract_mod is not None and ctx.get("contract"):
+            try:
+                contract_text = _contract_mod.prompt_summary(ctx.get("contract"))
+            except Exception:
+                contract_text = ""
+        if contract_text:
+            lines.extend(["", contract_text])
         lines.append("")
         lines.append("## 工作区现状")
         # 隐藏目录（.autflow/.pytest_cache/.git 等）的产物不占正文预算；

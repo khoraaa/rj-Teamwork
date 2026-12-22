@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python
+#!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """B 任务 · 执行器接口 / 超时 / 错误分类 / 取消 接口测试。
 
@@ -79,7 +79,8 @@ b = by_id(s)
 check(b["N3"]["status"] == "SUCCESS", "单次超时后 N3 自动重试并成功")
 check(len(b["N3"]["attempts"]) >= 2, "N3 至少尝试 2 次（超时 + 重试），实际 %d" % len(b["N3"]["attempts"]))
 check(b["N3"]["attempts"][0].get("error_code") == "E-TIMEOUT", "首次尝试记录 E-TIMEOUT")
-check(b["N3"]["retry_count"] >= 1, "超时触发自动重试计数（retry=%d）" % b["N3"]["retry_count"])
+check(b["N3"]["retry_count"] == 0,
+      "成功后失败计数清零，审计仍保留在 attempts（retry=%d）" % b["N3"]["retry_count"])
 call("/api/run/cancel", {})
 
 print("\n[3] 持续超时 → 耗尽重试 → 转人工 → 下游阻断")

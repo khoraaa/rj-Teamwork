@@ -30,6 +30,11 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 
+try:
+    import contract as _contract_mod
+except Exception:  # pragma: no cover - 单文件加载时允许无契约模块
+    _contract_mod = None
+
 
 DEFAULT_TEST_TIMEOUT = 60
 # 第 N 次失败时熔断，因此 3 表示允许两轮真实实现修复，第三次仍失败再转人工。
@@ -4466,7 +4471,8 @@ class TestGenAgent:
         self.ai_id = ai_id or None
 
     def _prompt(self, node, task, rework="", previous="",
-                criteria=None, step_note="", step_mode=False, module_files=None):
+                criteria=None, step_note="", step_mode=False, module_files=None,
+                contract_text=""):
         criteria = (criteria if criteria is not None
                     else acceptance_spec(task or node))
         # 子步骤模式只给精简上下文：当前模块代码 + 接口 + 当前步骤自己的旧文件，
@@ -4589,6 +4595,8 @@ class TestGenAgent:
                 ])
             if interface_manifest:
                 lines.extend([interface_manifest, ""])
+            if contract_text:
+                lines.extend([contract_text, ""])
             lines.append("【验收条件】")
             lines.extend("- %s：%s（出处：%s）" %
                          (item["id"], item["text"], item["source"])
@@ -4627,6 +4635,8 @@ class TestGenAgent:
             ])
         if interface_manifest:
             lines.extend([interface_manifest, ""])
+        if contract_text:
+            lines.extend([contract_text, ""])
         lines.append("【验收条件（AC）全文】")
         lines.extend("- %s：%s（出处：%s）" % (item["id"], item["text"], item["source"])
                      for item in criteria)
@@ -4904,13 +4914,20 @@ class TestGenAgent:
             previous = self._previous_test_code(node, attempt)
         staged_ws = _WorkspaceAdapter(stage)
         rework = ctx.get("rework_context") or ""
+        contract_text = ""
+        if _contract_mod is not None and ctx.get("contract"):
+            try:
+                contract_text = _contract_mod.prompt_summary(ctx.get("contract"))
+            except Exception:
+                contract_text = ""
         tool = _ToolGenAdapter(
             self.client, self.settings, staged_ws, log=self.log, ai_id=self.ai_id,
             tools=_TEST_GEN_TOOLS,
             system_prompt=self._prompt(node, task, rework, previous,
                                        criteria=criteria, step_note=step_note,
                                        step_mode=step_mode,
-                                       module_files=module_files),
+                                       module_files=module_files,
+                                       contract_text=contract_text),
             allow_commands=False, run_tests=False, temperature=0.7,
             defer_test_validation=True,
         )

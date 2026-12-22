@@ -122,6 +122,36 @@ def suite_definitions():
             "server": False,
         },
         {
+            "name": "requirements_v2_test",
+            "title": "需求讨论 v2 纯函数回归",
+            "command": [py, "tools/requirements_v2_test.py"],
+            "server": False,
+        },
+        {
+            "name": "requirements_store_test",
+            "title": "规格库需求元数据与冻结门禁回归",
+            "command": [py, "tools/requirements_store_test.py"],
+            "server": False,
+        },
+        {
+            "name": "requirements_contract_test",
+            "title": "需求文档到契约校验、冻结与预览门禁回归",
+            "command": [py, "tools/requirements_contract_test.py"],
+            "server": False,
+        },
+        {
+            "name": "test_contract_api_test",
+            "title": "验收 API 契约抽取与设计节点冲突门禁回归",
+            "command": [py, "tools/test_contract_api_test.py"],
+            "server": False,
+        },
+        {
+            "name": "contract_runtime_test",
+            "title": "项目级规范契约运行时回归",
+            "command": [py, "tools/contract_runtime_test.py"],
+            "server": False,
+        },
+        {
             "name": "frontend_syntax",
             "title": "前端 JavaScript 语法",
             "command": ["node", "--check", "static/app.js"],

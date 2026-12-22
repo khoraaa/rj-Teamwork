@@ -12,11 +12,14 @@
 
 所有进度都以"发言"为单位抛给上层（`on_minute`），前端可以边讨论边显示。
 """
+import copy
 import hashlib
 import json
 import os
 import re
 import time
+
+import contract as contract_mod
 
 PHASES = ("设计", "编码", "测试", "评审", "交付")
 DEFAULT_DISCUSSION_ROUNDS = 3
@@ -551,12 +554,16 @@ DRAFT_SYSTEM = (
     "和一个默认值；④约束只写必要且可检查的；⑤out_of_scope 写清这次不做什么；"
     "⑥**验收必须自洽**：任何一条验收都不能依赖 open_questions 里的未决项；"
     "拿不准的细节先按行业惯例定一个默认值写进验收的 measure（默认值是否需要人确认放到"
-    "open_questions 里说明），否则验收会变成「等一个问题答复才能验」。"
+    "open_questions 里说明），否则验收会变成「等一个问题答复才能验」；"
+    "⑦凡验收里会调用 HTTP 接口的，必须在 apis 里逐条声明 `METHOD /path`（可附"
+    "“成功 200；未登录 401”），验收只能引用这里声明过的路由与方法；"
+    "验收条款要写出完整路径、方法与状态码，不得省略。"
     "只输出 JSON 对象，不要围栏和解释。格式："
     '{"name":"需求名称","summary":"一句话说清做什么、给谁用",'
     '"modules":[{"name":"模块名","goal":"这个模块要达成的可观察目标","priority":"P0|P1|P2",'
     '"acceptance":[{"text":"验收条款","measure":"怎么验证才算过",'
     '"probe":"可选：能直接跑的命令，退出码即判据","source":"来自构想的哪句/assumption"}]}],'
+    '"apis":["GET /api/example（成功 200；未登录 401）"],'
     '"constraints":[{"text":"全局约束","measure":"怎么检查"}],'
     '"out_of_scope":["这次不做的事"],'
     '"open_questions":[{"question":"还没定的事","options":[{"label":"选项","impact":"选它的影响"}],'
@@ -595,6 +602,21 @@ CLOSE_SYSTEM = (
     '{"actions":[{"comment":"C1","action":"accept","patch":{"target":"AC-1.2",'
     '"field":"measure","new":"新内容"},"resolved_how":"改了什么、为什么够了"},'
     '{"comment":"C2","action":"defer","kind":"business","note":"我建议默认这样，但要你确认"}]}'
+)
+
+CONTRACT_REPAIR_SYSTEM = (
+    "你是需求工程师兼接口设计者。需求规格在冻结契约前被机器校验发现接口冲突。"
+    "你的任务只做一件事：让规格里的接口声明与验收条款完全自洽。"
+    "硬规则：①人工已确定的决策优先级最高，不得推翻或绕过；"
+    "②apis 返回修订后的完整接口清单，每条形如 `METHOD /path（成功 200；未登录 401）`，"
+    "路径、方法必须完整；③验收条款引用接口时必须使用 apis 里声明过的方法与路径，"
+    "并写出 2xx/4xx 状态码；④尾斜杠、路径参数都算路由差异，必须与声明一致；"
+    "⑤不要编造需求范围外的接口：如果验收成功调用的接口确实属于本规格，就把它补进 apis；"
+    "如果验收写错了路由或方法，就修正验收条款；⑥只改与冲突直接相关的内容，"
+    "不要改需求目标、模块范围，也不要新增业务规则。"
+    "只输出 JSON 对象，不要围栏和解释："
+    '{"apis":["GET /api/example（成功 200；未登录 401）"],'
+    '"fixes":[{"id":"AC-1.1","text":"修正后的验收条款","measure":"修正后的验证方式"}]}'
 )
 
 COLD_READ_SYSTEM = (
@@ -692,13 +714,13 @@ def normalize_draft(raw):
                 ac = {"text": ac}
             if not isinstance(ac, dict):
                 continue
-            text = _s(ac.get("text") or ac.get("clause"), 300)
+            text = _s(ac.get("text") or ac.get("clause"), 2000)
             if not text:
                 continue
             acs.append({"id": "AC-%d.%d" % (i, j), "text": text,
-                        "measure": _s(ac.get("measure"), 300),
-                        "probe": _s(ac.get("probe") or ac.get("probe_cmd"), 300),
-                        "source": _s(ac.get("source"), 160)})
+                        "measure": _s(ac.get("measure"), 2000),
+                        "probe": _s(ac.get("probe") or ac.get("probe_cmd"), 1000),
+                        "source": _s(ac.get("source"), 400)})
         if not goal:
             errors.append("第 %d 个模块缺 goal" % i)
         if not acs:
@@ -713,15 +735,31 @@ def normalize_draft(raw):
             item = {"text": item}
         if not isinstance(item, dict):
             continue
-        text = _s(item.get("text"), 300)
+        text = _s(item.get("text"), 1000)
         if not text:
             continue
         constraints.append({"id": "C%d" % (len(constraints) + 1), "text": text,
-                            "measure": _s(item.get("measure"), 300)})
+                            "measure": _s(item.get("measure"), 1000)})
+
+    apis = []
+    raw_apis = raw.get("apis") or []
+    if isinstance(raw_apis, str):
+        raw_apis = raw_apis.splitlines()
+    if not isinstance(raw_apis, list):
+        raw_apis = []
+    for item in raw_apis:
+        if isinstance(item, dict):
+            text = _s(item.get("text") or item.get("endpoint") or
+                      item.get("declaration"), 500)
+        else:
+            text = _s(item, 500)
+        if not text or text in apis:
+            continue
+        apis.append(text)
 
     out_of_scope = []
     for item in raw.get("out_of_scope") or []:
-        text = _s(item, 200)
+        text = _s(item, 400)
         if text:
             out_of_scope.append({"id": "OOS%d" % (len(out_of_scope) + 1), "text": text})
 
@@ -752,6 +790,7 @@ def normalize_draft(raw):
     if errors:
         return None, errors
     return {"name": name, "summary": summary, "modules": modules,
+            "apis": apis[:80],
             "constraints": constraints, "out_of_scope": out_of_scope,
             "open_questions": questions}, []
 
@@ -1324,6 +1363,10 @@ def draft_brief(draft, with_ids=True):
         return "（草案还没有生成）"
     lines = ["名称：%s" % draft.get("name", ""),
              "摘要：%s" % draft.get("summary", "")]
+    if draft.get("apis"):
+        lines.append("\n接口约定：")
+        for index, api in enumerate(draft.get("apis") or [], 1):
+            lines.append("  - [API-%d] %s" % (index, api))
     for module in draft.get("modules") or []:
         lines.append("\n[%s] %s（%s）目标：%s" % (module.get("id"), module.get("name"),
                                                 module.get("priority"),
@@ -1392,6 +1435,11 @@ def render_requirements(draft, decisions, gate, version=1):
                 ("`%s`" % ac.get("probe")) if ac.get("probe") else "—",
                 ac.get("source") or "—"))
         lines.append("")
+    if draft.get("apis"):
+        lines += ["## 接口约定", ""]
+        for api in draft.get("apis") or []:
+            lines.append("- %s" % api)
+        lines.append("")
     if draft.get("constraints"):
         lines += ["## 全局约束", ""]
         for item in draft["constraints"]:
@@ -1412,7 +1460,7 @@ def render_requirements(draft, decisions, gate, version=1):
               "- 机器门禁只保证「能实施、能验收」，不保证业务判断正确；"
               "业务正确性由上面「已确定的决策」和批注记录里的人签字负责。",
               "- 版本：v%d" % version, ""]
-    body = "\n".join(lines)[:16000]
+    body = "\n".join(lines)[:48000]
 
     modules = []
     for module in draft.get("modules") or []:
@@ -1420,7 +1468,7 @@ def render_requirements(draft, decisions, gate, version=1):
         for ac in module.get("acceptance") or []:
             text = ac.get("text") or ""
             measure = ac.get("measure") or ""
-            acceptance.append(("%s；验证：%s" % (text, measure))[:300] if measure else text)
+            acceptance.append(("%s；验证：%s" % (text, measure)) if measure else text)
         modules.append({"id": module.get("id"), "name": (module.get("name") or "")[:60],
                         "goal": (module.get("goal") or "")[:200],
                         "priority": module.get("priority") or "P1",
@@ -1429,7 +1477,7 @@ def render_requirements(draft, decisions, gate, version=1):
     for item in draft.get("constraints") or []:
         text = item.get("text") or ""
         measure = item.get("measure") or ""
-        constraints.append(("%s（验证：%s）" % (text, measure))[:300] if measure else text)
+        constraints.append(("%s（验证：%s）" % (text, measure)) if measure else text)
     document = {"name": draft.get("name"), "summary": draft.get("summary")[:200],
                 "body": body, "modules": modules, "constraints": constraints[:20],
                 "open_questions": []}
@@ -1915,8 +1963,23 @@ class PlanManager:
                             "message": "门禁还没过，不能采纳：%s"
                                        % "；".join(b["detail"] for b in
                                                    (gate.get("blockers") or [])[:3])}
-                self.decide_answers(sid, [], note)
-                return {"ok": True, "message": "门禁通过，需求文档已冻结"}
+                result = self.decide_answers(sid, [], note)
+                if not result.get("ok"):
+                    return result
+                with self.lock:
+                    cur = self.sessions.get(sid) or {}
+                    problems = list(cur.get("contract_problems") or [])
+                    frozen = cur.get("status") == "done" and not problems
+                if frozen:
+                    return {"ok": True,
+                            "message": "门禁与契约校验通过，需求文档可冻结",
+                            "session": result.get("session")}
+                return {"ok": True,
+                        "message": "已采纳当前需求草案，但契约校验未通过"
+                                   "（%d 个冲突），需继续修订"
+                                   % len(problems),
+                        "errors": problems,
+                        "session": result.get("session")}
             if action == "resume":
                 return self.say(sid, note or "把未关闭的批注处理掉")
             return {"ok": False, "message": "需求讨论只支持 accept / resume / answers"}
@@ -2451,6 +2514,109 @@ class PlanManager:
                        points=["· " + item_id for item_id in missed])
         return added
 
+    @staticmethod
+    def _api_declaration_signature(text):
+        pairs = contract_mod._api_route_pairs(str(text or ""))
+        if not pairs:
+            return None
+        return tuple(sorted((method, contract_mod._api_path_key(path))
+                            for method, path in pairs))
+
+    def _normalize_api_declarations(self, values):
+        if isinstance(values, str):
+            values = values.splitlines()
+        if not isinstance(values, list):
+            return []
+        out, seen = [], set()
+        for item in values:
+            if isinstance(item, dict):
+                text = _s(item.get("text") or item.get("endpoint") or
+                          item.get("declaration"), 500)
+            else:
+                text = _s(item, 500)
+            if not text:
+                continue
+            signature = self._api_declaration_signature(text)
+            if not signature or signature in seen:
+                continue
+            seen.add(signature)
+            out.append(text)
+        return out
+
+    def _repair_contract(self, session, draft, problems):
+        """把契约冲突回传给 AI，只让它修接口声明与相关验收。"""
+        decisions = session.get("decisions") or []
+        decision_text = "\n".join(
+            "- %s → %s" % (item.get("question") or "", item.get("choice") or "")
+            for item in decisions) or "（无）"
+        user = ("【需求草案】\n%s\n\n【人工已确定决策】\n%s\n%s\n\n"
+                "【契约校验冲突】\n%s\n\n请修正接口声明与验收条款，"
+                "让每条验收都只引用已声明的方法和路径并写出状态码。"
+                % (draft_brief(draft), decision_text, human_notes_text(session),
+                   "\n".join("· " + p for p in problems[:12])))
+        try:
+            raw = _chat_json(self.client, session, CONTRACT_REPAIR_SYSTEM, user,
+                             max_tokens=max(3000, int(self._max_tokens(3000))),
+                             temperature=0.1, ai_id=_summary_ai(session),
+                             thinking=False)
+        except Exception as exc:
+            self._note(session, "pm", "契约修订 AI 调用失败：%s" % str(exc)[:160])
+            return None
+        if not isinstance(raw, dict):
+            self._note(session, "pm", "契约修订 AI 没有返回 JSON 对象")
+            return None
+
+        revised = copy.deepcopy(draft)
+        changed = 0
+        if "apis" in raw and isinstance(raw.get("apis"), (list, str)):
+            declarations = self._normalize_api_declarations(raw.get("apis"))
+            if declarations != list(revised.get("apis") or []):
+                revised["apis"] = declarations
+                changed += 1
+        if "apis_add" in raw and isinstance(raw.get("apis_add"), (list, str)):
+            current = list(revised.get("apis") or [])
+            seen = {self._api_declaration_signature(item) for item in current}
+            for text in self._normalize_api_declarations(raw.get("apis_add")):
+                signature = self._api_declaration_signature(text)
+                if signature and signature not in seen:
+                    current.append(text)
+                    seen.add(signature)
+                    changed += 1
+            revised["apis"] = current
+
+        fixes = raw.get("fixes") or raw.get("acceptance_fixes") or []
+        if isinstance(fixes, dict):
+            fixes = [fixes]
+        if not isinstance(fixes, list):
+            fixes = []
+        acs = {}
+        for module in revised.get("modules") or []:
+            for ac in module.get("acceptance") or []:
+                if ac.get("id"):
+                    acs[ac["id"]] = ac
+        for fix in fixes:
+            if not isinstance(fix, dict):
+                continue
+            ac = acs.get(_s(fix.get("id") or fix.get("target"), 40))
+            if not ac:
+                continue
+            for field, limit in (("text", 2000), ("measure", 2000), ("probe", 1000)):
+                if field not in fix:
+                    continue
+                raw_value = fix.get(field)
+                if field == "text" and not raw_value:
+                    raw_value = fix.get("new")
+                value = _s(raw_value, limit)
+                if value and value != ac.get(field):
+                    ac[field] = value
+                    changed += 1
+        if not changed:
+            self._note(session, "pm", "契约修订 AI 没有给出有效改动",
+                       points=[p[:160] for p in problems[:5]])
+            return None
+        self._note(session, "pm", "契约修订：更新 %d 处接口声明/验收" % changed)
+        return revised
+
     def _settle(self, session, gate):
         draft = session.get("draft") or {}
         comments = session.get("comments") or []
@@ -2462,38 +2628,127 @@ class PlanManager:
             session["convergence"] = {"violations": invariants[:12],
                                       "count": len(invariants),
                                       "hard": len(hard)}
-        if gate.get("ok") and not hard:
-            version = int(session.get("requirements_version") or 1)
+        if not (gate.get("ok") and not hard):
+            card = build_decision_card(draft, comments, gate)
+            with self.lock:
+                session["status"] = "needs_decision"
+                if session.get("stop_reason"):
+                    session["stage"] = ("待人工决策 · 收口已停止（%s），剩 %d 个阻塞项"
+                                        % ("未关闭数没有下降", len(card["items"])))
+                else:
+                    session["stage"] = "待人工决策 · %d 个阻塞项" % len(card["items"])
+                session["decision_card"] = card
+                session["trace"] = self._flow_trace(session, gate, frozen=False)
+            self.emitter("plan.needs_decision", {"session": session["id"],
+                                                 "items": len(card["items"])})
+            return
+
+        version = int(session.get("requirements_version") or 1)
+        repaired = 0
+        problems = []
+        document = None
+        while True:
             document = render_requirements(draft, session.get("decisions") or [],
                                            gate, version)
             if session.get("reopen_history"):
                 document["requirements"]["reopen_history"] = list(session["reopen_history"])
+            problems = contract_mod.spec_contract_problems(document)
+            with self.lock:
+                session["contract_problems"] = list(problems)
+            if not problems:
+                break
+            if repaired >= 2 or not self._alive(session):
+                break
+            repaired += 1
+            with self.lock:
+                session["contract_repair_rounds"] = int(
+                    session.get("contract_repair_rounds") or 0) + 1
+                session["stage"] = ("契约校验 · 第 %d 轮回传 AI 修订（%d 个冲突）"
+                                    % (repaired, len(problems)))
+            self._note(session, "reviewer",
+                       "契约校验发现 %d 个冲突，回传 AI 修订" % len(problems),
+                       points=[p[:160] for p in problems[:6]])
+            revised = self._repair_contract(session, draft, problems)
+            if not revised or revised == draft:
+                break
+            draft = revised
+            with self.lock:
+                session["draft"] = draft
+            comments = session.get("comments") or []
+            gate = requirements_gate(draft, comments)
+            invariants = converged(draft, comments)
+            hard = [p for p in invariants
+                    if p["rule"] in ("open_blocking", "technical_without_default")]
+            with self.lock:
+                session["gate"] = gate
+                session["convergence"] = {"violations": invariants[:12],
+                                          "count": len(invariants),
+                                          "hard": len(hard)}
+            if not gate.get("ok") or hard:
+                document = render_requirements(draft, session.get("decisions") or [],
+                                               gate, version)
+                problems = contract_mod.spec_contract_problems(document)
+                with self.lock:
+                    session["contract_problems"] = list(problems)
+                break
+
+        if not problems and gate.get("ok") and not hard:
             with self.lock:
                 session["requirements"] = document
                 session["requirements_meta"] = document.get("requirements")
                 session["status"] = "done"
-                session["stage"] = "完成 · 三条门禁通过，需求文档冻结为 v%d" % version
+                session["stage"] = ("完成 · 三条门禁与契约校验通过，"
+                                    "需求文档可冻结为 v%d" % version)
                 session["finished_at"] = time.time()
                 session["human_decision"] = {"action": "freeze", "at": _now(),
                                              "note": ""}
                 session["decision_card"] = {"items": [],
                                             "blockers": [],
-                                            "counts": gate.get("counts") or {}}
-                session["trace"] = self._flow_trace(session, gate, frozen=True)
+                                            "counts": gate.get("counts") or {},
+                                            "contract_problems": []}
+                trace = self._flow_trace(session, gate, frozen=True)
+                trace.append("契约校验：通过（0 个冲突）")
+                if repaired:
+                    trace.append("契约修订：%d 轮" % repaired)
+                session["trace"] = trace
+                session["contract_problems"] = []
             self.emitter("plan.done", {"session": session["id"], "requirements": True})
             return
+
         card = build_decision_card(draft, comments, gate)
+        for index, problem in enumerate(problems):
+            card.setdefault("blockers", []).append({"detail": problem})
+            card.setdefault("items", []).append({
+                "id": "CONTRACT-%d" % (index + 1),
+                "question": "契约校验未通过：" + problem,
+                "level": "BLOCKING",
+                "options": [],
+                "default": "",
+                "kind": "contract",
+            })
+        card["contract_problems"] = list(problems)
         with self.lock:
             session["status"] = "needs_decision"
-            if session.get("stop_reason"):
-                session["stage"] = ("待人工决策 · 收口已停止（%s），剩 %d 个阻塞项"
-                                    % ("未关闭数没有下降", len(card["items"])))
+            if gate.get("ok") and not hard:
+                session["stage"] = ("待处理 · 契约校验未通过（%d 个冲突，"
+                                    "已回传 AI 修订 %d 轮）"
+                                    % (len(problems), repaired))
             else:
-                session["stage"] = "待人工决策 · %d 个阻塞项" % len(card["items"])
+                session["stage"] = ("待处理 · 门禁未通过，%d 个阻塞项"
+                                    % len(card.get("items") or []))
+            if problems:
+                session["stage"] += "；契约校验未通过 %d 个冲突" % len(problems)
             session["decision_card"] = card
-            session["trace"] = self._flow_trace(session, gate, frozen=False)
+            trace = self._flow_trace(session, gate, frozen=False)
+            if problems:
+                trace.append("契约校验：未通过（%d 个冲突，AI 修订 %d 轮）"
+                             % (len(problems), repaired))
+            else:
+                trace.append("契约校验：通过（0 个冲突，AI 修订 %d 轮）"
+                             % repaired)
+            session["trace"] = trace
         self.emitter("plan.needs_decision", {"session": session["id"],
-                                             "items": len(card["items"])})
+                                             "items": len(card.get("items") or [])})
 
     def _flow_trace(self, session, gate, frozen):
         comments = session.get("comments") or []
@@ -2849,8 +3104,31 @@ class PlanManager:
                                          "message": str(exc)})
             return
         consensus = session.get("consensus") or {"status": "none", "unresolved": []}
+        problems = contract_mod.spec_contract_problems(requirements)
+        if problems:
+            card = {"items": [], "blockers": [], "counts": {},
+                    "contract_problems": list(problems)}
+            for index, problem in enumerate(problems):
+                card["blockers"].append({"detail": problem})
+                card["items"].append({
+                    "id": "CONTRACT-%d" % (index + 1),
+                    "question": "契约校验未通过：" + problem,
+                    "level": "BLOCKING", "options": [], "default": "",
+                    "kind": "contract"})
+            with self.lock:
+                session["requirements"] = requirements
+                session["contract_problems"] = list(problems)
+                session["decision_card"] = card
+                session["status"] = "needs_decision"
+                session["stage"] = ("契约校验未通过 · %d 个冲突，请让 AI 按冲突修订"
+                                    % len(problems))
+                session["finished_at"] = time.time()
+            self.emitter("plan.needs_decision", {"session": session["id"],
+                                                 "items": len(problems)})
+            return
         with self.lock:
             session["requirements"] = requirements
+            session["contract_problems"] = []
             session["status"] = "done"
             session["stage"] = ("完成 · 已达成共识" if consensus["status"] in
                                 ("reached", "adopted") else "完成 · 需求草案待确认")

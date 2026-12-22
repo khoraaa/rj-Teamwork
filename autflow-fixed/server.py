@@ -56,10 +56,11 @@ PREVIEW_CACHE_DIR = os.path.join(DATA_DIR, "preview_cache")
 # 默认只跑模拟工作流。真实代码写盘/命令执行必须通过环境变量显式启用。
 LOCAL_CODE_EXECUTION_ENABLED = os.environ.get("AUTFLOW_ENABLE_LOCAL_CODE_EXECUTION") == "1"
 # 规范契约模式：strict=完整门禁；soft=生成并记录，但不阻断执行；off=不生成。
-# 默认 soft 优先保证流程能跑完；需要质量门时用 AUTOFLOW_CONTRACT_MODE=strict 恢复。
-CONTRACT_MODE = (os.environ.get("AUTFLOW_CONTRACT_MODE") or "soft").strip().lower()
+# 默认 strict：契约是唯一事实源，任务/写入/启动/测试门禁全部生效；
+# 仅调试时可显式设置 AUTOFLOW_CONTRACT_MODE=soft 或 off。
+CONTRACT_MODE = (os.environ.get("AUTFLOW_CONTRACT_MODE") or "strict").strip().lower()
 if CONTRACT_MODE not in ("strict", "soft", "off"):
-    CONTRACT_MODE = "soft"
+    CONTRACT_MODE = "strict"
 # 同一个审核节点连续退回达到这个次数就结束本次运行，避免"退回→重跑→再退回"无限循环
 MAX_APPROVAL_RETURNS = 3
 # 成果展示：后台运行的“在线试用”服务进程（run_id -> 进程、地址、日志）
@@ -715,6 +716,65 @@ TASK_ROLE_TO_AGENT = {
 }
 
 
+def _insert_contract_confirmation_gate(definition):
+    """在冻结契约后插入人工确认门，确保下游全部等待确认。
+
+    契约在规划时生成并冻结；PRD/验收/设计/测试/编码不得在人工确认前启动。
+    确认门放在 start 之后，所有原本从 start 出发的依赖改由确认门承担，
+    其余节点保持原有依赖关系。返回确认门节点 id，无法插入时返回空串。
+    """
+    nodes = definition.get("nodes") or []
+    edges = definition.get("edges") or []
+    contract = definition.get("project_contract")
+    if not contract:
+        return ""
+    start = next((n for n in nodes if n.get("type") == "start"), None)
+    if not start:
+        return ""
+    if any(n.get("contract_gate") for n in nodes):
+        return next(n["id"] for n in nodes if n.get("contract_gate"))
+    start_id = start["id"]
+    used = {n.get("id") for n in nodes}
+    seq = len(nodes) + 1
+    while ("N%d" % seq) in used:
+        seq += 1
+    gate_id = "N%d" % seq
+    gate = {
+        "id": gate_id,
+        "type": "approval",
+        "role": "human",
+        "name": "项目契约确认",
+        "deps": [start_id],
+        "max_retries": 0,
+        "part": "review",
+        "part_label": part_label("review"),
+        "contract_gate": True,
+        "contract_version": contract.get("contract_version"),
+        "contract_hash": definition.get("contract_hash") or "",
+        "review_items": [
+            "冻结契约的路由、方法、成功/错误状态码是否与规格一致",
+            "DTO 模型字段（exact/required）与数据库表列是否完整",
+            "下游 PRD、验收、设计、测试、编码只能引用该契约，不得自造路由/字段",
+            "契约确认后如规格变化，必须重新规划生成新契约并重新确认",
+        ],
+        "contract_summary": contract_mod.prompt_summary(contract, 3000),
+    }
+    nodes.append(gate)
+    for n in nodes:
+        if n is gate:
+            continue
+        deps = n.get("deps") or []
+        if start_id in deps:
+            n["deps"] = [gate_id if d == start_id else d for d in deps]
+    for e in edges:
+        if e.get("source") == start_id:
+            e["source"] = gate_id
+    edges.append({"source": start_id, "target": gate_id})
+    definition["nodes"] = nodes
+    definition["edges"] = edges
+    return gate_id
+
+
 def plan_from_tasks(spec, tasks, template="default"):
     """任务清单 → 可执行 DAG（编排入口）。
 
@@ -853,7 +913,9 @@ def plan_from_tasks(spec, tasks, template="default"):
             reviewed_verification_tasks.update(t["id"] for t in verification_tasks)
 
         for t in tasks:
-            if t.get("kind") != "verification":
+            # 冻结测试的生成任务只负责写测试、不执行测试；失败走生成修订或转人工，
+            # 不应被当成“测试代码失败”回退到前置骨架/编码任务。
+            if t.get("kind") != "verification" or t.get("testgen_only"):
                 continue
             # 第一阶段只支持“一个测试任务对应一个直接编码任务”。多上游场景不猜，
             # 留给工作流定义显式配置 rollback_to。
@@ -893,8 +955,6 @@ def plan_from_tasks(spec, tasks, template="default"):
                         "，".join("%s 走 %s" % (k, v) for k, v in info["branch_map"].items())))
     if risk:
         trace.append("风险识别：命中 " + "、".join(risk) + "，追加安全评审")
-    trace.append("收尾：" + " → ".join(n["name"] for n in nodes[-3:]))
-    trace.append("共编排 %d 个节点 / %d 条边" % (len(nodes), len(edges)))
 
     title = spec.get("name") or "未命名规格"
     definition = {
@@ -913,8 +973,31 @@ def plan_from_tasks(spec, tasks, template="default"):
         "nodes": nodes,
         "edges": edges,
     }
+    # 规划阶段就生成并冻结项目契约，后续设计与验收只能基于这份契约。
+    contract_errors = []
+    try:
+        project_contract = contract_mod.generate_contract(definition, freeze=True)
+        contract_errors = contract_mod.validate_contract(project_contract, definition)
+        if not contract_errors:
+            definition["project_contract"] = project_contract
+            definition["contract_hash"] = project_contract.get("contract_hash") or \
+                contract_mod.contract_fingerprint(project_contract)
+    except Exception as exc:
+        # 契约失败必须把错误带给调用方；调用方（规划/预览/启动）据此阻断保存。
+        contract_errors = ["契约生成失败：%s" % str(exc)[:300]]
+    if definition.get("project_contract"):
+        gate_id = _insert_contract_confirmation_gate(definition)
+        if gate_id:
+            trace.append("契约确认门：项目契约已冻结，人工确认前下游不启动")
+    else:
+        trace.append("契约校验未通过：%d 个问题，草稿不得保存或启动"
+                     % len(contract_errors))
+    tail_nodes = [n for n in nodes if not n.get("contract_gate")]
+    trace.append("收尾：" + " → ".join(n["name"] for n in tail_nodes[-3:]))
+    trace.append("共编排 %d 个节点 / %d 条边" % (len(nodes), len(edges)))
     return definition, {"trace": trace, "risk": risk, "tasks": len(tasks),
-                        "nodes": len(nodes), "edges": len(edges), "template": tpl["id"]}
+                        "nodes": len(nodes), "edges": len(edges), "template": tpl["id"],
+                        "contract_errors": contract_errors}
 
 
 # --------------------------------------------------------------------------
@@ -3616,8 +3699,9 @@ def decompose_spec(spec):
       P3 测试：每个模块一条「单元测试与回归」，要求 pytest 用例矩阵
       P4 评审：每个模块一条「代码评审」，对照验收条款给结论（不拆子步骤）
       P5 交付：集成联调 + 交付清单，收所有分支
-    除 P4 外每条任务都带 what（做什么）/ how（怎么做）/ files（落在哪）/ steps（子步骤）；
-    P4 的 steps 恒为空列表——评审是一次性读码出结论，没有可逐段交付的代码，
+    子步骤归属：设计/测试任务拆子步骤；编码、交付、工程骨架与契约任务以完整文件为交付单元，
+    steps 为空；P4 评审是一次性读码出结论，steps 也为空。
+    每条任务都带 what（做什么）/ how（怎么做）/ files 或 steps / acceptance（验收）。
     `plan_from_tasks` 再把它们变成 DAG 节点。
     """
     modules = [dict(m) for m in (spec.get("modules") or [])]
@@ -4156,6 +4240,11 @@ AGENT_ERR = {
     "FAILED_IMPORT":    {"category": "implementation", "label": "实现导入错误", "retryable": False},
     "FAILED_ASSERTION": {"category": "assertion",  "label": "断言失败", "retryable": False},
     "FAILED_TIMEOUT":   {"category": "timeout",    "label": "测试超时", "retryable": False},
+    # 设计输出与冻结的验收契约冲突：归因到规格/设计，不归因到实现。
+    "DESIGN_CONTRACT_CONFLICT": {"category": "design_conflict",
+                                 "label": "设计契约冲突", "retryable": True},
+    "PRD_CONTRACT_CONFLICT": {"category": "requirements_conflict",
+                              "label": "PRD 契约冲突", "retryable": True},
     # 执行器说成功、却拿不出报告：这是假绿，必须与测试失败区分开
     "FAILED_REPORT_MISSING": {"category": "report", "label": "报告缺失", "retryable": False},
     "FAILED_COVERAGE":  {"category": "coverage",   "label": "验收未覆盖", "retryable": False},
@@ -4374,6 +4463,13 @@ def _llm_prompt(node, context):
     if rework.get("note"):
         parts.append("人工已退回修改（第 %s 轮），必须落实以下意见后再输出：%s"
                      % (rework.get("round") or 1, rework.get("note")))
+    if context.get("contract"):
+        try:
+            summary = contract_mod.prompt_summary(context.get("contract"))
+        except Exception:
+            summary = ""
+        if summary:
+            parts.append(summary)
     return "\n".join(parts)
 
 
@@ -4478,10 +4574,64 @@ class DesignAgent(Agent):
             "不要调用工具，不要创建或修改文件，不要运行命令。",
             "只输出一个 JSON 对象，必须包含 artifact=\"design-v1\"、"
             "endpoints 数组和 entities 数组。",
+            "每个 endpoint 必须含 id、method、path、success_status（数字或数字数组）、"
+            "error_statuses（数字数组，无错误可留空数组）、request、response；"
+            "成功/错误状态码必须来自下方冻结契约，不得自造。",
             "可额外提供 design_notes 数组；每条说明对应的 AC、模块导出/输入输出、"
             "状态变化和错误处理。纯前端模块不得设计服务端 API。",
         ])
         modules = spec.get("modules") or []
+        api_lines = []
+        api = ((context.get("contract") or {}).get("api_contract") or {})
+        for route in (api.get("routes") or []):
+            allowed = [str(item) for item in (route.get("allowed_methods") or [])]
+            disallowed = [str(item) for item in (route.get("disallowed_methods") or [])]
+            statuses = []
+            for method, op in sorted((route.get("methods") or {}).items()):
+                codes = [str(code) for code in (op.get("success_statuses") or [])]
+                if codes:
+                    statuses.append("%s→%s" % (method, "/".join(codes)))
+                errors = [str(code) for code in (op.get("error_statuses") or [])]
+                if errors:
+                    statuses.append("%s错误→%s" % (method, "/".join(errors)))
+            api_lines.append(
+                "%s 允许：%s%s%s" % (
+                    route.get("path"),
+                    ",".join(allowed) or "（仅禁止/未确认）",
+                    ("；禁止方法：" + ",".join(disallowed)) if disallowed else "",
+                    ("；成功/错误状态：" + "，".join(statuses)) if statuses else "",
+                ))
+        unknown = api.get("unknown_path_statuses") or []
+        unsupported = api.get("unsupported_method_statuses") or []
+        validation = api.get("validation_error_statuses") or []
+        if unknown or unsupported:
+            api_lines.append("全局：未知路径 %s，已知路径未声明方法 %s"
+                             % ("/".join(str(x) for x in unknown) or "未约定",
+                                "/".join(str(x) for x in unsupported) or "未约定"))
+        if validation:
+            api_lines.append("全局：请求参数校验错误状态 %s（写方法或带路径参数的操作）"
+                             % "/".join(str(x) for x in validation))
+        for model in (api.get("models") or []):
+            if not isinstance(model, dict):
+                continue
+            fields = [str(item) for item in (model.get("fields") or [])]
+            if not fields:
+                continue
+            label = str(model.get("name") or "模型").strip()
+            mode = str(model.get("mode") or "required")
+            api_lines.append(
+                "响应模型 %s %s {%s}" % (
+                    label,
+                    "的键集合必须恰为" if mode == "exact" else "必须包含字段",
+                    ",".join(fields),
+                ))
+        storage = (context.get("contract") or {}).get("storage_contract") or {}
+        for table in (storage.get("tables") or []):
+            if isinstance(table, dict) and table.get("name"):
+                api_lines.append("数据库表 %s 必须包含列 {%s}" % (
+                    table.get("name"),
+                    ",".join(str(item) for item in (table.get("columns") or [])),
+                ))
         user = "\n".join([
             "原始需求：" + (context.get("requirement") or "（无）"),
             "规格名称：" + (spec.get("name") or ""),
@@ -4502,6 +4652,14 @@ class DesignAgent(Agent):
             "设计子步骤：" + "；".join(
                 "%s：%s" % (item.get("title") or "", item.get("how") or "")
                 for item in (task.get("steps") or [])[:8]),
+            "上次设计被拒绝/返工原因（必须据此修正，不能重复同一冲突）：" + (
+                str(node.get("rework_context") or "").strip()[:2000] or "无"),
+            "API 契约（唯一事实源，设计不得与它冲突；exact 响应模型的键集合"
+            "必须在 entities 中有一个字段集合完全一致的实体，required 模型"
+            "只要求实体包含列出的必填字段；数据库表列也要由实体覆盖；"
+            "每个 endpoint 的 error_statuses 必须完整列出该操作契约要求的"
+            "错误状态码，且不得添加契约未列出的状态码）：" + (
+                "；".join(api_lines) if api_lines else "本任务未解析到 API 契约"),
             "上游摘要：" + "；".join(
                 "%s：%s" % (item.get("name"), (item.get("summary") or "")[:200])
                 for item in upstream[:4]
@@ -4942,6 +5100,8 @@ class Engine:
             "workspace": "",
             "contract": None,
             "contract_errors": [],
+            # API 契约自相矛盾时，即使处于 soft 模式也拒绝启动。
+            "contract_blocking_errors": [],
             "artifacts": [],
             "recovered": False,
         }
@@ -4981,25 +5141,44 @@ class Engine:
         if CONTRACT_MODE == "off" or not tasks:
             self.run["contract"] = None
             self.run["contract_errors"] = []
+            self.run["contract_blocking_errors"] = []
             return
         try:
-            data = contract_mod.generate_contract(self.wf, freeze=True)
-            errors = contract_mod.validate_contract(data, self.wf)
+            frozen = self.wf.get("project_contract")
+            if isinstance(frozen, dict):
+                data = frozen
+                errors = []
+                declared = str(frozen.get("contract_hash") or "")
+                actual = contract_mod.contract_fingerprint(frozen)
+                if declared and declared != actual:
+                    errors.append("已冻结契约的内容与 contract_hash 不一致")
+            else:
+                data = contract_mod.generate_contract(self.wf, freeze=True)
+                errors = []
+            errors.extend(contract_mod.validate_contract(data, self.wf))
+            api_errors = contract_mod.api_contract_errors(data)
         except Exception as exc:
             data = None
             errors = ["契约生成异常：%s" % exc]
+            api_errors = []
         if errors:
             self.run["contract"] = None
             self.run["contract_errors"] = errors
+            self.run["contract_blocking_errors"] = api_errors
             self._emit("contract.invalid", None,
                        "契约校验未通过，回退旧规则：" + "；".join(errors[:3]))
             return
         self.run["contract"] = data
         self.run["contract_errors"] = []
-        self._emit("contract.ready", None,
-                   "项目契约已生成：%d 个任务 / %d 条验收"
-                   % (len(data.get("tasks") or []),
-                      len(data.get("acceptance") or [])))
+        self.run["contract_blocking_errors"] = api_errors
+        if api_errors:
+            self._emit("contract.invalid", None,
+                       "API 契约存在冲突/无效项：" + "；".join(api_errors[:3]))
+        else:
+            self._emit("contract.ready", None,
+                       "项目契约已生成：%d 个任务 / %d 条验收"
+                       % (len(data.get("tasks") or []),
+                          len(data.get("acceptance") or [])))
 
     def reset(self):
         with self.lock:
@@ -5048,6 +5227,14 @@ class Engine:
             if ai_review_policy is not None:
                 self.run["ai_review_policy"] = str(ai_review_policy or "auto")
             self._prepare_contract()
+            blocking = self.run.get("contract_blocking_errors") or []
+            if blocking:
+                message = ("API 契约存在冲突/无效项，即使 soft 模式也拒绝启动：" +
+                           "；".join(blocking[:6]))
+                self._emit("run.rejected", None, message)
+                self.run["status"] = "IDLE"
+                self.persist()
+                return False, message
             if self.run.get("contract_errors"):
                 if CONTRACT_MODE == "strict":
                     message = ("项目契约校验未通过，拒绝启动：" +
@@ -5224,6 +5411,12 @@ class Engine:
             if decision not in ("approve", "reject"):
                 return False, "未知审核操作：%s" % decision
 
+            if decision == "reject" and n.get("contract_gate"):
+                self._terminate_contract_confirmation(n, comment)
+                self.persist()
+                self.cond.notify_all()
+                return True, "ok"
+
             target = str(n.get("return_to") or "").strip()
             target_node = self.run["nodes"].get(target) if target else None
             if decision == "reject" and target:
@@ -5301,6 +5494,43 @@ class Engine:
             self.persist()
             self.cond.notify_all()
             return True, "ok"
+
+    def _terminate_contract_confirmation(self, n, comment=""):
+        """项目契约确认门被拒绝：终止本次运行，下游必须等修改后重新规划。"""
+        note = (comment or "项目契约未确认").strip()[:500]
+        reason = "项目契约未确认：%s；请调整规格或契约后重新规划再运行" % note
+        n["gate"]["human"] = "fail"
+        n["output"] = {"decision": "REJECTED", "approver": "值班工程师 · 张工",
+                       "comment": note, "signed_at": round(self.run["elapsed"], 2)}
+        n["message"] = reason
+        n["attempts"][-1]["result"] = "failed"
+        n["attempts"][-1]["error_code"] = "E-CONTRACT-CONFIRM"
+        n["logs"].append("✗ " + reason)
+        entry = {
+            "node_id": n["id"], "node_name": n.get("name"),
+            "decision": "REJECTED", "comment": note,
+            "approver": "值班工程师 · 张工", "at": round(self.run["elapsed"], 2),
+        }
+        self.run.setdefault("approval_history", []).append(entry)
+        n.setdefault("approval_history", []).append(dict(entry))
+        self._set_status(n, "FAILED", reason)
+        for other in self.run["nodes"].values():
+            if other["id"] == n["id"]:
+                continue
+            other["executing"] = False
+            other.pop("exec_token", None)
+            other.pop("exec_started", None)
+            if other["status"] not in ("SUCCESS", "SKIPPED", "FAILED", "CANCELLED"):
+                self._set_status(other, "CANCELLED", "项目契约未确认，流程终止")
+        for e in self.run["edges"]:
+            if e["source"] == n["id"]:
+                e["active"] = False
+        self.run["status"] = "FAILED"
+        self.run["finished_at"] = time.time()
+        self.run["failure_reason"] = reason + "，流程已终止"
+        self._emit("approval.terminated", n["id"], reason)
+        self._emit("run.finished", None, "运行失败结束：%s" % reason)
+        self._archive()
 
     def _terminate_by_gate(self, n, score, expression):
         """质量门判定 FALSE：硬门终止本次运行。
@@ -5640,6 +5870,8 @@ class Engine:
         target["message"] = "人工要求回到编码环节，等待重新编码"
         target.pop("format_failure_signature", None)
         target.pop("format_failure_count", None)
+        target.pop("contract_failure_signature", None)
+        target.pop("contract_failure_count", None)
         target.setdefault("logs", []).append("↩ 人工要求回到编码环节，第 %d 轮" % rounds)
         self._set_status(target, "READY", target["message"])
         n["rework"] = {"note": note,
@@ -5706,6 +5938,8 @@ class Engine:
             # 人工重试可能刚换过模型/参数；格式熔断必须从这里重新计数。
             n.pop("format_failure_signature", None)
             n.pop("format_failure_count", None)
+            n.pop("contract_failure_signature", None)
+            n.pop("contract_failure_count", None)
             signature = self._workspace_signature(n)
             changed = bool(signature) and signature != n.get("retry_signature")
             n["retry_signature"] = signature
@@ -6821,10 +7055,11 @@ class Engine:
             if contract_task is not None or node.get("kind") == "verification":
                 ctx["task"] = contract_mod.scoped_task(
                     ctx.get("task") or {}, contract_data, contract_task_all)
-        if contract_task is not None:
+        if contract_data:
             ctx = dict(ctx)
             ctx["contract"] = contract_data
-            ctx["contract_task"] = contract_task
+            if contract_task is not None:
+                ctx["contract_task"] = contract_task
         ws = tool_agent.Workspace(ws_dir).ensure()
         try:
             agent_settings = (SETTINGS.spec(ctx.get("ai_id"))
@@ -7044,6 +7279,18 @@ class Engine:
         if not result.ok:
             return result
         output = dict(result.output or {})
+        contract = ctx.get("contract") or self.run.get("contract") or {}
+        api_contract = contract.get("api_contract") or {}
+        if api_contract.get("routes") or api_contract.get("models"):
+            conflicts = contract_mod.design_contract_conflicts(
+                output, contract,
+                module_id=task.get("module_id") or node.get("module"))
+            if conflicts:
+                output["contract_conflicts"] = conflicts
+                reason = "设计与冻结验收契约冲突：" + "；".join(conflicts[:6])
+                self._agent_log(node.get("id"), "✗ " + reason)
+                return AgentResult.failure(
+                    make_error("DESIGN_CONTRACT_CONFLICT", reason), output)
         files = [str(path).replace("\\", "/").strip()
                  for path in (task.get("files") or []) if str(path).strip()]
         if files:
@@ -7456,6 +7703,16 @@ class Engine:
             if not isinstance(result, AgentResult):
                 result = AgentResult.failure(
                     make_error("E-AGENT", "执行器返回了非法结果类型"))
+            if (isinstance(result, AgentResult) and result.ok
+                    and str(ctx["node"].get("out_schema") or "") == "prd-v1"):
+                conflicts = contract_mod.prd_contract_conflicts(
+                    result.output or {}, ctx.get("contract"))
+                if conflicts:
+                    reason = ("PRD/验收与冻结契约冲突：" +
+                              "；".join(conflicts[:6]))
+                    result = AgentResult.failure(
+                        make_error("PRD_CONTRACT_CONFLICT", reason),
+                        dict(result.output or {}))
         except Exception as exc:                    # 执行器异常不应拖垮调度线程
             result = AgentResult.failure(
                 make_error("E-AGENT", "执行器异常：%s" % exc))
@@ -7858,6 +8115,9 @@ class Engine:
                 self._mark_run_step(n, "failed", "没有产出结构化测试报告")
                 return self._handle_test_failure(n, AgentResult.failure(error))
             self._store_test_result(n, output)
+            # 冻结测试任务直接进入执行阶段，不会经过“生成阶段”那次 output 写入；
+            # 这里补记执行结果，否则节点 SUCCESS 却 output=None，下游评审读到空。
+            n["output"] = output
             report = output.get("test_report") or n.get("test_report") or {}
             execution = report.get("execution") or {}
             if (output.get("mock") or execution.get("kind") == "mock"
@@ -8669,6 +8929,8 @@ class Engine:
         n.pop("retry_signature", None)
         n.pop("format_failure_signature", None)
         n.pop("format_failure_count", None)
+        n.pop("contract_failure_signature", None)
+        n.pop("contract_failure_count", None)
         n["rework"] = {}
         n["diagnosis"] = {}
         n["failure_route"] = {}
@@ -9831,6 +10093,37 @@ class Engine:
         n["message"] = "%s：%s" % (label, reason)
         self._set_status(n, "FAILED", n["message"])
 
+        if code in ("DESIGN_CONTRACT_CONFLICT", "PRD_CONTRACT_CONFLICT"):
+            # 契约冲突只允许有限返工；同一冲突再次出现说明模型没有按反馈修正，
+            # 或规格本身有冲突，不再自动推进下游，转人工调整规格/契约。
+            normalized = re.sub(r"\s+", " ", str(reason or "")).strip()
+            signature = (code + "|" + normalized)[:320]
+            same_count = int(n.get("contract_failure_count") or 0) + 1
+            if n.get("contract_failure_signature") != signature:
+                same_count = 1
+            n["contract_failure_signature"] = signature
+            n["contract_failure_count"] = same_count
+            max_retries = int(n.get("max_retries", 2) or 0)
+            if same_count >= 2 or int(n.get("retry_count") or 0) >= max_retries:
+                conflict_label = ("PRD 与冻结契约冲突" if code == "PRD_CONTRACT_CONFLICT"
+                                  else "设计与冻结契约冲突")
+                n["failure_route"] = {
+                    "action": "human",
+                    "reason": "same_signature" if same_count >= 2 else "retry_exhausted",
+                    "owner": "agent", "category": "AGENT_ERROR",
+                    "signature": signature, "same_count": same_count,
+                    "message": "契约冲突未收敛，转人工处理",
+                    "at": round(self.run.get("elapsed") or 0, 2),
+                }
+                self._set_status(
+                    n, "WAITING_HUMAN",
+                    "%s未收敛（%d 次）：%s；请人工调整规格或契约后重跑"
+                    % (conflict_label, same_count, normalized[:180]))
+                self.run["status"] = "WAITING_HUMAN"
+                self._emit("human.escalated", n["id"],
+                           "同一契约冲突重复出现，已停止自动重试并转人工")
+                return
+
         if code == "E-FORMAT":
             # 同一格式错误连续出现时，重试只是把同一段脏输出再送一遍。
             # 先把行号归一化，再按“错误码+错误正文”做同签名熔断；人工换模型或
@@ -10737,7 +11030,25 @@ class Handler(BaseHTTPRequestHandler):
                            "warnings": warnings, "stats": stats})
 
     # ---------- 设计规格 ----------
+    def _unchecked_frozen_spec(self, body):
+        """普通规格保存接口不得绕过契约校验直接把需求标成冻结。"""
+        meta = body.get("requirements") if isinstance(body, dict) else None
+        if not isinstance(meta, dict) or meta.get("status") != "frozen":
+            return None
+        problems = contract_mod.spec_contract_problems(body)
+        if not problems:
+            return None
+        return self._json({
+            "ok": False,
+            "message": "需求文档的契约校验未通过，不能冻结",
+            "errors": problems,
+            "code": "E-CONTRACT",
+        }, 409)
+
     def _create_spec(self, body):
+        blocked = self._unchecked_frozen_spec(body)
+        if blocked:
+            return blocked
         try:
             spec = SPECS.create(body)
         except SpecError as exc:
@@ -10745,6 +11056,9 @@ class Handler(BaseHTTPRequestHandler):
         return self._json({"ok": True, "message": "规格已创建", "spec": spec})
 
     def _save_spec(self, spec_id, body):
+        blocked = self._unchecked_frozen_spec(body)
+        if blocked:
+            return blocked
         try:
             spec, err = SPECS.update(spec_id, body)
         except SpecError as exc:
@@ -10806,6 +11120,23 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": False, "message": "规格不存在"}, 404)
         if ENGINE.run["status"] not in ("IDLE", "SUCCESS", "FAILED", "CANCELLED"):
             return self._json({"ok": False, "message": "运行进行中，暂不能重建草稿"}, 409)
+        req_meta = spec.get("requirements") or {}
+        if req_meta and req_meta.get("status") != "frozen":
+            return self._json({
+                "ok": False,
+                "message": "规格当前不是已冻结状态（%s），请先重新讨论并冻结"
+                           % (req_meta.get("status") or "未冻结"),
+                "code": "E-SPEC-NOT-FROZEN",
+            }, 409)
+        spec_problems = contract_mod.spec_contract_problems(spec)
+        if spec_problems:
+            return self._json({
+                "ok": False,
+                "message": "规格契约校验未通过，不能编排",
+                "errors": spec_problems,
+                "code": "E-CONTRACT",
+            }, 409)
+
         wid = STORE.default_id()
         wf = STORE.get(wid) if wid else None
         if not wf:
@@ -10817,6 +11148,13 @@ class Handler(BaseHTTPRequestHandler):
                                                body.get("template") or "default")
         except TemplateError as exc:
             return self._json({"ok": False, "message": str(exc)}, 400)
+        if meta.get("contract_errors"):
+            return self._json({
+                "ok": False,
+                "message": "生成的契约校验未通过，不能保存草稿",
+                "errors": meta.get("contract_errors") or [],
+                "code": "E-CONTRACT",
+            }, 409)
         ok, errors, warnings, stats = validate_workflow(definition)
         if not ok:
             # 编排器自检失败：不写入仓库，把问题原样抛回
@@ -10937,10 +11275,29 @@ class Handler(BaseHTTPRequestHandler):
 
         template = body.get("template") or session.get("template") or "default"
         tasks = session["tasks"]
+        req_meta = spec.get("requirements") or {}
+        if req_meta and req_meta.get("status") != "frozen":
+            return self._json({
+                "ok": False,
+                "message": "规格当前不是已冻结状态（%s），请先重新讨论并冻结"
+                           % (req_meta.get("status") or "未冻结"),
+                "code": "E-SPEC-NOT-FROZEN",
+            }, 409)
+        spec_problems = contract_mod.spec_contract_problems(spec)
+        if spec_problems:
+            return self._json({"ok": False,
+                               "message": "规格契约校验未通过，不能编排",
+                               "errors": spec_problems,
+                               "code": "E-CONTRACT"}, 409)
         try:
             definition, meta = plan_from_tasks(spec, tasks, template)
         except TemplateError as exc:
             return self._json({"ok": False, "message": str(exc)}, 400)
+        if meta.get("contract_errors"):
+            return self._json({"ok": False,
+                               "message": "生成的契约校验未通过，不能保存草稿",
+                               "errors": meta.get("contract_errors") or [],
+                               "code": "E-CONTRACT"}, 409)
         ok, errors, warnings, stats = validate_workflow(definition)
         if not ok:
             return self._json({"ok": False, "message": "讨论产出的任务编排成的图未通过校验",
@@ -10991,6 +11348,20 @@ class Handler(BaseHTTPRequestHandler):
                    "modules": doc.get("modules") or [],
                    "constraints": doc.get("constraints") or [],
                    "requirements": meta}
+        problems = contract_mod.spec_contract_problems(payload)
+        if problems:
+            with PLANNER.lock:
+                session["contract_problems"] = list(problems)
+                session["status"] = "needs_decision"
+                session["stage"] = ("冻结前契约校验未通过 · %d 个冲突，"
+                                    "请让 AI 按冲突修订" % len(problems))
+            return self._json({
+                "ok": False,
+                "message": "需求文档的契约校验未通过，不能冻结",
+                "errors": problems,
+                "code": "E-CONTRACT",
+                "session_id": sid,
+            }, 409)
         if old:
             spec, err = SPECS.update(spec_id, payload)
             if err:
@@ -11020,6 +11391,7 @@ class Handler(BaseHTTPRequestHandler):
         if ENGINE.run["status"] not in ("IDLE", "SUCCESS", "FAILED", "CANCELLED"):
             return self._json({"ok": False,
                                "message": "运行进行中，画布正在跟随运行状态，稍后再预览"}, 409)
+        spec_problems = contract_mod.spec_contract_problems(spec)
         result = PM_AGENT.decompose(spec)
         tasks = result["tasks"]
         try:
@@ -11027,16 +11399,26 @@ class Handler(BaseHTTPRequestHandler):
                                                body.get("template") or "default")
         except TemplateError as exc:
             return self._json({"ok": False, "message": str(exc)}, 400)
+        preview_contract = list(spec_problems)
+        for problem in meta.get("contract_errors") or []:
+            if problem not in preview_contract:
+                preview_contract.append(problem)
         ok, errors, warnings, stats = validate_workflow(definition)
         if not ok:
             return self._json({"ok": False, "message": "预演出的图未通过校验",
                                "errors": errors}, 500)
         definition = dict(definition, preview=True, spec_id=spec["id"],
                           spec_revision=spec.get("revision"))
+        preview_message = ("预演：%d 条任务 → %d 个节点 / %d 条边（未保存）"
+                           % (len(tasks), stats["nodes"], stats["edges"]))
+        if preview_contract:
+            preview_message += ("；契约校验未通过 %d 项，正式编排会被阻止"
+                                % len(preview_contract))
         return self._json({
             "ok": True, "preview": True,
-            "message": "预演：%d 条任务 → %d 个节点 / %d 条边（未保存）"
-                       % (len(tasks), stats["nodes"], stats["edges"]),
+            "message": preview_message,
+            "contract_ok": not preview_contract,
+            "contract_problems": preview_contract,
             "spec": {"id": spec["id"], "name": spec["name"],
                      "revision": spec.get("revision"), "content_hash": spec.get("content_hash")},
             "definition": definition, "tasks": tasks, "trace": result["trace"],

@@ -119,6 +119,8 @@ globalThis.localStorage = {
   removeItem(k) { delete this._data[k]; }
 };
 globalThis.window.localStorage = globalThis.localStorage;
+// 本用例断言每个节点都渲染出来，显式关闭默认合并视图。
+globalThis.localStorage.setItem('autflow.compact', '0');
 globalThis.confirm = () => true;
 globalThis.EventSource = class {
   constructor(url) {

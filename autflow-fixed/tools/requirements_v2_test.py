@@ -13,6 +13,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 
 import multi_agent as ma  # noqa: E402
+import contract  # noqa: E402
 
 PASSED = []
 FAILED = []
@@ -387,6 +388,111 @@ def test_gate_empty():
           any(b["rule"] == "empty" for b in gate["blockers"]), str(gate["blockers"]))
 
 
+def contract_draft(api_text):
+    raw = raw_draft()
+    raw["apis"] = ["GET /api/bookings（成功 200）"]
+    raw["modules"][0]["acceptance"] = [{
+        "text": api_text,
+        "measure": "运行 pytest tests/test_timer.py::test_fire，断言预期状态码",
+        "source": "构想：预约列表",
+    }]
+    draft, errors = ma.normalize_draft(raw)
+    assert draft, errors
+    return draft
+
+
+def test_contract_roundtrip_and_conflicts():
+    good = contract_draft("调用 GET /api/bookings 返回 200 与列表")
+    eq("normalize_draft 保留接口声明", good["apis"],
+       ["GET /api/bookings（成功 200）"])
+    doc = ma.render_requirements(good, [], {"ok": True, "counts": {}}, 1)
+    check("正文写出接口约定章节", "## 接口约定" in doc["body"], doc["body"][:300])
+    eq("合规规格契约 0 冲突", contract.spec_contract_problems(doc), [])
+
+    bad_method = contract_draft("调用 POST /api/bookings 返回 201")
+    doc2 = ma.render_requirements(bad_method, [], {"ok": True, "counts": {}}, 1)
+    problems2 = contract.spec_contract_problems(doc2)
+    check("未声明的成功方法被拦",
+          any("未允许的方法" in p for p in problems2), str(problems2))
+
+    no_api = contract_draft("调用 GET /api/bookings 返回 200 与列表")
+    no_api["apis"] = []
+    doc3 = ma.render_requirements(no_api, [], {"ok": True, "counts": {}}, 1)
+    problems3 = contract.spec_contract_problems(doc3)
+    check("验收引用接口但规格未声明接口时被拦",
+          any("没有声明接口路由" in p for p in problems3), str(problems3))
+
+    # 声明后正文里的 300 字截断不能吞掉后段路由/状态码
+    long = contract_draft("调用 GET /api/bookings 返回 200 与列表")
+    long["modules"][0]["acceptance"][0]["text"] = ("x" * 320) + " GET /api/bookings 返回 200"
+    doc4 = ma.render_requirements(long, [], {"ok": True, "counts": {}}, 1)
+    check("长验收仍保留完整路由与状态码",
+          "GET /api/bookings 返回 200" in doc4["body"], doc4["body"][-400:])
+
+
+def test_settle_repairs_contract_before_done():
+    draft = contract_draft("调用 POST /api/bookings 返回 201")
+    revised = contract_draft("调用 GET /api/bookings 返回 200 与列表")
+    revised["apis"] = ["GET /api/bookings（成功 200）",
+                       "POST /api/bookings（成功 201）"]
+    gate = ma.requirements_gate(draft, [])
+    check("测试草案先通过门禁", gate.get("ok"), str(gate.get("blockers")))
+
+    manager = ma.PlanManager(None, object(), emitter=lambda *a, **k: None)
+    calls = []
+    manager._repair_contract = lambda session, cur, problems: (
+        calls.append(list(problems)) or revised)
+    session = {"id": "PL-contract", "draft": draft, "comments": [],
+               "decisions": [], "minutes": [], "human_notes": [],
+               "reopen_history": [], "requirements_version": 1,
+               "status": "running", "stage": "", "error": None}
+    manager._settle(session, gate)
+    eq("契约冲突回传 AI 修订一次", len(calls), 1)
+    eq("修复到 0 冲突后才完成", session.get("status"), "done")
+    eq("完成会话不残留契约问题", session.get("contract_problems"), [])
+    check("冻结正文包含修订后的接口声明",
+          "POST /api/bookings" in (session.get("requirements") or {}).get("body", ""))
+
+    unresolved = contract_draft("调用 POST /api/bookings 返回 201")
+    manager2 = ma.PlanManager(None, object(), emitter=lambda *a, **k: None)
+    manager2._repair_contract = lambda session, cur, problems: None
+    session2 = {"id": "PL-contract-2", "draft": unresolved, "comments": [],
+                "decisions": [], "minutes": [], "human_notes": [],
+                "reopen_history": [], "requirements_version": 1,
+                "status": "running", "stage": "", "error": None}
+    manager2._settle(session2, ma.requirements_gate(unresolved, []))
+    eq("修不好时不能置为完成", session2.get("status"), "needs_decision")
+    problems = session2.get("contract_problems") or []
+    check("未解决契约冲突仍保留", bool(problems), str(problems))
+    card = session2.get("decision_card") or {}
+    check("决策卡包含契约冲突项",
+          any(it.get("kind") == "contract" for it in card.get("items") or []),
+          str(card.get("items")))
+
+    # 契约修好了但把门禁弄坏：也不能直接 done
+    broken = contract_draft("调用 GET /api/bookings 返回 200 与列表")
+    broken["modules"][0]["acceptance"][0]["measure"] = "先这样"
+    gate_bad = ma.requirements_gate(broken, [])
+    check("测试草案的门禁确实失败", not gate_bad.get("ok"),
+          str(gate_bad.get("blockers")))
+    manager3 = ma.PlanManager(None, object(), emitter=lambda *a, **k: None)
+    manager3._repair_contract = lambda session, cur, problems: broken
+    session3 = {"id": "PL-contract-3", "draft": draft, "comments": [],
+                "decisions": [], "minutes": [], "human_notes": [],
+                "reopen_history": [], "requirements_version": 1,
+                "status": "running", "stage": "", "error": None}
+    manager3._settle(session3, gate)
+    eq("修复后门禁失败不能置为完成", session3.get("status"), "needs_decision")
+    eq("门禁失败且契约无冲突时不残留契约问题",
+       session3.get("contract_problems"), [])
+    card3 = session3.get("decision_card") or {}
+    check("决策卡保留门禁阻塞项",
+          any(b.get("rule") == "measure" for b in card3.get("blockers") or []),
+          str(card3.get("blockers")))
+    check("门禁失败时不显示为可冻结",
+          "可冻结" not in session3.get("stage", ""), session3.get("stage", ""))
+
+
 def test_resume_requirements_triggers_gate_repair():
     raw = raw_draft()
     raw["modules"][0]["acceptance"][0]["measure"] = "页面看起来正常，用户能用就行"
@@ -412,6 +518,8 @@ def main():
                test_patch, test_clean_comment, test_add_comments_dedupe,
                test_apply_actions, test_reopen, test_answer_decisions,
                test_decision_card, test_question_dedupe, test_render, test_simple,
+               test_contract_roundtrip_and_conflicts,
+               test_settle_repairs_contract_before_done,
                test_resume_requirements_triggers_gate_repair):
         try:
             fn()

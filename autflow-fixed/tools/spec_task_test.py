@@ -341,7 +341,10 @@ def main():
           "删除任务节点后校验拒绝悬空任务")
     bad_rollback = server._clone(definition)
     mapped = next(n for n in bad_rollback["nodes"] if n.get("rollback_to"))
-    mapped["rollback_to"] = bad_rollback["nodes"][-1]["id"]
+    # 不能拿 nodes[-1]：契约确认门插在 start 之后，可能是全图上游；
+    # 用 end 节点作为明确的“非上游”目标。
+    end_node = next(n for n in bad_rollback["nodes"] if n.get("type") == "end")
+    mapped["rollback_to"] = end_node["id"]
     valid_rollback, rollback_errors, _, _ = server.validate_workflow(bad_rollback)
     check(not valid_rollback and any(e["code"] == "E-ROLLBACK" for e in rollback_errors),
           "回退目标不是测试节点上游时校验拒绝（E-ROLLBACK）")

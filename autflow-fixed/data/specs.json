@@ -2321,5 +2321,1470 @@
     "updated_at": "2026-12-21T14:45:30",
     "revision": 1,
     "content_hash": "2f10ad0a77c2c975179359659a7fc6d1f809986e193dc16a457e7ad055544f69"
+  },
+  "SP7": {
+    "id": "SP7",
+    "name": "学生教室预约系统 MVP 需求草案",
+    "summary": "面向学生提供注册登录、教室查询、预约创建与查看、取消本人预约的 JSON API 服务，服务端校验开放时段、容量与冲突，并保证并发预约唯一生效，无管理员和审批流程。",
+    "body": "# 学生教室预约系统 MVP 需求草案\n\n面向学生提供注册登录、教室查询、预约创建与查看、取消本人预约的 JSON API 服务，服务端校验开放时段、容量与冲突，并保证并发预约唯一生效，无管理员和审批流程。\n\n## 范围与不做的事\n\n- 这次不做：管理员账号、管理员页面、管理员接口、审批流程\n- 这次不做：学生创建、修改、删除教室和开放时段\n- 这次不做：通知功能（邮件、短信、站内信）、签到、支付、违约处罚\n- 这次不做：多角色权限（教师、管理员等）、多校区、多租户\n- 这次不做：预约候补、自动取消、审批状态流转\n- 这次不做：前端页面与移动端界面，本次 MVP 以 JSON API 交付和验收为准\n\n## 模块与验收\n\n### M1 初始化与数据持久化（P0）\n\n目标：启动时自动建表并写入可重复执行且不重复的教室与开放时段种子数据，服务重启后预约数据仍可查询。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-1.1 | 首次启动自动建表并写入至少 2 间教室，每间教室包含 id、name、building、capacity、open_slots；open_slots 为对象数组，每个元素含 start_time、end_time（HH:MM 字符串）；默认种子中至少有一间 capacity 不小于 10 且其 open_slots 中存在 start_time=08:00、end_time=22:00 的元素。 | 删除项目根目录默认 SQLite 文件 app.db，执行 python app.py；注册并登录后 GET /api/classrooms，断言 HTTP 200，返回数组长度不小于 2，每条含 id、name、building、capacity、open_slots；遍历 open_slots 对象，至少存在一条 capacity 不小于 10 且 start_time=08:00、end_time=22:00 的教室。 | — | 构想二、三；assumption: 默认种子数据采用 R101/A栋/30/08:00-22:00、R102/A栋/20/09:00-18:00、R201/B栋/50/08:00-20:00 |\n| AC-1.2 | 重复启动不会重复写入初始化教室和开放时段；种子幂等键为教室 (name,building) 与开放时段 (classroom_id,start_time,end_time)，已存在则跳过不更新不删除；验收通过 API 比较两次启动后的教室列表与 open_slots 内容一致，并通过 sqlite3 app.db 'SELECT COUNT(*) FROM classrooms;' 断言行数等于 API 返回长度。 | 删除 app.db 后启动、注册登录、GET /api/classrooms，记录排序后的教室 id 列表 L1、数组长度 N 和每间 open_slots 内容；停止服务后再次执行 python app.py，重新登录并 GET /api/classrooms，记录 L2；断言 L1 与 L2 完全相等，数组长度仍为 N，每间 open_slots 内容与第一次一致；执行 sqlite3 app.db 'SELECT COUNT(*) FROM classrooms;' 返回值等于 N。 | — | 构想二 |\n| AC-1.3 | 服务重启后已有预约仍然存在。 | 学生 A 创建一条未来预约并记录返回的预约 id；停止 python app.py 后重新启动，重新登录学生 A，GET /api/bookings/mine，断言返回数组中存在该 id，且 status=active，classroom_id、date、start_time、end_time、people 与创建时一致。 | — | 构想四.9、五.6 |\n\n### M2 学生注册、登录与访问控制（P0）\n\n目标：学生使用学号唯一注册、使用学号和密码登录获得 token，除注册、登录、健康检查外的接口拒绝缺失或无效 token。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-2.1 | 注册成功、学号唯一、登录成功返回非空 token；注册必填 student_no、name、password，student_no 为非空字符串且唯一，name 长度 1-50，password 长度 6-64；注册 201 响应含 id、student_no，不含 password，不含 token；token 仅由登录返回。 | POST /api/register，JSON 请求体 student_no=2024001、name=张三、password=pass123，断言 HTTP 201，响应 JSON 含 id、student_no，且不含 password 字段；再次 POST /api/register 相同 student_no，断言 HTTP 409；POST /api/login，JSON 请求体 student_no=2024001、password=pass123，断言 HTTP 200，响应 token 为非空字符串。 | — | 构想三、四.1 |\n| AC-2.2 | 密码错误返回 401。 | POST /api/login，JSON 请求体 student_no=2024001、password=wrong，断言 HTTP 401，且响应体可被 JSON 解析。 | — | 构想五.1 |\n| AC-2.3 | 受保护接口缺少 token 或携带无效 token 时返回 401，健康检查、注册、登录无需 token；验收使用具体请求体 classroom_id=1、date=当前日期加 7 天、start_time=10:00、end_time=11:00、people=2、purpose=test，DELETE 使用测试中已创建并记录的预约 id，不使用固定 id=1；每个接口与 token 情形单独断言状态码与 JSON 可解析。 | 分别用无 Authorization 头和 Authorization: Bearer invalid 请求 GET /api/classrooms、POST /api/bookings（请求体为合法预约字段）、GET /api/bookings/mine、DELETE /api/bookings/1，断言全部 HTTP 401 且响应体可被 JSON 解析；GET /api/health 无 token 断言 HTTP 200；POST /api/register 和 POST /api/login 无 token 时按本模块前两条断言的状态码响应。 | — | 构想二、三 |\n\n### M3 教室查询与占用时段展示（P0）\n\n目标：学生可按日期和容量筛选教室并查看指定日期已占用时段，且不能创建或修改教室、开放时段。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-3.1 | 教室列表返回固定字段 id、name、building、capacity、open_slots，并支持按 min_capacity 筛选；当请求带 date 参数时每个教室对象额外含 occupied_slots 数组，元素为对象且仅含 start_time、end_time（HH:MM），不含预约人信息，不合并相邻时段，无占用时为空数组；不带 date 参数时不出现 occupied_slots 字段。 | 登录后 GET /api/classrooms，记录返回的教室 id 与 capacity；再 GET /api/classrooms?min_capacity=25，断言 HTTP 200，返回数组中每条 capacity 均不小于 25，且不包含无筛选列表中 capacity 小于 25 的教室 id；GET /api/classrooms?date=2030-01-01&min_capacity=1，断言 HTTP 200，每个教室对象含 occupied_slots 数组。 | — | 构想三、四.2 |\n| AC-3.2 | 已占用时段反映 active 预约，取消后不再占用。 | 学生 A 在教室 C、未来日期 D 创建 13:00-14:00 预约，断言 HTTP 201；登录后 GET /api/classrooms?date=D&min_capacity=1，在返回中找到教室 C，断言 occupied_slots 中存在 start_time=13:00、end_time=14:00 的对象；A 取消该预约后再次 GET 同一 URL，断言教室 C 的 occupied_slots 中不再存在 start_time=13:00、end_time=14:00 的对象。 | — | 构想四.2、四.7 |\n| AC-3.3 | 不存在学生创建或修改教室、开放时段的接口。 | 携带学生 token 发送 POST /api/classrooms（请求体含 name、building、capacity）、PUT /api/classrooms/1、POST /api/open_slots，断言每个响应状态码为 404 或 405，不能出现 2xx；GET /api/admin 断言状态码 404。 | — | 构想三、五.5 |\n\n### M4 预约创建与冲突校验（P0）\n\n目标：服务端校验未来时间、30 分钟粒度、开始早于结束、开放时段、教室存在与容量，冲突返回 409，首尾相接不冲突。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-4.1 | 合法预约创建成功并立即生效为 active。 | 选取默认种子中教室 C、未来日期 D、开放时段 08:00-22:00；学生 A POST /api/bookings，JSON 请求体 classroom_id=C、date=D、start_time=10:00、end_time=11:00、people=2、purpose=小组讨论，断言 HTTP 201，响应含非空 id、status=active，且 classroom_id、date、start_time、end_time、people、purpose 与请求一致；GET /api/bookings/mine 断言数组包含该 id。 | — | 构想四.3、四.4、四.7 |\n| AC-4.2 | 过期日期、结束时间不晚于开始时间、非 30 分钟粒度、超过容量、开放时段外、教室不存在均返回 400；时间格式固定为 HH:MM 24 小时制，日期格式固定为 YYYY-MM-DD；服务端“当前日期”以服务器本地时区当日 00:00 为基准，验收在同一自然日内完成；D 为当前日期加 7 天；“过期日期”指 date 早于服务端当前日期；开放时段外子用例固定取所选教室 open_slots 中 start_time 最早的元素 O1，若 O1 为 00:00 则改用该教室 open_slots 中 start_time 不早于 08:00 的第一个元素，若该教室不存在任何 start_time 不早于 08:00 的元素，则本子用例固定使用 start_time=O1 前 30 分钟、end_time=O1 的请求并断言 400（即该子用例始终执行，不跳过）。 | 选取教室 C 并读取其 capacity 与第一个 open_slots 的 start_time=O1；未来日期 D 取当前日期加 7 天；依次发送：date=D-30 天且 10:00-11:00；date=D 且 10:00-10:00；date=D 且 10:15-11:15；date=D 且 10:00-11:00、people=capacity+1；date=D、start_time=O1 前 30 分钟、end_time=O1；classroom_id=999999；每个请求断言 HTTP 400 且响应体可被 JSON 解析。 | — | 构想五.5 |\n| AC-4.3 | 同一教室同一日期时间段重叠返回 409，结束时间等于另一条预约开始时间可以同时成功。 | 学生 A 在教室 C、未来日期 D 创建 10:00-11:00，断言 HTTP 201；学生 B 在教室 C、日期 D 创建 10:30-11:30，断言 HTTP 409；学生 B 再在教室 C、日期 D 创建 11:00-12:00，断言 HTTP 201。 | `验证：注册学生 A、B 并登录获得 token；选取默认种子中教室 C、未来日期 D（当前日期加 7 天）；学生 A 带 token POST /api/bookings，JSON 请求体 classroom_id=C、date=D、start_time=10:00、end_time=11:00、people=2、purpose=test，断言 HTTP 201；学生 B 带 token POST /api/bookings，JSON 请求体 classroom_id=C、date=D、start_time=10:30、end_time=11:30、people=2、purpose=test，断言 HTTP 409 且响应体可被 JSON 解析；学生 B 再带 token POST /api/bookings，JSON 请求体 classroom_id=C、date=D、start_time=11:00、end_time=12:00、people=2、purpose=test，断言 HTTP 201；最后执行 sqlite3 app.db \"SELECT COUNT(*) FROM bookings WHERE classroom_id=C AND date=D AND status='active' AND start_time<'12:00' AND end_time>'10:` | 构想四.6、五.2 |\n\n### M5 并发预约控制（P0）\n\n目标：两个学生同时预约同一教室同一日期重叠时段时，最多一个成功，另一个返回 409。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-5.1 | 并发提交同一教室同一日期同一时段，两个请求只允许一个返回 201，另一个返回 409。 | 注册学生 A、B 并获得 token；选教室 C、未来日期 D、时段 14:00-15:00；用 Python threading.Barrier(2) 与两个线程同时向 POST /api/bookings 发送相同请求体 classroom_id=C、date=D、start_time=14:00、end_time=15:00、people=2，两个请求分别带 A、B 的 Authorization: Bearer token；收集状态码并排序，断言等于 [201,409]；执行 sqlite3 app.db \"SELECT COUNT(*) FROM bookings WHERE cla | `注册学生 A、B 并获得 token；选教室 C、未来日期 D、时段 14:00-15:00；用 Python threading.Barrier(2) 与两个线程同时向 POST /api/bookings 发送相同请求体 classroom_id=C、date=D、start_time=14:00、end_time=15:00、people=2，两个请求分别带 A、B 的 Authorization: Bearer token；收集状态码并排序，断言等于 [201,409]；随后执行 sqlite3 app.db \"SELECT COUNT(*) FROM bookings WHERE classroom_id=C AND date=D AND status='active' AND start_time<'15:00' AND end_time>'14:00';\"，断言结果为 1。实现侧约定：冲突检查与插入在同一 SQLite 事务内完成（见 C3），重叠冲突统一映射为 HTTP 409，409 响应体为可解析 JSON 且含冲突标识字段（如 error=conflict）。` | 构想四.8、五.3 |\n\n### M6 我的预约查看与取消（P0）\n\n目标：学生只能查看自己的预约、只能取消自己的 active 未来预约，取消后释放时段，开始时间过后不能取消。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-6.1 | 学生只能看到自己的预约，不能查看别人的预约；系统不提供 GET /api/bookings/{id} 单条查询接口，该路径不属于本 MVP 定义的接口，任何请求按未定义路由处理（404 或 405）。 | 学生 A 和学生 B 各创建一条不冲突预约，记录 idA 和 idB；A 带 token GET /api/bookings/mine，断言返回数组的 id 集合包含 idA、不包含 idB；B 带 token GET /api/bookings/mine，断言返回数组的 id 集合包含 idB、不包含 idA；A 带 token GET /api/bookings/idB，断言 HTTP 404 或 405，不能返回 idB 的预约详情。 | — | 构想三、五.4 |\n| AC-6.2 | 学生不能取消别人的预约。 | 学生 A 带 token 发送 DELETE /api/bookings/idB，断言 HTTP 404；随后学生 B 带 token GET /api/bookings/mine，断言 idB 仍存在且 status=active。 | — | 构想三、五.4 |\n| AC-6.3 | 学生取消自己的 active 预约成功，重复取消失败，取消后该时段可被重新预约。 | 学生 A 在教室 C、未来日期 D 创建 16:00-17:00 预约，记录 id；A 带 token DELETE /api/bookings/id，断言 HTTP 200，响应 status=cancelled；A 再次 DELETE 同一 id，断言 HTTP 409；学生 B 在教室 C、日期 D 创建 16:00-17:00，断言 HTTP 201。 | — | 构想四.7、五.6 |\n| AC-6.4 | 开始时间过后不能取消；验收通过直接修改 SQLite 中该预约的 date/start_time/end_time 为过去时间后调用 DELETE 接口验证；数据库 schema 固定为表 bookings，列含 id、classroom_id、date、start_time、end_time、people、purpose、status，默认库路径固定为项目根目录 app.db（不使用 instance 目录或 DATABASE_URL 覆盖），验收直接对 app.db 执行 sqlite3 操作。 | 学生 A 在教室 C、未来日期 D 创建 18:00-19:00 预约，记录 id；用 sqlite3 连接默认 app.db，执行 UPDATE bookings SET date='2020-01-01', start_time='10:00', end_time='11:00' WHERE id=id; 将预约改为过去时间；A 带 token DELETE /api/bookings/id，断言 HTTP 400；A GET /api/bookings/mine，断言该 id 仍为 status=active。 | — | 构想四.7、五.6 |\n\n## 全局约束\n\n- C1：技术栈固定为 Python 3 + Flask + SQLite，启动命令为 python app.py，默认监听 5000 端口。（验证：在项目根目录执行 python app.py，进程保持运行；另开终端执行 curl -fsS http://127.0.0.1:5000/api/health，断言退出码为 0 且 HTTP 状态码为 200。）\n- C2：所有接口返回 JSON，Content-Type 为 application/json，错误响应也必须是可解析的 JSON。（验证：执行 curl -s -D - http://127.0.0.1:5000/api/bookings/mine，断言响应头 Content-Type 包含 application/json、状态码 401、响应体可用 python -m json.tool 解析；执行 curl -s -D - -H 'Content-Type: application/json' -d 'not-json' http://127.0.0.1:5000/api/register，断言状态码 400、Content-Type 包含 application/json、响应体可用 python -m json.too）\n- C3：冲突检查与预约插入必须在同一个 SQLite 事务内完成，保证并发同教室同日期重叠时段最多一个 active 预约。（验证：执行“并发预约控制”模块的验收：两个 token 同时 POST /api/bookings 同一教室、日期、时段，状态码排序为 [201,409]；执行 sqlite3 app.db 查询该教室、日期、时段 status='active' 的行数为 1。）\n- C4：系统不提供管理员角色、管理员页面、管理员接口或审批接口。（验证：携带学生 token 请求 GET /api/admin、POST /api/admin/login、POST /api/classrooms、PUT /api/classrooms/1、POST /api/open_slots，断言所有响应状态码均为 404 或 405，不能出现 2xx。）\n- C5：数据持久化到 SQLite 文件，默认路径为项目根目录 app.db，服务重启后预约仍存在。（验证：创建预约并记录 id；停止 python app.py 后重新启动；重新登录后 GET /api/bookings/mine，断言返回该 id 且 status=active；执行 sqlite3 app.db 'SELECT COUNT(*) FROM bookings WHERE id=id;'，断言返回 1。）\n\n## 已确定的决策\n\n- 初始化教室与开放时段的具体种子数据是否采用默认三间教室？ → 采用默认三间：R101/A栋/30/08:00-22:00，R102/A栋/20/09:00-18:00，R201/B栋/50/08:00-20:00（人工，11:22:02）\n- 登录 token 采用哪种形式与过期策略？ → 随机不透明 token，存服务端内存，不设过期，重启后需重新登录（人工，11:22:02）\n- 接口路径和字段命名是否采用草案默认值？ → 采用默认：POST /api/register、POST /api/login、GET /api/classrooms、POST /api/bookings、GET /api/bookings/mine、DELETE /api/bookings/{id}、GET /api/health；字段 classroom_id/（人工，11:22:02）\n- 取消失败和越权访问使用什么状态码？ → 重复取消 409；开始时间后取消 400；取消他人预约或按 id 查他人预约 404（人工，11:22:02）\n- 不存在教室和重复学号分别返回什么状态码？ → 不存在教室 400；重复学号 409（人工，11:22:02）\n- 人数下限和用途长度是否需要限制？ → 人数 1 到 capacity，用途最长 200 字符（人工，11:22:02）\n- 开始时间过后不能取消的验收如何模拟时间？ → 测试直接修改 SQLite 中该预约的 date/start_time 为过去时间，再走 DELETE 接口（人工，11:22:02）\n- SQLite 数据库文件路径是否采用默认项目根目录 app.db？ → 项目根目录 app.db（人工，11:22:02）\n- AC-5.1：并发验收的数据库断言语句不完整，无法执行；另外：并发唯一性只靠验收断言，缺少可实施的并发控制机制与失败映射约定，实现者无法确定如何保证 409。；另外：并发验收的最终 SQL 断言不完整，无法执行也无法验收 → 补全 SQL，例如 SELECT COUNT(*) FROM bookings WHERE classroom_id=C AND date=D AND status='active' AND start_time<'15:00' AND end_time>'14:00'，并断言结果为 1（人工，11:22:02）\n- C2：全局 JSON 错误响应约束的验证命令不完整，无法验收 → 补全为 python -m json.tool 并断言退出码为 0（人工，11:22:02）\n- Q1：验收用例硬编码依赖未确认的种子数据，选非默认项即无法通过 → 先确认 Q1；若采用默认三间，则在 M1 正文固化种子数据并删除 assumption 措辞（人工，11:22:02）\n- Q2：token 方案未定导致重启相关验收行为不确定 → 确认 Q2 并在 M2 写明 token 生成、存储、过期与重启后有效性规则（人工，11:22:02）\n\n## 这份文档是怎么来的\n\n- 机器门禁：通过（无未关闭阻断批注；17 条验收都有可执行验证方式；无待确认问题）\n- 机器门禁只保证「能实施、能验收」，不保证业务判断正确；业务正确性由上面「已确定的决策」和批注记录里的人签字负责。\n- 版本：v1",
+    "modules": [
+      {
+        "id": "M1",
+        "name": "初始化与数据持久化",
+        "goal": "启动时自动建表并写入可重复执行且不重复的教室与开放时段种子数据，服务重启后预约数据仍可查询。",
+        "priority": "P0",
+        "acceptance": [
+          "首次启动自动建表并写入至少 2 间教室，每间教室包含 id、name、building、capacity、open_slots；open_slots 为对象数组，每个元素含 start_time、end_time（HH:MM 字符串）；默认种子中至少有一间 capacity 不小于 10 且其 open_slots 中存在 start_time=08:00、end_time=22:00 的元素。；验证：删除项目根目录默认 SQLite 文件 app.db，执行 python app.py；注册并登录后 GET /api/classrooms，断言 HTTP 200，返回数组长度不小于 2，每条",
+          "重复启动不会重复写入初始化教室和开放时段；种子幂等键为教室 (name,building) 与开放时段 (classroom_id,start_time,end_time)，已存在则跳过不更新不删除；验收通过 API 比较两次启动后的教室列表与 open_slots 内容一致，并通过 sqlite3 app.db 'SELECT COUNT(*) FROM classrooms;' 断言行数等于 API 返回长度。；验证：删除 app.db 后启动、注册登录、GET /api/classrooms，记录排序后的教室 id 列表 L1、数组长度 N 和每间 open_slots 内容；停止服务后",
+          "服务重启后已有预约仍然存在。；验证：学生 A 创建一条未来预约并记录返回的预约 id；停止 python app.py 后重新启动，重新登录学生 A，GET /api/bookings/mine，断言返回数组中存在该 id，且 status=active，classroom_id、date、start_time、end_time、people 与创建时一致。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M2",
+        "name": "学生注册、登录与访问控制",
+        "goal": "学生使用学号唯一注册、使用学号和密码登录获得 token，除注册、登录、健康检查外的接口拒绝缺失或无效 token。",
+        "priority": "P0",
+        "acceptance": [
+          "注册成功、学号唯一、登录成功返回非空 token；注册必填 student_no、name、password，student_no 为非空字符串且唯一，name 长度 1-50，password 长度 6-64；注册 201 响应含 id、student_no，不含 password，不含 token；token 仅由登录返回。；验证：POST /api/register，JSON 请求体 student_no=2024001、name=张三、password=pass123，断言 HTTP 201，响应 JSON 含 id、student_no，且不含 password 字段；再次 POST",
+          "密码错误返回 401。；验证：POST /api/login，JSON 请求体 student_no=2024001、password=wrong，断言 HTTP 401，且响应体可被 JSON 解析。",
+          "受保护接口缺少 token 或携带无效 token 时返回 401，健康检查、注册、登录无需 token；验收使用具体请求体 classroom_id=1、date=当前日期加 7 天、start_time=10:00、end_time=11:00、people=2、purpose=test，DELETE 使用测试中已创建并记录的预约 id，不使用固定 id=1；每个接口与 token 情形单独断言状态码与 JSON 可解析。；验证：分别用无 Authorization 头和 Authorization: Bearer invalid 请求 GET /api/classrooms、POST /"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M3",
+        "name": "教室查询与占用时段展示",
+        "goal": "学生可按日期和容量筛选教室并查看指定日期已占用时段，且不能创建或修改教室、开放时段。",
+        "priority": "P0",
+        "acceptance": [
+          "教室列表返回固定字段 id、name、building、capacity、open_slots，并支持按 min_capacity 筛选；当请求带 date 参数时每个教室对象额外含 occupied_slots 数组，元素为对象且仅含 start_time、end_time（HH:MM），不含预约人信息，不合并相邻时段，无占用时为空数组；不带 date 参数时不出现 occupied_slots 字段。；验证：登录后 GET /api/classrooms，记录返回的教室 id 与 capacity；再 GET /api/classrooms?min_capacity=25，断言 HTTP",
+          "已占用时段反映 active 预约，取消后不再占用。；验证：学生 A 在教室 C、未来日期 D 创建 13:00-14:00 预约，断言 HTTP 201；登录后 GET /api/classrooms?date=D&min_capacity=1，在返回中找到教室 C，断言 occupied_slots 中存在 start_time=13:00、end_time=14:00 的对象；A 取消该预约后再次 GET 同一 URL，断言教室 C 的 occupied_slots 中不再存在 start_time=13:00、end_time=14:00 的对象。",
+          "不存在学生创建或修改教室、开放时段的接口。；验证：携带学生 token 发送 POST /api/classrooms（请求体含 name、building、capacity）、PUT /api/classrooms/1、POST /api/open_slots，断言每个响应状态码为 404 或 405，不能出现 2xx；GET /api/admin 断言状态码 404。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M4",
+        "name": "预约创建与冲突校验",
+        "goal": "服务端校验未来时间、30 分钟粒度、开始早于结束、开放时段、教室存在与容量，冲突返回 409，首尾相接不冲突。",
+        "priority": "P0",
+        "acceptance": [
+          "合法预约创建成功并立即生效为 active。；验证：选取默认种子中教室 C、未来日期 D、开放时段 08:00-22:00；学生 A POST /api/bookings，JSON 请求体 classroom_id=C、date=D、start_time=10:00、end_time=11:00、people=2、purpose=小组讨论，断言 HTTP 201，响应含非空 id、status=active，且 classroom_id、date、start_time、end_time、people、purpose 与请求一致；GET /api/bookings/mine 断言数组包含该 id",
+          "过期日期、结束时间不晚于开始时间、非 30 分钟粒度、超过容量、开放时段外、教室不存在均返回 400；时间格式固定为 HH:MM 24 小时制，日期格式固定为 YYYY-MM-DD；服务端“当前日期”以服务器本地时区当日 00:00 为基准，验收在同一自然日内完成；D 为当前日期加 7 天；“过期日期”指 date 早于服务端当前日期；开放时段外子用例固定取所选教室 open_slots 中 start_time 最早的元素 O1，若 O1 为 00:00 则改用该教室 open_slots 中 start_time 不早于 08:00 的第一个元素，若该教室不存在任何 start_time",
+          "同一教室同一日期时间段重叠返回 409，结束时间等于另一条预约开始时间可以同时成功。；验证：学生 A 在教室 C、未来日期 D 创建 10:00-11:00，断言 HTTP 201；学生 B 在教室 C、日期 D 创建 10:30-11:30，断言 HTTP 409；学生 B 再在教室 C、日期 D 创建 11:00-12:00，断言 HTTP 201。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M5",
+        "name": "并发预约控制",
+        "goal": "两个学生同时预约同一教室同一日期重叠时段时，最多一个成功，另一个返回 409。",
+        "priority": "P0",
+        "acceptance": [
+          "并发提交同一教室同一日期同一时段，两个请求只允许一个返回 201，另一个返回 409。；验证：注册学生 A、B 并获得 token；选教室 C、未来日期 D、时段 14:00-15:00；用 Python threading.Barrier(2) 与两个线程同时向 POST /api/bookings 发送相同请求体 classroom_id=C、date=D、start_time=14:00、end_time=15:00、people=2，两个请求分别带 A、B 的 Authorization: Bearer token；收集状态码并排序，断言等于 [201,409]；执行 sqlite3"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M6",
+        "name": "我的预约查看与取消",
+        "goal": "学生只能查看自己的预约、只能取消自己的 active 未来预约，取消后释放时段，开始时间过后不能取消。",
+        "priority": "P0",
+        "acceptance": [
+          "学生只能看到自己的预约，不能查看别人的预约；系统不提供 GET /api/bookings/{id} 单条查询接口，该路径不属于本 MVP 定义的接口，任何请求按未定义路由处理（404 或 405）。；验证：学生 A 和学生 B 各创建一条不冲突预约，记录 idA 和 idB；A 带 token GET /api/bookings/mine，断言返回数组的 id 集合包含 idA、不包含 idB；B 带 token GET /api/bookings/mine，断言返回数组的 id 集合包含 idB、不包含 idA；A 带 token GET /api/bookings/idB，断言 HTTP",
+          "学生不能取消别人的预约。；验证：学生 A 带 token 发送 DELETE /api/bookings/idB，断言 HTTP 404；随后学生 B 带 token GET /api/bookings/mine，断言 idB 仍存在且 status=active。",
+          "学生取消自己的 active 预约成功，重复取消失败，取消后该时段可被重新预约。；验证：学生 A 在教室 C、未来日期 D 创建 16:00-17:00 预约，记录 id；A 带 token DELETE /api/bookings/id，断言 HTTP 200，响应 status=cancelled；A 再次 DELETE 同一 id，断言 HTTP 409；学生 B 在教室 C、日期 D 创建 16:00-17:00，断言 HTTP 201。",
+          "开始时间过后不能取消；验收通过直接修改 SQLite 中该预约的 date/start_time/end_time 为过去时间后调用 DELETE 接口验证；数据库 schema 固定为表 bookings，列含 id、classroom_id、date、start_time、end_time、people、purpose、status，默认库路径固定为项目根目录 app.db（不使用 instance 目录或 DATABASE_URL 覆盖），验收直接对 app.db 执行 sqlite3 操作。；验证：学生 A 在教室 C、未来日期 D 创建 18:00-19:00 预约，记录 id；用"
+        ],
+        "deps": []
+      }
+    ],
+    "constraints": [
+      "技术栈固定为 Python 3 + Flask + SQLite，启动命令为 python app.py，默认监听 5000 端口。（验证：在项目根目录执行 python app.py，进程保持运行；另开终端执行 curl -fsS http://127.0.0.1:5000/api/health，断言退出码为 0 且 HTTP 状态码为 200。）",
+      "所有接口返回 JSON，Content-Type 为 application/json，错误响应也必须是可解析的 JSON。（验证：执行 curl -s -D - http://127.0.0.1:5000/api/bookings/mine，断言响应头 Content-Type 包含 application/json、状态码 401、响应体可用 python -m json.tool 解析；执行 curl -s -D - -H 'Content-Type: application/json' -d 'not-json' http://127.0.0.1:5000/api/register，断",
+      "冲突检查与预约插入必须在同一个 SQLite 事务内完成，保证并发同教室同日期重叠时段最多一个 active 预约。（验证：执行“并发预约控制”模块的验收：两个 token 同时 POST /api/bookings 同一教室、日期、时段，状态码排序为 [201,409]；执行 sqlite3 app.db 查询该教室、日期、时段 status='active' 的行数为 1。）",
+      "系统不提供管理员角色、管理员页面、管理员接口或审批接口。（验证：携带学生 token 请求 GET /api/admin、POST /api/admin/login、POST /api/classrooms、PUT /api/classrooms/1、POST /api/open_slots，断言所有响应状态码均为 404 或 405，不能出现 2xx。）",
+      "数据持久化到 SQLite 文件，默认路径为项目根目录 app.db，服务重启后预约仍存在。（验证：创建预约并记录 id；停止 python app.py 后重新启动；重新登录后 GET /api/bookings/mine，断言返回该 id 且 status=active；执行 sqlite3 app.db 'SELECT COUNT(*) FROM bookings WHERE id=id;'，断言返回 1。）"
+    ],
+    "requirements": {
+      "status": "frozen",
+      "version": 1,
+      "gate": "machine_precheck",
+      "frozen_at": "2026-12-22 11:22:02",
+      "frozen_by": "AI 讨论 + 人工决策",
+      "decisions": [
+        {
+          "id": "D1",
+          "question": "初始化教室与开放时段的具体种子数据是否采用默认三间教室？",
+          "choice": "采用默认三间：R101/A栋/30/08:00-22:00，R102/A栋/20/09:00-18:00，R201/B栋/50/08:00-20:00",
+          "by": "人工",
+          "at": "11:22:02",
+          "note": ""
+        },
+        {
+          "id": "D2",
+          "question": "登录 token 采用哪种形式与过期策略？",
+          "choice": "随机不透明 token，存服务端内存，不设过期，重启后需重新登录",
+          "by": "人工",
+          "at": "11:22:02",
+          "note": ""
+        },
+        {
+          "id": "D3",
+          "question": "接口路径和字段命名是否采用草案默认值？",
+          "choice": "采用默认：POST /api/register、POST /api/login、GET /api/classrooms、POST /api/bookings、GET /api/bookings/mine、DELETE /api/bookings/{id}、GET /api/health；字段 classroom_id/",
+          "by": "人工",
+          "at": "11:22:02",
+          "note": ""
+        },
+        {
+          "id": "D4",
+          "question": "取消失败和越权访问使用什么状态码？",
+          "choice": "重复取消 409；开始时间后取消 400；取消他人预约或按 id 查他人预约 404",
+          "by": "人工",
+          "at": "11:22:02",
+          "note": ""
+        },
+        {
+          "id": "D5",
+          "question": "不存在教室和重复学号分别返回什么状态码？",
+          "choice": "不存在教室 400；重复学号 409",
+          "by": "人工",
+          "at": "11:22:02",
+          "note": ""
+        },
+        {
+          "id": "D6",
+          "question": "人数下限和用途长度是否需要限制？",
+          "choice": "人数 1 到 capacity，用途最长 200 字符",
+          "by": "人工",
+          "at": "11:22:02",
+          "note": ""
+        },
+        {
+          "id": "D7",
+          "question": "开始时间过后不能取消的验收如何模拟时间？",
+          "choice": "测试直接修改 SQLite 中该预约的 date/start_time 为过去时间，再走 DELETE 接口",
+          "by": "人工",
+          "at": "11:22:02",
+          "note": ""
+        },
+        {
+          "id": "D8",
+          "question": "SQLite 数据库文件路径是否采用默认项目根目录 app.db？",
+          "choice": "项目根目录 app.db",
+          "by": "人工",
+          "at": "11:22:02",
+          "note": ""
+        },
+        {
+          "id": "D9",
+          "question": "AC-5.1：并发验收的数据库断言语句不完整，无法执行；另外：并发唯一性只靠验收断言，缺少可实施的并发控制机制与失败映射约定，实现者无法确定如何保证 409。；另外：并发验收的最终 SQL 断言不完整，无法执行也无法验收",
+          "choice": "补全 SQL，例如 SELECT COUNT(*) FROM bookings WHERE classroom_id=C AND date=D AND status='active' AND start_time<'15:00' AND end_time>'14:00'，并断言结果为 1",
+          "by": "人工",
+          "at": "11:22:02",
+          "note": ""
+        },
+        {
+          "id": "D10",
+          "question": "C2：全局 JSON 错误响应约束的验证命令不完整，无法验收",
+          "choice": "补全为 python -m json.tool 并断言退出码为 0",
+          "by": "人工",
+          "at": "11:22:02",
+          "note": ""
+        },
+        {
+          "id": "D11",
+          "question": "Q1：验收用例硬编码依赖未确认的种子数据，选非默认项即无法通过",
+          "choice": "先确认 Q1；若采用默认三间，则在 M1 正文固化种子数据并删除 assumption 措辞",
+          "by": "人工",
+          "at": "11:22:02",
+          "note": ""
+        },
+        {
+          "id": "D12",
+          "question": "Q2：token 方案未定导致重启相关验收行为不确定",
+          "choice": "确认 Q2 并在 M2 写明 token 生成、存储、过期与重启后有效性规则",
+          "by": "人工",
+          "at": "11:22:02",
+          "note": ""
+        }
+      ],
+      "acceptance_total": 17,
+      "gate_counts": {
+        "open_blocking": 0,
+        "acceptance_total": 17,
+        "acceptance_bad": 0,
+        "open_questions": 0
+      },
+      "reopen_history": [],
+      "reopened_at": "",
+      "edited_at": "",
+      "draft": {
+        "name": "学生教室预约系统 MVP 需求草案",
+        "summary": "面向学生提供注册登录、教室查询、预约创建与查看、取消本人预约的 JSON API 服务，服务端校验开放时段、容量与冲突，并保证并发预约唯一生效，无管理员和审批流程。",
+        "modules": [
+          {
+            "id": "M1",
+            "name": "初始化与数据持久化",
+            "goal": "启动时自动建表并写入可重复执行且不重复的教室与开放时段种子数据，服务重启后预约数据仍可查询。",
+            "priority": "P0",
+            "acceptance": [
+              {
+                "id": "AC-1.1",
+                "text": "首次启动自动建表并写入至少 2 间教室，每间教室包含 id、name、building、capacity、open_slots；open_slots 为对象数组，每个元素含 start_time、end_time（HH:MM 字符串）；默认种子中至少有一间 capacity 不小于 10 且其 open_slots 中存在 start_time=08:00、end_time=22:00 的元素。",
+                "measure": "删除项目根目录默认 SQLite 文件 app.db，执行 python app.py；注册并登录后 GET /api/classrooms，断言 HTTP 200，返回数组长度不小于 2，每条含 id、name、building、capacity、open_slots；遍历 open_slots 对象，至少存在一条 capacity 不小于 10 且 start_time=08:00、end_time=22:00 的教室。",
+                "probe": "",
+                "source": "构想二、三；assumption: 默认种子数据采用 R101/A栋/30/08:00-22:00、R102/A栋/20/09:00-18:00、R201/B栋/50/08:00-20:00"
+              },
+              {
+                "id": "AC-1.2",
+                "text": "重复启动不会重复写入初始化教室和开放时段；种子幂等键为教室 (name,building) 与开放时段 (classroom_id,start_time,end_time)，已存在则跳过不更新不删除；验收通过 API 比较两次启动后的教室列表与 open_slots 内容一致，并通过 sqlite3 app.db 'SELECT COUNT(*) FROM classrooms;' 断言行数等于 API 返回长度。",
+                "measure": "删除 app.db 后启动、注册登录、GET /api/classrooms，记录排序后的教室 id 列表 L1、数组长度 N 和每间 open_slots 内容；停止服务后再次执行 python app.py，重新登录并 GET /api/classrooms，记录 L2；断言 L1 与 L2 完全相等，数组长度仍为 N，每间 open_slots 内容与第一次一致；执行 sqlite3 app.db 'SELECT COUNT(*) FROM classrooms;' 返回值等于 N。",
+                "probe": "",
+                "source": "构想二"
+              },
+              {
+                "id": "AC-1.3",
+                "text": "服务重启后已有预约仍然存在。",
+                "measure": "学生 A 创建一条未来预约并记录返回的预约 id；停止 python app.py 后重新启动，重新登录学生 A，GET /api/bookings/mine，断言返回数组中存在该 id，且 status=active，classroom_id、date、start_time、end_time、people 与创建时一致。",
+                "probe": "",
+                "source": "构想四.9、五.6"
+              }
+            ]
+          },
+          {
+            "id": "M2",
+            "name": "学生注册、登录与访问控制",
+            "goal": "学生使用学号唯一注册、使用学号和密码登录获得 token，除注册、登录、健康检查外的接口拒绝缺失或无效 token。",
+            "priority": "P0",
+            "acceptance": [
+              {
+                "id": "AC-2.1",
+                "text": "注册成功、学号唯一、登录成功返回非空 token；注册必填 student_no、name、password，student_no 为非空字符串且唯一，name 长度 1-50，password 长度 6-64；注册 201 响应含 id、student_no，不含 password，不含 token；token 仅由登录返回。",
+                "measure": "POST /api/register，JSON 请求体 student_no=2024001、name=张三、password=pass123，断言 HTTP 201，响应 JSON 含 id、student_no，且不含 password 字段；再次 POST /api/register 相同 student_no，断言 HTTP 409；POST /api/login，JSON 请求体 student_no=2024001、password=pass123，断言 HTTP 200，响应 token 为非空字符串。",
+                "probe": "",
+                "source": "构想三、四.1"
+              },
+              {
+                "id": "AC-2.2",
+                "text": "密码错误返回 401。",
+                "measure": "POST /api/login，JSON 请求体 student_no=2024001、password=wrong，断言 HTTP 401，且响应体可被 JSON 解析。",
+                "probe": "",
+                "source": "构想五.1"
+              },
+              {
+                "id": "AC-2.3",
+                "text": "受保护接口缺少 token 或携带无效 token 时返回 401，健康检查、注册、登录无需 token；验收使用具体请求体 classroom_id=1、date=当前日期加 7 天、start_time=10:00、end_time=11:00、people=2、purpose=test，DELETE 使用测试中已创建并记录的预约 id，不使用固定 id=1；每个接口与 token 情形单独断言状态码与 JSON 可解析。",
+                "measure": "分别用无 Authorization 头和 Authorization: Bearer invalid 请求 GET /api/classrooms、POST /api/bookings（请求体为合法预约字段）、GET /api/bookings/mine、DELETE /api/bookings/1，断言全部 HTTP 401 且响应体可被 JSON 解析；GET /api/health 无 token 断言 HTTP 200；POST /api/register 和 POST /api/login 无 token 时按本模块前两条断言的状态码响应。",
+                "probe": "",
+                "source": "构想二、三"
+              }
+            ]
+          },
+          {
+            "id": "M3",
+            "name": "教室查询与占用时段展示",
+            "goal": "学生可按日期和容量筛选教室并查看指定日期已占用时段，且不能创建或修改教室、开放时段。",
+            "priority": "P0",
+            "acceptance": [
+              {
+                "id": "AC-3.1",
+                "text": "教室列表返回固定字段 id、name、building、capacity、open_slots，并支持按 min_capacity 筛选；当请求带 date 参数时每个教室对象额外含 occupied_slots 数组，元素为对象且仅含 start_time、end_time（HH:MM），不含预约人信息，不合并相邻时段，无占用时为空数组；不带 date 参数时不出现 occupied_slots 字段。",
+                "measure": "登录后 GET /api/classrooms，记录返回的教室 id 与 capacity；再 GET /api/classrooms?min_capacity=25，断言 HTTP 200，返回数组中每条 capacity 均不小于 25，且不包含无筛选列表中 capacity 小于 25 的教室 id；GET /api/classrooms?date=2030-01-01&min_capacity=1，断言 HTTP 200，每个教室对象含 occupied_slots 数组。",
+                "probe": "",
+                "source": "构想三、四.2"
+              },
+              {
+                "id": "AC-3.2",
+                "text": "已占用时段反映 active 预约，取消后不再占用。",
+                "measure": "学生 A 在教室 C、未来日期 D 创建 13:00-14:00 预约，断言 HTTP 201；登录后 GET /api/classrooms?date=D&min_capacity=1，在返回中找到教室 C，断言 occupied_slots 中存在 start_time=13:00、end_time=14:00 的对象；A 取消该预约后再次 GET 同一 URL，断言教室 C 的 occupied_slots 中不再存在 start_time=13:00、end_time=14:00 的对象。",
+                "probe": "",
+                "source": "构想四.2、四.7"
+              },
+              {
+                "id": "AC-3.3",
+                "text": "不存在学生创建或修改教室、开放时段的接口。",
+                "measure": "携带学生 token 发送 POST /api/classrooms（请求体含 name、building、capacity）、PUT /api/classrooms/1、POST /api/open_slots，断言每个响应状态码为 404 或 405，不能出现 2xx；GET /api/admin 断言状态码 404。",
+                "probe": "",
+                "source": "构想三、五.5"
+              }
+            ]
+          },
+          {
+            "id": "M4",
+            "name": "预约创建与冲突校验",
+            "goal": "服务端校验未来时间、30 分钟粒度、开始早于结束、开放时段、教室存在与容量，冲突返回 409，首尾相接不冲突。",
+            "priority": "P0",
+            "acceptance": [
+              {
+                "id": "AC-4.1",
+                "text": "合法预约创建成功并立即生效为 active。",
+                "measure": "选取默认种子中教室 C、未来日期 D、开放时段 08:00-22:00；学生 A POST /api/bookings，JSON 请求体 classroom_id=C、date=D、start_time=10:00、end_time=11:00、people=2、purpose=小组讨论，断言 HTTP 201，响应含非空 id、status=active，且 classroom_id、date、start_time、end_time、people、purpose 与请求一致；GET /api/bookings/mine 断言数组包含该 id。",
+                "probe": "",
+                "source": "构想四.3、四.4、四.7"
+              },
+              {
+                "id": "AC-4.2",
+                "text": "过期日期、结束时间不晚于开始时间、非 30 分钟粒度、超过容量、开放时段外、教室不存在均返回 400；时间格式固定为 HH:MM 24 小时制，日期格式固定为 YYYY-MM-DD；服务端“当前日期”以服务器本地时区当日 00:00 为基准，验收在同一自然日内完成；D 为当前日期加 7 天；“过期日期”指 date 早于服务端当前日期；开放时段外子用例固定取所选教室 open_slots 中 start_time 最早的元素 O1，若 O1 为 00:00 则改用该教室 open_slots 中 start_time 不早于 08:00 的第一个元素，若该教室不存在任何 start_time 不早于 08:00 的元素，则本子用例固定使用 start_time=O1 前 30 分钟、end_time=O1 的请求并断言 400（即该子用例始终执行，不跳过）。",
+                "measure": "选取教室 C 并读取其 capacity 与第一个 open_slots 的 start_time=O1；未来日期 D 取当前日期加 7 天；依次发送：date=D-30 天且 10:00-11:00；date=D 且 10:00-10:00；date=D 且 10:15-11:15；date=D 且 10:00-11:00、people=capacity+1；date=D、start_time=O1 前 30 分钟、end_time=O1；classroom_id=999999；每个请求断言 HTTP 400 且响应体可被 JSON 解析。",
+                "probe": "",
+                "source": "构想五.5"
+              },
+              {
+                "id": "AC-4.3",
+                "text": "同一教室同一日期时间段重叠返回 409，结束时间等于另一条预约开始时间可以同时成功。",
+                "measure": "学生 A 在教室 C、未来日期 D 创建 10:00-11:00，断言 HTTP 201；学生 B 在教室 C、日期 D 创建 10:30-11:30，断言 HTTP 409；学生 B 再在教室 C、日期 D 创建 11:00-12:00，断言 HTTP 201。",
+                "probe": "验证：注册学生 A、B 并登录获得 token；选取默认种子中教室 C、未来日期 D（当前日期加 7 天）；学生 A 带 token POST /api/bookings，JSON 请求体 classroom_id=C、date=D、start_time=10:00、end_time=11:00、people=2、purpose=test，断言 HTTP 201；学生 B 带 token POST /api/bookings，JSON 请求体 classroom_id=C、date=D、start_time=10:30、end_time=11:30、people=2、purpose=test，断言 HTTP 409 且响应体可被 JSON 解析；学生 B 再带 token POST /api/bookings，JSON 请求体 classroom_id=C、date=D、start_time=11:00、end_time=12:00、people=2、purpose=test，断言 HTTP 201；最后执行 sqlite3 app.db \"SELECT COUNT(*) FROM bookings WHERE classroom_id=C AND date=D AND status='active' AND start_time<'12:00' AND end_time>'10:",
+                "source": "构想四.6、五.2"
+              }
+            ]
+          },
+          {
+            "id": "M5",
+            "name": "并发预约控制",
+            "goal": "两个学生同时预约同一教室同一日期重叠时段时，最多一个成功，另一个返回 409。",
+            "priority": "P0",
+            "acceptance": [
+              {
+                "id": "AC-5.1",
+                "text": "并发提交同一教室同一日期同一时段，两个请求只允许一个返回 201，另一个返回 409。",
+                "measure": "注册学生 A、B 并获得 token；选教室 C、未来日期 D、时段 14:00-15:00；用 Python threading.Barrier(2) 与两个线程同时向 POST /api/bookings 发送相同请求体 classroom_id=C、date=D、start_time=14:00、end_time=15:00、people=2，两个请求分别带 A、B 的 Authorization: Bearer token；收集状态码并排序，断言等于 [201,409]；执行 sqlite3 app.db \"SELECT COUNT(*) FROM bookings WHERE cla",
+                "probe": "注册学生 A、B 并获得 token；选教室 C、未来日期 D、时段 14:00-15:00；用 Python threading.Barrier(2) 与两个线程同时向 POST /api/bookings 发送相同请求体 classroom_id=C、date=D、start_time=14:00、end_time=15:00、people=2，两个请求分别带 A、B 的 Authorization: Bearer token；收集状态码并排序，断言等于 [201,409]；随后执行 sqlite3 app.db \"SELECT COUNT(*) FROM bookings WHERE classroom_id=C AND date=D AND status='active' AND start_time<'15:00' AND end_time>'14:00';\"，断言结果为 1。实现侧约定：冲突检查与插入在同一 SQLite 事务内完成（见 C3），重叠冲突统一映射为 HTTP 409，409 响应体为可解析 JSON 且含冲突标识字段（如 error=conflict）。",
+                "source": "构想四.8、五.3"
+              }
+            ]
+          },
+          {
+            "id": "M6",
+            "name": "我的预约查看与取消",
+            "goal": "学生只能查看自己的预约、只能取消自己的 active 未来预约，取消后释放时段，开始时间过后不能取消。",
+            "priority": "P0",
+            "acceptance": [
+              {
+                "id": "AC-6.1",
+                "text": "学生只能看到自己的预约，不能查看别人的预约；系统不提供 GET /api/bookings/{id} 单条查询接口，该路径不属于本 MVP 定义的接口，任何请求按未定义路由处理（404 或 405）。",
+                "measure": "学生 A 和学生 B 各创建一条不冲突预约，记录 idA 和 idB；A 带 token GET /api/bookings/mine，断言返回数组的 id 集合包含 idA、不包含 idB；B 带 token GET /api/bookings/mine，断言返回数组的 id 集合包含 idB、不包含 idA；A 带 token GET /api/bookings/idB，断言 HTTP 404 或 405，不能返回 idB 的预约详情。",
+                "probe": "",
+                "source": "构想三、五.4"
+              },
+              {
+                "id": "AC-6.2",
+                "text": "学生不能取消别人的预约。",
+                "measure": "学生 A 带 token 发送 DELETE /api/bookings/idB，断言 HTTP 404；随后学生 B 带 token GET /api/bookings/mine，断言 idB 仍存在且 status=active。",
+                "probe": "",
+                "source": "构想三、五.4"
+              },
+              {
+                "id": "AC-6.3",
+                "text": "学生取消自己的 active 预约成功，重复取消失败，取消后该时段可被重新预约。",
+                "measure": "学生 A 在教室 C、未来日期 D 创建 16:00-17:00 预约，记录 id；A 带 token DELETE /api/bookings/id，断言 HTTP 200，响应 status=cancelled；A 再次 DELETE 同一 id，断言 HTTP 409；学生 B 在教室 C、日期 D 创建 16:00-17:00，断言 HTTP 201。",
+                "probe": "",
+                "source": "构想四.7、五.6"
+              },
+              {
+                "id": "AC-6.4",
+                "text": "开始时间过后不能取消；验收通过直接修改 SQLite 中该预约的 date/start_time/end_time 为过去时间后调用 DELETE 接口验证；数据库 schema 固定为表 bookings，列含 id、classroom_id、date、start_time、end_time、people、purpose、status，默认库路径固定为项目根目录 app.db（不使用 instance 目录或 DATABASE_URL 覆盖），验收直接对 app.db 执行 sqlite3 操作。",
+                "measure": "学生 A 在教室 C、未来日期 D 创建 18:00-19:00 预约，记录 id；用 sqlite3 连接默认 app.db，执行 UPDATE bookings SET date='2020-01-01', start_time='10:00', end_time='11:00' WHERE id=id; 将预约改为过去时间；A 带 token DELETE /api/bookings/id，断言 HTTP 400；A GET /api/bookings/mine，断言该 id 仍为 status=active。",
+                "probe": "",
+                "source": "构想四.7、五.6"
+              }
+            ]
+          }
+        ],
+        "constraints": [
+          {
+            "id": "C1",
+            "text": "技术栈固定为 Python 3 + Flask + SQLite，启动命令为 python app.py，默认监听 5000 端口。",
+            "measure": "在项目根目录执行 python app.py，进程保持运行；另开终端执行 curl -fsS http://127.0.0.1:5000/api/health，断言退出码为 0 且 HTTP 状态码为 200。"
+          },
+          {
+            "id": "C2",
+            "text": "所有接口返回 JSON，Content-Type 为 application/json，错误响应也必须是可解析的 JSON。",
+            "measure": "执行 curl -s -D - http://127.0.0.1:5000/api/bookings/mine，断言响应头 Content-Type 包含 application/json、状态码 401、响应体可用 python -m json.tool 解析；执行 curl -s -D - -H 'Content-Type: application/json' -d 'not-json' http://127.0.0.1:5000/api/register，断言状态码 400、Content-Type 包含 application/json、响应体可用 python -m json.too"
+          },
+          {
+            "id": "C3",
+            "text": "冲突检查与预约插入必须在同一个 SQLite 事务内完成，保证并发同教室同日期重叠时段最多一个 active 预约。",
+            "measure": "执行“并发预约控制”模块的验收：两个 token 同时 POST /api/bookings 同一教室、日期、时段，状态码排序为 [201,409]；执行 sqlite3 app.db 查询该教室、日期、时段 status='active' 的行数为 1。"
+          },
+          {
+            "id": "C4",
+            "text": "系统不提供管理员角色、管理员页面、管理员接口或审批接口。",
+            "measure": "携带学生 token 请求 GET /api/admin、POST /api/admin/login、POST /api/classrooms、PUT /api/classrooms/1、POST /api/open_slots，断言所有响应状态码均为 404 或 405，不能出现 2xx。"
+          },
+          {
+            "id": "C5",
+            "text": "数据持久化到 SQLite 文件，默认路径为项目根目录 app.db，服务重启后预约仍存在。",
+            "measure": "创建预约并记录 id；停止 python app.py 后重新启动；重新登录后 GET /api/bookings/mine，断言返回该 id 且 status=active；执行 sqlite3 app.db 'SELECT COUNT(*) FROM bookings WHERE id=id;'，断言返回 1。"
+          }
+        ],
+        "out_of_scope": [
+          {
+            "id": "OOS1",
+            "text": "管理员账号、管理员页面、管理员接口、审批流程"
+          },
+          {
+            "id": "OOS2",
+            "text": "学生创建、修改、删除教室和开放时段"
+          },
+          {
+            "id": "OOS3",
+            "text": "通知功能（邮件、短信、站内信）、签到、支付、违约处罚"
+          },
+          {
+            "id": "OOS4",
+            "text": "多角色权限（教师、管理员等）、多校区、多租户"
+          },
+          {
+            "id": "OOS5",
+            "text": "预约候补、自动取消、审批状态流转"
+          },
+          {
+            "id": "OOS6",
+            "text": "前端页面与移动端界面，本次 MVP 以 JSON API 交付和验收为准"
+          }
+        ],
+        "open_questions": []
+      }
+    },
+    "created_at": "2026-12-22T11:22:12",
+    "updated_at": "2026-12-22T11:22:12",
+    "revision": 1,
+    "content_hash": "67f7f22e26c30ae2b141e0a3d12b5834746c8de270276c06650adcd00bee0da8"
+  },
+  "SP8": {
+    "id": "SP8",
+    "name": "学生教室预约系统（MVP）",
+    "summary": "面向学生的一个纯 API 服务：学生用学号注册登录，查询教室与已占时段，按 30 分钟粒度提交未来时段预约，服务端在 SQLite 事务内判冲突，可查看并取消自己的预约；无管理员、无审批。",
+    "body": "# 学生教室预约系统（MVP）\n\n面向学生的一个纯 API 服务：学生用学号注册登录，查询教室与已占时段，按 30 分钟粒度提交未来时段预约，服务端在 SQLite 事务内判冲突，可查看并取消自己的预约；无管理员、无审批。\n\n## 范围与不做的事\n\n- 这次不做：管理员角色、管理员页面、管理员接口\n- 这次不做：任何形式的预约审批、驳回、待审核状态\n- 这次不做：Web 前端页面与静态资源（本系统只提供 JSON API）\n- 这次不做：教室与开放时段的创建、修改、删除接口及运营配置界面\n- 这次不做：周期性/循环预约、批量预约\n- 这次不做：候补队列、预约提醒、邮件或短信通知\n- 这次不做：密码找回、修改密码、登出与 token 刷新接口\n- 这次不做：签到、违约记录、信用分与黑名单\n- 这次不做：多校区、多教学楼层级管理与跨楼栋调度\n- 这次不做：预约列表分页、排序、模糊搜索等高级查询\n- 这次不做：报表导出与统计分析\n\n## 模块与验收\n\n### M1 服务初始化与健康检查（P0）\n\n目标：执行 python app.py 即可在 5000 端口拉起服务，自动建表并幂等写入初始教室与开放时段，健康检查可无 token 访问\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-1.1 | 执行 python app.py 后服务监听 5000 端口，GET /api/health 返回 200 且响应体是 JSON，无需携带 token | 启动 `python app.py`，sleep 2 后发送 `curl -s -i http://127.0.0.1:5000/api/health`（不带 Authorization 头），断言状态行为 HTTP/1.1 200、响应头 Content-Type 含 application/json、响应体可 json.loads 且 status 字段值为 ok | `test \"$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:5000/api/health)\" = 200` | “启动命令：python app.py，默认端口 5000”；“除注册、登录、健康检查外，都要学生登录 token” |\n| AC-1.2 | 启动时自动建表并写入初始教室与开放时段；重复启动不重复写入 | 首次启动后执行 `sqlite3 app.db 'select count(*) from rooms;'`，记结果为 N（N>=1）；kill 进程后再执行一次 `python app.py`，重跑同一 SQL 结果仍为 N；两次启动后 `curl -s http://127.0.0.1:5000/api/rooms | jq -S '[.[].id]'` 输出完全相同（diff 为空） | `首次启动前先删除 app.db（`rm -f app.db`）；启动后执行 `sqlite3 app.db 'select count(*) from rooms;'` 记结果为 N（N>=1），并执行 `sqlite3 app.db '.schema rooms'` 确认 rooms 表存在唯一约束 UNIQUE(name,building)（幂等判定键），open_slots 以 rooms 表的 JSON 文本列存储（`.schema rooms` 输出含 open_slots 列）；kill 进程后再执行一次 `python app.py`，重跑同一 SQL 结果仍为 N；两次启动后 `curl -s -H \"Authorization: Bearer $TOKEN\" http://127.0.0.1:5000/api/rooms | jq -S '[.[].id]'` 输出完全相同（diff 为空）` | “启动时自动建表并写入初始化教室和开放时段，重复启动不重复写入” |\n| AC-1.3 | 初始教室数据包含 id、名称、楼栋、容量、开放时段五个字段，开放时段为可解析的时段数组 | `curl -s http://127.0.0.1:5000/api/rooms | jq '.[0] | has(\"id\") and has(\"name\") and has(\"building\") and has(\"capacity\") and (has(\"open_slots\"))'` 输出 true；且 `jq '.[0].open_slots | length'` 输出 >=1，每个元素含 start 与 end 两个 HH:MM 字符串 | ``curl -s -H \"Authorization: Bearer $TOKEN\" http://127.0.0.1:5000/api/rooms | jq '.[0] | has(\"id\") and has(\"name\") and has(\"building\") and has(\"capacity\") and (has(\"open_slots\"))'` 输出 true；且 `jq '.[0].open_slots | length'` 输出 >=1，每个元素含 start 与 end 两个 HH:MM 字符串。本验收在已登录（携带合法学生 token）状态下执行，与 AC-6.1 一致` | “教室：初始化若干教室，包含 id、名称、楼栋、容量、开放时段” |\n\n### M2 学生注册与登录（P0）\n\n目标：学生用学号唯一注册，凭学号+密码登录拿到可用于后续接口的 token；重复学号和错误密码被明确拒绝\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-2.1 | 合法注册返回 201，响应含学号，且不以任何形式回传明文密码 | POST /api/register body {\"student_no\":\"S1001\",\"name\":\"张三\",\"password\":\"pass1234\"}，断言状态码 201，响应 JSON 的 student_no 为 \"S1001\" 且不含 password 键；执行 `sqlite3 app.db \"select password from users where student_no='S1001';\"`，结果字符串不等于 \"pass1234\" | `POST /api/register body {\"student_no\":\"S1001\",\"name\":\"张三\",\"password\":\"pass1234\"}，断言状态码 201，响应 JSON 的 student_no 为 \"S1001\" 且不含 password 键；执行 `sqlite3 app.db \".schema users\"` 确认存在 password_hash 与 salt 两列（不存明文 password 列）；执行 `sqlite3 app.db \"select password_hash, salt from users where student_no='S1001';\"`，断言 password_hash 非空、长度>=32、不等于 \"pass1234\"，salt 非空` | “注册：学号（唯一）、姓名、密码；登录成功后返回 token” |\n| AC-2.2 | 同一学号重复注册返回 409，且 users 表中该学号只有一条记录 | 用上一条相同的 body 再次 POST /api/register，断言状态码 409；执行 `sqlite3 app.db \"select count(*) from users where student_no='S1001';\"` 输出 1 | `test \"$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:5000/api/register -H 'Content-Type: application/json' -d '{\"student_no\":\"S9101\",\"name\":\"测试甲\",\"password\":\"pass1234\"}')\" = 409` | “学号（唯一）” |\n| AC-2.3 | 缺少 student_no/name/password 任一必填字段返回 400，且不写入 users 表 | POST /api/register body {\"student_no\":\"S1002\",\"name\":\"李四\"}（无 password），断言状态码 400；执行 `sqlite3 app.db \"select count(*) from users where student_no='S1002';\"` 输出 0 | `test \"$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:5000/api/register -H 'Content-Type: application/json' -d '{\"student_no\":\"S9102\",\"name\":\"测试乙\"}')\" = 400` | assumption：注册必填三字段（构想只列出字段清单，未写缺失字段的处理） |\n| AC-2.4 | 正确学号密码登录返回 200 和非空 token，该 token 能通过受保护接口 | POST /api/login body {\"student_no\":\"S1001\",\"password\":\"pass1234\"}，断言状态码 200，响应 token 为长度 >=16 的字符串；用该 token 发 `curl -s -o /dev/null -w '%{http_code}' -H \"Authorization: Bearer <token>\" http://127.0.0.1:5000/api/bookings/mine`，输出 200 | `POST /api/login body {\"student_no\":\"S1001\",\"password\":\"pass1234\"}，断言状态码 200，响应 token 为长度 >=16 的字符串；用该 token 以 `Authorization: Bearer <token>` 头（Bearer 前缀必须、大小写敏感、仅接受该头）发 `curl -s -o /dev/null -w '%{http_code}' -H \"Authorization: Bearer <token>\" http://127.0.0.1:5000/api/bookings/mine`，输出 200；token 有效期 24 小时，过期后同一请求返回 401（实现采用服务端 opaque token 存 sessions 表，可服务端吊销）` | “登录成功后返回 token” |\n| AC-2.5 | 密码错误登录返回 401，且响应体不含 token 字段 | POST /api/login body {\"student_no\":\"S1001\",\"password\":\"wrongpass\"}，断言状态码 401，响应 JSON 中不存在 token 键（`jq 'has(\"token\")'` 输出 false） | `test \"$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:5000/api/login -H 'Content-Type: application/json' -d '{\"student_no\":\"S9101\",\"password\":\"wrongpass\"}')\" = 401` | “密码错误返回 401” |\n\n### M3 教室查询与占用展示（P0）\n\n目标：学生可按日期与容量筛选教室，并看到目标日期上已被 active 预约占用的时段\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-3.1 | GET /api/rooms 返回教室数组，条目字段完整且与数据库一致 | `sqlite3 app.db 'select count(*) from rooms;'` 得 N；`curl -s -H \"Authorization: Bearer $TOKEN\" http://127.0.0.1:5000/api/rooms | jq 'length'` 输出 N；每条记录均含 id/name/building/capacity/open_slots 五个键（`jq '[.[] | has(\"id\") and has(\"name\") and has(\"building\") and has(\"capacity\") and has(\"open_slots\")] | all | ``sqlite3 app.db 'select count(*) from rooms;'` 得 N；`curl -s -H \"Authorization: Bearer $TOKEN\" http://127.0.0.1:5000/api/rooms | jq 'length'` 输出 N；每条记录均含 id/name/building/capacity/open_slots 五个键：`jq '[.[] | has(\"id\") and has(\"name\") and has(\"building\") and has(\"capacity\") and has(\"open_slots\")] | all'` 输出 true。本接口需携带合法学生 token（与 AC-6.1 一致），AC-1.2/AC-1.3 的 /api/rooms 请求同样带 token` | “学生可按日期、容量筛选并查看已占用的时段” |\n| AC-3.2 | 按容量筛选返回的教室集合恰好等于容量 >= 参数的教室集合 | `curl -s -H \"Authorization: Bearer $TOKEN\" 'http://127.0.0.1:5000/api/rooms?capacity=30' | jq -S '[.[].id]'` 与 `sqlite3 app.db 'select id from rooms where capacity>=30 order by id;'` 的 id 列表完全一致（diff 为空）；返回列表中不含 capacity 为 29 及以下的教室 | `diff <(curl -s -H \"Authorization: Bearer $TOKEN\" 'http://127.0.0.1:5000/api/rooms?capacity=30' | jq -S '[.[].id]') <(sqlite3 app.db 'select id from rooms where capacity>=30 order by id;' | jq -sS '.') > /dev/null` | “学生可按日期、容量筛选” |\n| AC-3.3 | 按日期查询时展示该日期已被占用的时段，取消预约后该时段从占用列表消失 | 学生 A 预约 room_id=R、date=2025-06-02、10:00-11:00 成功（201）后，`curl -s -H \"Authorization: Bearer $A_TOKEN\" 'http://127.0.0.1:5000/api/rooms?date=2025-06-02' | jq --argjson r R '.[] | select(.id==$r) | .occupied'` 结果含 {\"start\":\"10:00\",\"end\":\"11:00\"}；A 取消该预约后再查同一 URL，occupied 不再含该时段 | `学生 A 预约 room_id=R、date=2025-06-02、10:00-11:00 成功（201）后，`curl -s -H \"Authorization: Bearer $A_TOKEN\" 'http://127.0.0.1:5000/api/rooms?date=2025-06-02' | jq --argjson r R '.[] | select(.id==$r) | .occupied'` 结果含 {\"start\":\"10:00\",\"end\":\"11:00\"}；A 取消该预约后再查同一 URL，occupied 不再含该时段。occupied 为恒存字段：无占用时返回 []（不是缺键），且与 AC-3.1 要求的 id/name/building/capacity/open_slots 五键并存于同一条目` | “查看已占用的时段”；“取消后状态为 cancelled，不再占用时段” |\n\n### M4 预约创建与冲突判定（P0）\n\n目标：学生在合法条件下创建 active 预约返回 201；任何时间重叠返回 409；各类非法输入返回 400\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-4.1 | 合法预约返回 201，响应含 id、room_id、date、start、end、status=active | POST /api/bookings body {\"room_id\":R,\"date\":\"<明天>\",\"start\":\"10:00\",\"end\":\"11:00\",\"people\":2,\"purpose\":\"自习\"}，断言状态码 201，响应 JSON 的 status 为 \"active\"，且 id/room_id/date/start/end 五个键均存在；`sqlite3 app.db \"select count(*) from bookings where id=<id> and status='active';\"` 输出 1 | `先 `curl -s -H \"Authorization: Bearer $TOKEN\" http://127.0.0.1:5000/api/rooms | jq '.[0].id'` 取 R（取返回数组首条教室 id），并取该教室 open_slots 中一段完整时段（如 10:00-11:00 落在某段内）；date 取 `date -d tomorrow +%F` 得到的明天日期 D；确认该教室该日该时段无 active 预约后，POST /api/bookings body {\"room_id\":R,\"date\":D,\"start\":\"10:00\",\"end\":\"11:00\",\"people\":2,\"purpose\":\"自习\"}，断言状态码 201，响应 JSON 的 status 为 \"active\"，且 id/room_id/date/start/end 五个键均存在；`sqlite3 app.db \"select count(*) from bookings where id=<id> and status='active';\"` 输出 1` | “预约字段：教室、日期、开始时间、结束时间、人数、用途（可选）”；“预约成功即生效，状态为 active” |\n| AC-4.2 | 同教室同日时段重叠的第二条预约返回 409 CONFLICT | 学生 A 成功预约 room_id=R、date=D、10:00-11:00（201）后，学生 B 的 token 提交 room_id=R、date=D、10:30-11:30，断言状态码 409 且响应体错误码字段值为 \"CONFLICT\"；`sqlite3 app.db \"select count(*) from bookings where room_id=R and date='D' and status='active';\"` 输出 1 | `学生 A 成功预约 room_id=R、date=D、10:00-11:00（201）后，学生 B 的 token 提交 room_id=R、date=D、10:30-11:30，断言状态码 409 且响应体为统一错误结构 {\"code\":\"CONFLICT\",\"message\":<非空字符串>}（错误码字段名为 code，另含 message）；`sqlite3 app.db \"select count(*) from bookings where room_id=R and date='D' and status='active';\"` 输出 1。统一错误结构适用于所有 4xx：字段名为 code 与 message` | “同一教室、同一日期，时间段有重叠即冲突，返回 409 CONFLICT” |\n| AC-4.3 | 结束时间正好等于另一条预约的开始时间不计为重叠，两条均 201 | 学生 A 预约 room_id=R、date=D、10:00-11:00 得 201；学生 B 预约 room_id=R、date=D、11:00-12:00，断言状态码 201；随后 `sqlite3 app.db \"select count(*) from bookings where room_id=R and date='D' and status='active';\"` 输出 2 | `test \"$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:5000/api/bookings -H \"Authorization: Bearer $B_TOKEN\" -H 'Content-Type: application/json' -d '{\"room_id\":1,\"date\":\"2030-01-02\",\"start\":\"11:00\",\"end\":\"12:00\",\"people\":2}')\" = 201` | “结束时间等于另一条预约的开始时间不算重叠” |\n| AC-4.4 | 结束时间小于等于开始时间、或时间不是 30 分钟粒度，返回 400 且不落库 | 分别 POST 三种 body：(a) start=10:00,end=10:00；(b) start=11:00,end=10:00；(c) start=10:15,end=11:15。三次断言状态码均为 400；每次前后 `sqlite3 app.db 'select count(*) from bookings;'` 数值不变 | `test \"$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:5000/api/bookings -H \"Authorization: Bearer $A_TOKEN\" -H 'Content-Type: application/json' -d '{\"room_id\":1,\"date\":\"2030-01-03\",\"start\":\"10:15\",\"end\":\"11:15\",\"people\":2}')\" = 400` | “30 分钟粒度；开始时间必须小于结束时间”；“结束时间小于等于开始时间…均应返回 400” |\n| AC-4.5 | 过期日期或已过去的时段返回 400 | 以当前时间前一天的日期、以及今天的但开始时间早于当前时刻的时段各提交一次预约，两次断言状态码均为 400，且 `sqlite3 app.db \"select count(*) from bookings where date < date('now');\"` 输出 0 | `test \"$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:5000/api/bookings -H \"Authorization: Bearer $A_TOKEN\" -H 'Content-Type: application/json' -d '{\"room_id\":1,\"date\":\"2020-01-01\",\"start\":\"10:00\",\"end\":\"11:00\",\"people\":2}')\" = 400` | “预约必须在未来”；“过期日期…均应返回 400” |\n| AC-4.6 | 人数超过教室容量返回 400；人数缺失或非正整数返回 400 | 取 room_id=R 的 capacity 为 C，提交 people=C+1 断言 400；提交 people=0 断言 400；提交不含 people 字段断言 400；三次均断言 `sqlite3 app.db 'select count(*) from bookings;'` 不变 | `test \"$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:5000/api/bookings -H \"Authorization: Bearer $A_TOKEN\" -H 'Content-Type: application/json' -d '{\"room_id\":1,\"date\":\"2030-01-04\",\"start\":\"10:00\",\"end\":\"11:00\",\"people\":9999}')\" = 400` | “人数不能超过教室容量”；“超过容量…均应返回 400” |\n| AC-4.7 | 预约时段未完全落在该教室开放时段内返回 400 | 从 GET /api/rooms 取 room_id=R 的 open_slots，选一个早于最早 start 或晚于最晚 end 的时段（如 06:00-07:00）提交预约，断言状态码 400；同一请求 body 只把时间改为 open_slots 内的完整时段后断言 201 | `从 GET /api/rooms 取 room_id=R 的 open_slots（多段数组）；提交一个整体落在所有段之外的时段（如 06:00-07:00）断言状态码 400；再提交一个整体落在 open_slots 中某单一段内、且起止均为 30 分钟粒度的时段（“完整时段”指 start 与 end 都落在同一段的 [start,end] 区间内），断言状态码 201。判定规则：预约必须整体落在 open_slots 的某一段内，禁止跨段拼接（如 09:00-10:00 与 10:00-11:00 分属两段时，09:30-10:30 视为不合法返回 400）` | “完全落在开放时段内”；“开放时段外均应返回 400” |\n| AC-4.8 | 教室不存在时返回 400，不创建预约 | POST /api/bookings body 的 room_id=999999（库中不存在），其余字段合法，断言状态码 400 且 `sqlite3 app.db 'select count(*) from bookings where room_id=999999;'` 输出 0 | `test \"$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:5000/api/bookings -H \"Authorization: Bearer $A_TOKEN\" -H 'Content-Type: application/json' -d '{\"room_id\":999999,\"date\":\"2030-01-06\",\"start\":\"10:00\",\"end\":\"11:00\",\"people\":2}')\" = 400` | “教室必须存在” |\n\n### M5 我的预约与取消（P0）\n\n目标：学生只能看到自己的预约，只能取消自己且尚未开始的 active 预约；取消后时段立即释放\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-5.1 | GET /api/bookings/mine 携带有效 token 返回 200，响应为数组且只含调用者本人的预约 | A 有 2 条 active 预约、B 有 1 条时，用 A 的 token 请求，断言状态码 200、`jq 'length'` 输出 2、`jq '[.[].student_no] | unique'` 输出仅含 A 的学号，且返回的 id 集合与 `sqlite3 app.db \"select id from bookings where student_id=<A的id> order by id;\"` 完全一致 | `A 有 2 条 active 预约、B 有 1 条时，用 A 的 token 请求，断言状态码 200、`jq 'length'` 输出 2、`jq '[.[].student_no] | unique'` 输出仅含 A 的学号，且返回的 id 集合与 `sqlite3 app.db \"select id from bookings where student_id=<A的id> order by id;\"` 完全一致。/mine 响应条目字段集定义为 id/room_id/date/start/end/status/student_no；存储归属字段为 student_id（见 C4），student_no 由 JOIN users 得到` | “查看自己的预约”；“GET /api/bookings/mine 明确成功状态码（通常为 200）” |\n| AC-5.2 | 取消自己的 active 预约返回 200 且状态变为 cancelled，该时段可被他人重新预约成功 | A 对自己一条 active 预约执行 `DELETE /api/bookings/<id>`，断言状态码 200 且响应 status 为 \"cancelled\"；`sqlite3 app.db \"select status from bookings where id=<id>;\"` 输出 cancelled；随后 B 用同一教室同一日期同一时段提交预约，断言状态码 201 | `test \"$(curl -s -o /dev/null -w '%{http_code}' -X DELETE -H \"Authorization: Bearer $A_TOKEN\" http://127.0.0.1:5000/api/bookings/1)\" = 200` | “学生取消自己的 active 预约成功”；“取消后状态为 cancelled，不再占用时段” |\n| AC-5.3 | 重复取消同一预约返回 400，记录状态保持 cancelled 不变 | 对上一条已取消的预约再执行一次 `DELETE /api/bookings/<id>`，断言状态码 400；`sqlite3 app.db \"select status from bookings where id=<id>;\"` 仍输出 cancelled | `test \"$(curl -s -o /dev/null -w '%{http_code}' -X DELETE -H \"Authorization: Bearer $A_TOKEN\" http://127.0.0.1:5000/api/bookings/1)\" = 400` | “重复取消…失败” |\n| AC-5.4 | 开始时间已过的预约不能取消，返回 400 且状态保持 active | 先用合法未来时段创建预约得到 id=X，执行 `sqlite3 app.db \"update bookings set date='2020-01-01' where id=X;\"` 把日期改到过去，再用 A 的 token `DELETE /api/bookings/X`，断言状态码 400；`sqlite3 app.db \"select status from bookings where id=X;\"` 输出 active | `先用合法未来时段创建预约得到 id=X；执行 `sqlite3 app.db \"update bookings set date='2020-01-01' where id=X;\"` 仅用于构造“已开始”前置数据（刻意绕过 API，因 AC-4.5 禁止通过 API 创建过期预约，故无法用 API 造出该前置）；再用 A 的 token `DELETE /api/bookings/X`，断言状态码 400；`sqlite3 app.db \"select status from bookings where id=X;\"` 输出 active。服务端取消判定实时读库（每次请求重新查询），不使用进程内缓存，故直改 DB 后立即生效；该前置构造不影响 AC-4.5 与 AC-5.2 的验收` | “开始时间过后不能取消” |\n| AC-5.5 | A 取消 B 的预约返回 404，B 的预约状态保持 active；A 的 /mine 中不出现 B 的任何预约 id | B 创建一条预约得到 id=Y；A 用自己 token 执行 `DELETE /api/bookings/Y`，断言状态码 404；`sqlite3 app.db \"select status from bookings where id=Y;\"` 输出 active；`curl -s -H \"Authorization: Bearer $A_TOKEN\" http://127.0.0.1:5000/api/bookings/mine | jq '[.[].id] | index(Y)'` 输出 null | `test \"$(curl -s -o /dev/null -w '%{http_code}' -X DELETE -H \"Authorization: Bearer $A_TOKEN\" http://127.0.0.1:5000/api/bookings/2)\" = 404` | “学生只能查看和取消自己的预约，不能查看或取消别人的预约”；“A 不能查看或取消 B 的预约” |\n\n### M6 鉴权与无管理员约束（P0）\n\n目标：所有非注册/登录/健康检查接口都必须携带有效 token；系统不存在任何管理员或教室写入接口\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-6.1 | 未携带 token 访问受保护接口一律返回 401 | 对 GET /api/rooms、GET /api/bookings/mine、POST /api/bookings（body 合法）、DELETE /api/bookings/1 四个请求均不带 Authorization 头，逐个断言状态码为 401，且四个请求之后 `sqlite3 app.db 'select count(*) from bookings;'` 数值不变 | `test \"$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:5000/api/rooms)\" = 401` | “除注册、登录、健康检查外，都要学生登录 token” |\n| AC-6.2 | 伪造或不存在的 token 返回 401 | 用 `Authorization: Bearer not-a-real-token` 请求 GET /api/bookings/mine，断言状态码 401；把同一字符串放进 GET /api/rooms 重复一次，同样断言 401 | `test \"$(curl -s -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer not-a-real-token' http://127.0.0.1:5000/api/bookings/mine)\" = 401` | “都要学生登录 token” |\n| AC-6.3 | 不存在创建/修改/删除教室的接口，也不存在管理员或审批接口；携带合法学生 token 调用这些路径仍返回 404 或 405 | 用 A 的合法 token 依次请求 POST /api/rooms、PUT /api/rooms/1、DELETE /api/rooms/1、POST /api/admin/login、POST /api/bookings/1/approve、POST /api/approve，逐个断言状态码 ∈ {404,405}；随后 `python -c \"from app import app;print(sorted(str(r) for r in app.url_map.iter_rules()))\"` 输出中不含子串 admin、approve | `test \"$(curl -s -o /dev/null -w '%{http_code}' -X POST -H \"Authorization: Bearer $A_TOKEN\" -H 'Content-Type: application/json' -d '{\"name\":\"X\",\"building\":\"Y\",\"capacity\":10}' http://127.0.0.1:5000/api/rooms)\" = 404 -o \"$(curl -s -o /dev/null -w '%{http_code}' -X POST -H \"Authorization: Bearer $A_TOKE` | “没有管理员角色、管理员页面或管理员接口，也没有审批流程”；“学生不",
+    "modules": [
+      {
+        "id": "M1",
+        "name": "服务初始化与健康检查",
+        "goal": "执行 python app.py 即可在 5000 端口拉起服务，自动建表并幂等写入初始教室与开放时段，健康检查可无 token 访问",
+        "priority": "P0",
+        "acceptance": [
+          "执行 python app.py 后服务监听 5000 端口，GET /api/health 返回 200 且响应体是 JSON，无需携带 token；验证：启动 `python app.py`，sleep 2 后发送 `curl -s -i http://127.0.0.1:5000/api/health`（不带 Authorization 头），断言状态行为 HTTP/1.1 200、响应头 Content-Type 含 application/json、响应体可 json.loads 且 status 字段值为 ok",
+          "启动时自动建表并写入初始教室与开放时段；重复启动不重复写入；验证：首次启动后执行 `sqlite3 app.db 'select count(*) from rooms;'`，记结果为 N（N>=1）；kill 进程后再执行一次 `python app.py`，重跑同一 SQL 结果仍为 N；两次启动后 `curl -s http://127.0.0.1:5000/api/rooms | jq -S '[.[].id]'` 输出完全相同（diff 为空）",
+          "初始教室数据包含 id、名称、楼栋、容量、开放时段五个字段，开放时段为可解析的时段数组；验证：`curl -s http://127.0.0.1:5000/api/rooms | jq '.[0] | has(\"id\") and has(\"name\") and has(\"building\") and has(\"capacity\") and (has(\"open_slots\"))'` 输出 true；且 `jq '.[0].open_slots | length'` 输出 >=1，每个元素含 start 与 end 两个 HH:MM 字符串"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M2",
+        "name": "学生注册与登录",
+        "goal": "学生用学号唯一注册，凭学号+密码登录拿到可用于后续接口的 token；重复学号和错误密码被明确拒绝",
+        "priority": "P0",
+        "acceptance": [
+          "合法注册返回 201，响应含学号，且不以任何形式回传明文密码；验证：POST /api/register body {\"student_no\":\"S1001\",\"name\":\"张三\",\"password\":\"pass1234\"}，断言状态码 201，响应 JSON 的 student_no 为 \"S1001\" 且不含 password 键；执行 `sqlite3 app.db \"select password from users where student_no='S1001';\"`，结果字符串不等于 \"pass1234\"",
+          "同一学号重复注册返回 409，且 users 表中该学号只有一条记录；验证：用上一条相同的 body 再次 POST /api/register，断言状态码 409；执行 `sqlite3 app.db \"select count(*) from users where student_no='S1001';\"` 输出 1",
+          "缺少 student_no/name/password 任一必填字段返回 400，且不写入 users 表；验证：POST /api/register body {\"student_no\":\"S1002\",\"name\":\"李四\"}（无 password），断言状态码 400；执行 `sqlite3 app.db \"select count(*) from users where student_no='S1002';\"` 输出 0",
+          "正确学号密码登录返回 200 和非空 token，该 token 能通过受保护接口；验证：POST /api/login body {\"student_no\":\"S1001\",\"password\":\"pass1234\"}，断言状态码 200，响应 token 为长度 >=16 的字符串；用该 token 发 `curl -s -o /dev/null -w '%{http_code}' -H \"Authorization: Bearer <token>\" http://127.0.0.1:5000/api/bookings/mine`，输出 200",
+          "密码错误登录返回 401，且响应体不含 token 字段；验证：POST /api/login body {\"student_no\":\"S1001\",\"password\":\"wrongpass\"}，断言状态码 401，响应 JSON 中不存在 token 键（`jq 'has(\"token\")'` 输出 false）"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M3",
+        "name": "教室查询与占用展示",
+        "goal": "学生可按日期与容量筛选教室，并看到目标日期上已被 active 预约占用的时段",
+        "priority": "P0",
+        "acceptance": [
+          "GET /api/rooms 返回教室数组，条目字段完整且与数据库一致；验证：`sqlite3 app.db 'select count(*) from rooms;'` 得 N；`curl -s -H \"Authorization: Bearer $TOKEN\" http://127.0.0.1:5000/api/rooms | jq 'length'` 输出 N；每条记录均含 id/name/building/capacity/open_slots 五个键（`jq '[.[] | has(\"id\") and has(\"name\") and has(\"building\") and has(\"",
+          "按容量筛选返回的教室集合恰好等于容量 >= 参数的教室集合；验证：`curl -s -H \"Authorization: Bearer $TOKEN\" 'http://127.0.0.1:5000/api/rooms?capacity=30' | jq -S '[.[].id]'` 与 `sqlite3 app.db 'select id from rooms where capacity>=30 order by id;'` 的 id 列表完全一致（diff 为空）；返回列表中不含 capacity 为 29 及以下的教室",
+          "按日期查询时展示该日期已被占用的时段，取消预约后该时段从占用列表消失；验证：学生 A 预约 room_id=R、date=2025-06-02、10:00-11:00 成功（201）后，`curl -s -H \"Authorization: Bearer $A_TOKEN\" 'http://127.0.0.1:5000/api/rooms?date=2025-06-02' | jq --argjson r R '.[] | select(.id==$r) | .occupied'` 结果含 {\"start\":\"10:00\",\"end\":\"11:00\"}；A 取消该预约后再查同一 URL，occ"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M4",
+        "name": "预约创建与冲突判定",
+        "goal": "学生在合法条件下创建 active 预约返回 201；任何时间重叠返回 409；各类非法输入返回 400",
+        "priority": "P0",
+        "acceptance": [
+          "合法预约返回 201，响应含 id、room_id、date、start、end、status=active；验证：POST /api/bookings body {\"room_id\":R,\"date\":\"<明天>\",\"start\":\"10:00\",\"end\":\"11:00\",\"people\":2,\"purpose\":\"自习\"}，断言状态码 201，响应 JSON 的 status 为 \"active\"，且 id/room_id/date/start/end 五个键均存在；`sqlite3 app.db \"select count(*) from bookings where id=<id>",
+          "同教室同日时段重叠的第二条预约返回 409 CONFLICT；验证：学生 A 成功预约 room_id=R、date=D、10:00-11:00（201）后，学生 B 的 token 提交 room_id=R、date=D、10:30-11:30，断言状态码 409 且响应体错误码字段值为 \"CONFLICT\"；`sqlite3 app.db \"select count(*) from bookings where room_id=R and date='D' and status='active';\"` 输出 1",
+          "结束时间正好等于另一条预约的开始时间不计为重叠，两条均 201；验证：学生 A 预约 room_id=R、date=D、10:00-11:00 得 201；学生 B 预约 room_id=R、date=D、11:00-12:00，断言状态码 201；随后 `sqlite3 app.db \"select count(*) from bookings where room_id=R and date='D' and status='active';\"` 输出 2",
+          "结束时间小于等于开始时间、或时间不是 30 分钟粒度，返回 400 且不落库；验证：分别 POST 三种 body：(a) start=10:00,end=10:00；(b) start=11:00,end=10:00；(c) start=10:15,end=11:15。三次断言状态码均为 400；每次前后 `sqlite3 app.db 'select count(*) from bookings;'` 数值不变",
+          "过期日期或已过去的时段返回 400；验证：以当前时间前一天的日期、以及今天的但开始时间早于当前时刻的时段各提交一次预约，两次断言状态码均为 400，且 `sqlite3 app.db \"select count(*) from bookings where date < date('now');\"` 输出 0",
+          "人数超过教室容量返回 400；人数缺失或非正整数返回 400；验证：取 room_id=R 的 capacity 为 C，提交 people=C+1 断言 400；提交 people=0 断言 400；提交不含 people 字段断言 400；三次均断言 `sqlite3 app.db 'select count(*) from bookings;'` 不变",
+          "预约时段未完全落在该教室开放时段内返回 400；验证：从 GET /api/rooms 取 room_id=R 的 open_slots，选一个早于最早 start 或晚于最晚 end 的时段（如 06:00-07:00）提交预约，断言状态码 400；同一请求 body 只把时间改为 open_slots 内的完整时段后断言 201",
+          "教室不存在时返回 400，不创建预约；验证：POST /api/bookings body 的 room_id=999999（库中不存在），其余字段合法，断言状态码 400 且 `sqlite3 app.db 'select count(*) from bookings where room_id=999999;'` 输出 0"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M5",
+        "name": "我的预约与取消",
+        "goal": "学生只能看到自己的预约，只能取消自己且尚未开始的 active 预约；取消后时段立即释放",
+        "priority": "P0",
+        "acceptance": [
+          "GET /api/bookings/mine 携带有效 token 返回 200，响应为数组且只含调用者本人的预约；验证：A 有 2 条 active 预约、B 有 1 条时，用 A 的 token 请求，断言状态码 200、`jq 'length'` 输出 2、`jq '[.[].student_no] | unique'` 输出仅含 A 的学号，且返回的 id 集合与 `sqlite3 app.db \"select id from bookings where student_id=<A的id> order by id;\"` 完全一致",
+          "取消自己的 active 预约返回 200 且状态变为 cancelled，该时段可被他人重新预约成功；验证：A 对自己一条 active 预约执行 `DELETE /api/bookings/<id>`，断言状态码 200 且响应 status 为 \"cancelled\"；`sqlite3 app.db \"select status from bookings where id=<id>;\"` 输出 cancelled；随后 B 用同一教室同一日期同一时段提交预约，断言状态码 201",
+          "重复取消同一预约返回 400，记录状态保持 cancelled 不变；验证：对上一条已取消的预约再执行一次 `DELETE /api/bookings/<id>`，断言状态码 400；`sqlite3 app.db \"select status from bookings where id=<id>;\"` 仍输出 cancelled",
+          "开始时间已过的预约不能取消，返回 400 且状态保持 active；验证：先用合法未来时段创建预约得到 id=X，执行 `sqlite3 app.db \"update bookings set date='2020-01-01' where id=X;\"` 把日期改到过去，再用 A 的 token `DELETE /api/bookings/X`，断言状态码 400；`sqlite3 app.db \"select status from bookings where id=X;\"` 输出 active",
+          "A 取消 B 的预约返回 404，B 的预约状态保持 active；A 的 /mine 中不出现 B 的任何预约 id；验证：B 创建一条预约得到 id=Y；A 用自己 token 执行 `DELETE /api/bookings/Y`，断言状态码 404；`sqlite3 app.db \"select status from bookings where id=Y;\"` 输出 active；`curl -s -H \"Authorization: Bearer $A_TOKEN\" http://127.0.0.1:5000/api/bookings/mine | jq '[.[].id] |"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M6",
+        "name": "鉴权与无管理员约束",
+        "goal": "所有非注册/登录/健康检查接口都必须携带有效 token；系统不存在任何管理员或教室写入接口",
+        "priority": "P0",
+        "acceptance": [
+          "未携带 token 访问受保护接口一律返回 401；验证：对 GET /api/rooms、GET /api/bookings/mine、POST /api/bookings（body 合法）、DELETE /api/bookings/1 四个请求均不带 Authorization 头，逐个断言状态码为 401，且四个请求之后 `sqlite3 app.db 'select count(*) from bookings;'` 数值不变",
+          "伪造或不存在的 token 返回 401；验证：用 `Authorization: Bearer not-a-real-token` 请求 GET /api/bookings/mine，断言状态码 401；把同一字符串放进 GET /api/rooms 重复一次，同样断言 401",
+          "不存在创建/修改/删除教室的接口，也不存在管理员或审批接口；携带合法学生 token 调用这些路径仍返回 404 或 405；验证：用 A 的合法 token 依次请求 POST /api/rooms、PUT /api/rooms/1、DELETE /api/rooms/1、POST /api/admin/login、POST /api/bookings/1/approve、POST /api/approve，逐个断言状态码 ∈ {404,405}；随后 `python -c \"from app import app;print(sorted(str(r) for r in app.url_m"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M7",
+        "name": "并发安全与数据持久化",
+        "goal": "并发抢同一教室同一时段时只允许一条成功；预约数据落盘，重启后完整保留",
+        "priority": "P0",
+        "acceptance": [
+          "两个学生并发提交同教室同日同时段，恰好一个 201、一个 409，数据库中该时段只有 1 条 active 记录；验证：写一个 threading 脚本：用 A、B 两个已登录 token，各自在独立线程（用 threading.Barrier 对齐起跑）对 room_id=R、date=D、10:00-11:00 POST /api/bookings，收集两个状态码，断言排序后等于 [201, 409]；随后 `sqlite3 app.db \"select count(*) from bookings where room_id=R and date='D' and status='acti",
+          "服务重启后预约数据仍在，接口返回内容与重启前一致；验证：A 创建 2 条 active 预约并记下 `curl -s -H \"Authorization: Bearer $A_TOKEN\" http://127.0.0.1:5000/api/bookings/mine | jq -S '[.[] | {id,room_id,date,start,end,status}]'` 的结果；kill 进程并重新 `python app.py` 启动，用同一 token 再请求同一接口，断言状态码 200 且 jq -S 输出与重启前 diff 为空"
+        ],
+        "deps": []
+      }
+    ],
+    "constraints": [
+      "技术栈固定为 Python 3 + Flask + SQLite，单进程入口 python app.py，默认端口 5000（验证：`python -c \"import flask, sqlite3; print(flask.__version__)\"` 退出码 0；`python app.py` 启动后 `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:5000/api/health` 输出 200；工程目录下存在单一 .db 文件并可用 `sqlite3 <file> '.tables'` 列出 users、rooms、boo",
+      "所有接口响应体均为 JSON（含 4xx 错误响应）（验证：对 /api/health、/api/rooms、/api/login（错误密码）、/api/bookings（无 token）、/api/nope 五个请求分别断言响应头 Content-Type 含 application/json 且 `curl -s ... | jq .` 退出码为 0（可解析为 JSON））",
+      "冲突检查与插入必须在同一个 SQLite 事务内完成，不能依赖前端或先查后插的两次独立提交（验证：并发验收脚本 20 轮全部为 [201,409] 且每轮数据库仅 1 条 active 记录；代码审阅 bookings 创建处理函数中冲突查询与 INSERT 位于同一 connection 的同一事务块（同一 `with conn:` 或显式 BEGIN IMMEDIATE…COMMIT）内）",
+      "bookings 表以 student_id（INTEGER NOT NULL，关联 users.id）作为预约归属字段，GET /api/bookings/mine 成功状态码为 200；接口契约文档（D3/D4/D5）与实现保持一致（验证：`sqlite3 app.db '.schema bookings'` 输出包含 `student_id` 列且带 NOT NULL；`curl -s -o /dev/null -w '%{http_code}' -H \"Authorization: Bearer $A_TOKEN\" http://127.0.0.1:5000/api/bookings/",
+      "系统中不存在管理员角色、管理员路由与审批逻辑（验证：`python -c \"from app import app;print([str(r) for r in app.url_map.iter_rules()])\"` 输出不含 admin、approve、review 等子串；对 /api/admin/login、/api/approve 的 GET 与 POST 均返回 404）"
+    ],
+    "requirements": {
+      "status": "frozen",
+      "version": 1,
+      "gate": "machine_precheck",
+      "frozen_at": "2026-12-22 18:11:13",
+      "frozen_by": "AI 讨论 + 人工决策",
+      "decisions": [
+        {
+          "id": "D1",
+          "question": "bookings 表的预约归属字段用哪一个？",
+          "choice": "student_id（INTEGER NOT NULL，关联 users.id），响应体中额外返回 student_no 供展示",
+          "by": "人工",
+          "at": "18:11:13",
+          "note": "按建议默认值接受"
+        },
+        {
+          "id": "D2",
+          "question": "学生访问或取消他人预约时返回什么状态码？",
+          "choice": "404",
+          "by": "人工",
+          "at": "18:11:13",
+          "note": "按建议默认值接受"
+        },
+        {
+          "id": "D3",
+          "question": "取消预约的接口形式？",
+          "choice": "DELETE /api/bookings/{id}，成功返回 200 且响应体 status 为 cancelled",
+          "by": "人工",
+          "at": "18:11:13",
+          "note": "按建议默认值接受"
+        },
+        {
+          "id": "D4",
+          "question": "取消失败（重复取消、已开始）用哪个状态码？",
+          "choice": "400，响应体带错误说明字段",
+          "by": "人工",
+          "at": "18:11:13",
+          "note": "按建议默认值接受"
+        },
+        {
+          "id": "D5",
+          "question": "引用不存在的教室时返回哪个状态码？",
+          "choice": "400",
+          "by": "人工",
+          "at": "18:11:13",
+          "note": "按建议默认值接受"
+        },
+        {
+          "id": "D6",
+          "question": "token 的实现形态与有效期？",
+          "choice": "opaque token 存 sessions 表，24 小时有效，本次不做刷新接口",
+          "by": "人工",
+          "at": "18:11:13",
+          "note": "按建议默认值接受"
+        },
+        {
+          "id": "D7",
+          "question": "GET /api/bookings/mine 是否返回已取消的预约？",
+          "choice": "返回全部（active 与 cancelled），每条带 status",
+          "by": "人工",
+          "at": "18:11:13",
+          "note": "按建议默认值接受"
+        },
+        {
+          "id": "D8",
+          "question": "请求与响应中的日期、时间字段格式？",
+          "choice": "date 为 YYYY-MM-DD 字符串，start/end 为 HH:MM 字符串",
+          "by": "人工",
+          "at": "18:11:13",
+          "note": "按建议默认值接受"
+        },
+        {
+          "id": "D9",
+          "question": "AC-7.1：并发验收标准缺少可执行的 SQLite 并发配置与 500 兜底约定，导致“恰好一个 201、一个 409”在默认配置下不可达。",
+          "choice": "VETO 我动不了，且这是并发配置口径问题。建议默认：SQLite 连接设 check_same_thread=False、busy_timeout=5000ms、journal_mode=WAL，创建预约用 BEGIN IMMEDIATE 包住冲突查询+INSERT，捕获 database is locked 时返回 500 并重试一次；AC-7.1 补全 20 轮断言与失败处理。请人工确认这套",
+          "by": "人工",
+          "at": "18:11:13",
+          "note": "按建议默认值接受"
+        },
+        {
+          "id": "D10",
+          "question": "AC-4.5：时间有效性判定的时区与比较基准缺失，AC-4.5 与 AC-5.4 在不同部署环境下结果不一致。；另外：边界条件不可稳定构造，用例在特定时刻必然失败；另外：同一句里“已过去的时段”与“开始时间早于当前时刻”是两个不同判定，实现和验收会分叉",
+          "choice": "VETO 我动不了，且时区/比较基准属合规口径取舍。建议默认：统一用 UTC，date+start 拼接为 datetime 后与 now(UTC) 比较，规则为“start 早于 now 即拒绝”（而非整段结束才拒）；AC-4.5 与 AC-5.4 共用该基准。请人工确认时区与比较规则。",
+          "by": "人工",
+          "at": "18:11:13",
+          "note": "按建议默认值接受"
+        }
+      ],
+      "acceptance_total": 29,
+      "gate_counts": {
+        "open_blocking": 0,
+        "acceptance_total": 29,
+        "acceptance_bad": 0,
+        "open_questions": 0
+      },
+      "reopen_history": [],
+      "reopened_at": "",
+      "edited_at": "",
+      "draft": {
+        "name": "学生教室预约系统（MVP）",
+        "summary": "面向学生的一个纯 API 服务：学生用学号注册登录，查询教室与已占时段，按 30 分钟粒度提交未来时段预约，服务端在 SQLite 事务内判冲突，可查看并取消自己的预约；无管理员、无审批。",
+        "modules": [
+          {
+            "id": "M1",
+            "name": "服务初始化与健康检查",
+            "goal": "执行 python app.py 即可在 5000 端口拉起服务，自动建表并幂等写入初始教室与开放时段，健康检查可无 token 访问",
+            "priority": "P0",
+            "acceptance": [
+              {
+                "id": "AC-1.1",
+                "text": "执行 python app.py 后服务监听 5000 端口，GET /api/health 返回 200 且响应体是 JSON，无需携带 token",
+                "measure": "启动 `python app.py`，sleep 2 后发送 `curl -s -i http://127.0.0.1:5000/api/health`（不带 Authorization 头），断言状态行为 HTTP/1.1 200、响应头 Content-Type 含 application/json、响应体可 json.loads 且 status 字段值为 ok",
+                "probe": "test \"$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:5000/api/health)\" = 200",
+                "source": "“启动命令：python app.py，默认端口 5000”；“除注册、登录、健康检查外，都要学生登录 token”"
+              },
+              {
+                "id": "AC-1.2",
+                "text": "启动时自动建表并写入初始教室与开放时段；重复启动不重复写入",
+                "measure": "首次启动后执行 `sqlite3 app.db 'select count(*) from rooms;'`，记结果为 N（N>=1）；kill 进程后再执行一次 `python app.py`，重跑同一 SQL 结果仍为 N；两次启动后 `curl -s http://127.0.0.1:5000/api/rooms | jq -S '[.[].id]'` 输出完全相同（diff 为空）",
+                "probe": "首次启动前先删除 app.db（`rm -f app.db`）；启动后执行 `sqlite3 app.db 'select count(*) from rooms;'` 记结果为 N（N>=1），并执行 `sqlite3 app.db '.schema rooms'` 确认 rooms 表存在唯一约束 UNIQUE(name,building)（幂等判定键），open_slots 以 rooms 表的 JSON 文本列存储（`.schema rooms` 输出含 open_slots 列）；kill 进程后再执行一次 `python app.py`，重跑同一 SQL 结果仍为 N；两次启动后 `curl -s -H \"Authorization: Bearer $TOKEN\" http://127.0.0.1:5000/api/rooms | jq -S '[.[].id]'` 输出完全相同（diff 为空）",
+                "source": "“启动时自动建表并写入初始化教室和开放时段，重复启动不重复写入”"
+              },
+              {
+                "id": "AC-1.3",
+                "text": "初始教室数据包含 id、名称、楼栋、容量、开放时段五个字段，开放时段为可解析的时段数组",
+                "measure": "`curl -s http://127.0.0.1:5000/api/rooms | jq '.[0] | has(\"id\") and has(\"name\") and has(\"building\") and has(\"capacity\") and (has(\"open_slots\"))'` 输出 true；且 `jq '.[0].open_slots | length'` 输出 >=1，每个元素含 start 与 end 两个 HH:MM 字符串",
+                "probe": "`curl -s -H \"Authorization: Bearer $TOKEN\" http://127.0.0.1:5000/api/rooms | jq '.[0] | has(\"id\") and has(\"name\") and has(\"building\") and has(\"capacity\") and (has(\"open_slots\"))'` 输出 true；且 `jq '.[0].open_slots | length'` 输出 >=1，每个元素含 start 与 end 两个 HH:MM 字符串。本验收在已登录（携带合法学生 token）状态下执行，与 AC-6.1 一致",
+                "source": "“教室：初始化若干教室，包含 id、名称、楼栋、容量、开放时段”"
+              }
+            ]
+          },
+          {
+            "id": "M2",
+            "name": "学生注册与登录",
+            "goal": "学生用学号唯一注册，凭学号+密码登录拿到可用于后续接口的 token；重复学号和错误密码被明确拒绝",
+            "priority": "P0",
+            "acceptance": [
+              {
+                "id": "AC-2.1",
+                "text": "合法注册返回 201，响应含学号，且不以任何形式回传明文密码",
+                "measure": "POST /api/register body {\"student_no\":\"S1001\",\"name\":\"张三\",\"password\":\"pass1234\"}，断言状态码 201，响应 JSON 的 student_no 为 \"S1001\" 且不含 password 键；执行 `sqlite3 app.db \"select password from users where student_no='S1001';\"`，结果字符串不等于 \"pass1234\"",
+                "probe": "POST /api/register body {\"student_no\":\"S1001\",\"name\":\"张三\",\"password\":\"pass1234\"}，断言状态码 201，响应 JSON 的 student_no 为 \"S1001\" 且不含 password 键；执行 `sqlite3 app.db \".schema users\"` 确认存在 password_hash 与 salt 两列（不存明文 password 列）；执行 `sqlite3 app.db \"select password_hash, salt from users where student_no='S1001';\"`，断言 password_hash 非空、长度>=32、不等于 \"pass1234\"，salt 非空",
+                "source": "“注册：学号（唯一）、姓名、密码；登录成功后返回 token”"
+              },
+              {
+                "id": "AC-2.2",
+                "text": "同一学号重复注册返回 409，且 users 表中该学号只有一条记录",
+                "measure": "用上一条相同的 body 再次 POST /api/register，断言状态码 409；执行 `sqlite3 app.db \"select count(*) from users where student_no='S1001';\"` 输出 1",
+                "probe": "test \"$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:5000/api/register -H 'Content-Type: application/json' -d '{\"student_no\":\"S9101\",\"name\":\"测试甲\",\"password\":\"pass1234\"}')\" = 409",
+                "source": "“学号（唯一）”"
+              },
+              {
+                "id": "AC-2.3",
+                "text": "缺少 student_no/name/password 任一必填字段返回 400，且不写入 users 表",
+                "measure": "POST /api/register body {\"student_no\":\"S1002\",\"name\":\"李四\"}（无 password），断言状态码 400；执行 `sqlite3 app.db \"select count(*) from users where student_no='S1002';\"` 输出 0",
+                "probe": "test \"$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:5000/api/register -H 'Content-Type: application/json' -d '{\"student_no\":\"S9102\",\"name\":\"测试乙\"}')\" = 400",
+                "source": "assumption：注册必填三字段（构想只列出字段清单，未写缺失字段的处理）"
+              },
+              {
+                "id": "AC-2.4",
+                "text": "正确学号密码登录返回 200 和非空 token，该 token 能通过受保护接口",
+                "measure": "POST /api/login body {\"student_no\":\"S1001\",\"password\":\"pass1234\"}，断言状态码 200，响应 token 为长度 >=16 的字符串；用该 token 发 `curl -s -o /dev/null -w '%{http_code}' -H \"Authorization: Bearer <token>\" http://127.0.0.1:5000/api/bookings/mine`，输出 200",
+                "probe": "POST /api/login body {\"student_no\":\"S1001\",\"password\":\"pass1234\"}，断言状态码 200，响应 token 为长度 >=16 的字符串；用该 token 以 `Authorization: Bearer <token>` 头（Bearer 前缀必须、大小写敏感、仅接受该头）发 `curl -s -o /dev/null -w '%{http_code}' -H \"Authorization: Bearer <token>\" http://127.0.0.1:5000/api/bookings/mine`，输出 200；token 有效期 24 小时，过期后同一请求返回 401（实现采用服务端 opaque token 存 sessions 表，可服务端吊销）",
+                "source": "“登录成功后返回 token”"
+              },
+              {
+                "id": "AC-2.5",
+                "text": "密码错误登录返回 401，且响应体不含 token 字段",
+                "measure": "POST /api/login body {\"student_no\":\"S1001\",\"password\":\"wrongpass\"}，断言状态码 401，响应 JSON 中不存在 token 键（`jq 'has(\"token\")'` 输出 false）",
+                "probe": "test \"$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:5000/api/login -H 'Content-Type: application/json' -d '{\"student_no\":\"S9101\",\"password\":\"wrongpass\"}')\" = 401",
+                "source": "“密码错误返回 401”"
+              }
+            ]
+          },
+          {
+            "id": "M3",
+            "name": "教室查询与占用展示",
+            "goal": "学生可按日期与容量筛选教室，并看到目标日期上已被 active 预约占用的时段",
+            "priority": "P0",
+            "acceptance": [
+              {
+                "id": "AC-3.1",
+                "text": "GET /api/rooms 返回教室数组，条目字段完整且与数据库一致",
+                "measure": "`sqlite3 app.db 'select count(*) from rooms;'` 得 N；`curl -s -H \"Authorization: Bearer $TOKEN\" http://127.0.0.1:5000/api/rooms | jq 'length'` 输出 N；每条记录均含 id/name/building/capacity/open_slots 五个键（`jq '[.[] | has(\"id\") and has(\"name\") and has(\"building\") and has(\"capacity\") and has(\"open_slots\")] | all",
+                "probe": "`sqlite3 app.db 'select count(*) from rooms;'` 得 N；`curl -s -H \"Authorization: Bearer $TOKEN\" http://127.0.0.1:5000/api/rooms | jq 'length'` 输出 N；每条记录均含 id/name/building/capacity/open_slots 五个键：`jq '[.[] | has(\"id\") and has(\"name\") and has(\"building\") and has(\"capacity\") and has(\"open_slots\")] | all'` 输出 true。本接口需携带合法学生 token（与 AC-6.1 一致），AC-1.2/AC-1.3 的 /api/rooms 请求同样带 token",
+                "source": "“学生可按日期、容量筛选并查看已占用的时段”"
+              },
+              {
+                "id": "AC-3.2",
+                "text": "按容量筛选返回的教室集合恰好等于容量 >= 参数的教室集合",
+                "measure": "`curl -s -H \"Authorization: Bearer $TOKEN\" 'http://127.0.0.1:5000/api/rooms?capacity=30' | jq -S '[.[].id]'` 与 `sqlite3 app.db 'select id from rooms where capacity>=30 order by id;'` 的 id 列表完全一致（diff 为空）；返回列表中不含 capacity 为 29 及以下的教室",
+                "probe": "diff <(curl -s -H \"Authorization: Bearer $TOKEN\" 'http://127.0.0.1:5000/api/rooms?capacity=30' | jq -S '[.[].id]') <(sqlite3 app.db 'select id from rooms where capacity>=30 order by id;' | jq -sS '.') > /dev/null",
+                "source": "“学生可按日期、容量筛选”"
+              },
+              {
+                "id": "AC-3.3",
+                "text": "按日期查询时展示该日期已被占用的时段，取消预约后该时段从占用列表消失",
+                "measure": "学生 A 预约 room_id=R、date=2025-06-02、10:00-11:00 成功（201）后，`curl -s -H \"Authorization: Bearer $A_TOKEN\" 'http://127.0.0.1:5000/api/rooms?date=2025-06-02' | jq --argjson r R '.[] | select(.id==$r) | .occupied'` 结果含 {\"start\":\"10:00\",\"end\":\"11:00\"}；A 取消该预约后再查同一 URL，occupied 不再含该时段",
+                "probe": "学生 A 预约 room_id=R、date=2025-06-02、10:00-11:00 成功（201）后，`curl -s -H \"Authorization: Bearer $A_TOKEN\" 'http://127.0.0.1:5000/api/rooms?date=2025-06-02' | jq --argjson r R '.[] | select(.id==$r) | .occupied'` 结果含 {\"start\":\"10:00\",\"end\":\"11:00\"}；A 取消该预约后再查同一 URL，occupied 不再含该时段。occupied 为恒存字段：无占用时返回 []（不是缺键），且与 AC-3.1 要求的 id/name/building/capacity/open_slots 五键并存于同一条目",
+                "source": "“查看已占用的时段”；“取消后状态为 cancelled，不再占用时段”"
+              }
+            ]
+          },
+          {
+            "id": "M4",
+            "name": "预约创建与冲突判定",
+            "goal": "学生在合法条件下创建 active 预约返回 201；任何时间重叠返回 409；各类非法输入返回 400",
+            "priority": "P0",
+            "acceptance": [
+              {
+                "id": "AC-4.1",
+                "text": "合法预约返回 201，响应含 id、room_id、date、start、end、status=active",
+                "measure": "POST /api/bookings body {\"room_id\":R,\"date\":\"<明天>\",\"start\":\"10:00\",\"end\":\"11:00\",\"people\":2,\"purpose\":\"自习\"}，断言状态码 201，响应 JSON 的 status 为 \"active\"，且 id/room_id/date/start/end 五个键均存在；`sqlite3 app.db \"select count(*) from bookings where id=<id> and status='active';\"` 输出 1",
+                "probe": "先 `curl -s -H \"Authorization: Bearer $TOKEN\" http://127.0.0.1:5000/api/rooms | jq '.[0].id'` 取 R（取返回数组首条教室 id），并取该教室 open_slots 中一段完整时段（如 10:00-11:00 落在某段内）；date 取 `date -d tomorrow +%F` 得到的明天日期 D；确认该教室该日该时段无 active 预约后，POST /api/bookings body {\"room_id\":R,\"date\":D,\"start\":\"10:00\",\"end\":\"11:00\",\"people\":2,\"purpose\":\"自习\"}，断言状态码 201，响应 JSON 的 status 为 \"active\"，且 id/room_id/date/start/end 五个键均存在；`sqlite3 app.db \"select count(*) from bookings where id=<id> and status='active';\"` 输出 1",
+                "source": "“预约字段：教室、日期、开始时间、结束时间、人数、用途（可选）”；“预约成功即生效，状态为 active”"
+              },
+              {
+                "id": "AC-4.2",
+                "text": "同教室同日时段重叠的第二条预约返回 409 CONFLICT",
+                "measure": "学生 A 成功预约 room_id=R、date=D、10:00-11:00（201）后，学生 B 的 token 提交 room_id=R、date=D、10:30-11:30，断言状态码 409 且响应体错误码字段值为 \"CONFLICT\"；`sqlite3 app.db \"select count(*) from bookings where room_id=R and date='D' and status='active';\"` 输出 1",
+                "probe": "学生 A 成功预约 room_id=R、date=D、10:00-11:00（201）后，学生 B 的 token 提交 room_id=R、date=D、10:30-11:30，断言状态码 409 且响应体为统一错误结构 {\"code\":\"CONFLICT\",\"message\":<非空字符串>}（错误码字段名为 code，另含 message）；`sqlite3 app.db \"select count(*) from bookings where room_id=R and date='D' and status='active';\"` 输出 1。统一错误结构适用于所有 4xx：字段名为 code 与 message",
+                "source": "“同一教室、同一日期，时间段有重叠即冲突，返回 409 CONFLICT”"
+              },
+              {
+                "id": "AC-4.3",
+                "text": "结束时间正好等于另一条预约的开始时间不计为重叠，两条均 201",
+                "measure": "学生 A 预约 room_id=R、date=D、10:00-11:00 得 201；学生 B 预约 room_id=R、date=D、11:00-12:00，断言状态码 201；随后 `sqlite3 app.db \"select count(*) from bookings where room_id=R and date='D' and status='active';\"` 输出 2",
+                "probe": "test \"$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:5000/api/bookings -H \"Authorization: Bearer $B_TOKEN\" -H 'Content-Type: application/json' -d '{\"room_id\":1,\"date\":\"2030-01-02\",\"start\":\"11:00\",\"end\":\"12:00\",\"people\":2}')\" = 201",
+                "source": "“结束时间等于另一条预约的开始时间不算重叠”"
+              },
+              {
+                "id": "AC-4.4",
+                "text": "结束时间小于等于开始时间、或时间不是 30 分钟粒度，返回 400 且不落库",
+                "measure": "分别 POST 三种 body：(a) start=10:00,end=10:00；(b) start=11:00,end=10:00；(c) start=10:15,end=11:15。三次断言状态码均为 400；每次前后 `sqlite3 app.db 'select count(*) from bookings;'` 数值不变",
+                "probe": "test \"$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:5000/api/bookings -H \"Authorization: Bearer $A_TOKEN\" -H 'Content-Type: application/json' -d '{\"room_id\":1,\"date\":\"2030-01-03\",\"start\":\"10:15\",\"end\":\"11:15\",\"people\":2}')\" = 400",
+                "source": "“30 分钟粒度；开始时间必须小于结束时间”；“结束时间小于等于开始时间…均应返回 400”"
+              },
+              {
+                "id": "AC-4.5",
+                "text": "过期日期或已过去的时段返回 400",
+                "measure": "以当前时间前一天的日期、以及今天的但开始时间早于当前时刻的时段各提交一次预约，两次断言状态码均为 400，且 `sqlite3 app.db \"select count(*) from bookings where date < date('now');\"` 输出 0",
+                "probe": "test \"$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:5000/api/bookings -H \"Authorization: Bearer $A_TOKEN\" -H 'Content-Type: application/json' -d '{\"room_id\":1,\"date\":\"2020-01-01\",\"start\":\"10:00\",\"end\":\"11:00\",\"people\":2}')\" = 400",
+                "source": "“预约必须在未来”；“过期日期…均应返回 400”"
+              },
+              {
+                "id": "AC-4.6",
+                "text": "人数超过教室容量返回 400；人数缺失或非正整数返回 400",
+                "measure": "取 room_id=R 的 capacity 为 C，提交 people=C+1 断言 400；提交 people=0 断言 400；提交不含 people 字段断言 400；三次均断言 `sqlite3 app.db 'select count(*) from bookings;'` 不变",
+                "probe": "test \"$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:5000/api/bookings -H \"Authorization: Bearer $A_TOKEN\" -H 'Content-Type: application/json' -d '{\"room_id\":1,\"date\":\"2030-01-04\",\"start\":\"10:00\",\"end\":\"11:00\",\"people\":9999}')\" = 400",
+                "source": "“人数不能超过教室容量”；“超过容量…均应返回 400”"
+              },
+              {
+                "id": "AC-4.7",
+                "text": "预约时段未完全落在该教室开放时段内返回 400",
+                "measure": "从 GET /api/rooms 取 room_id=R 的 open_slots，选一个早于最早 start 或晚于最晚 end 的时段（如 06:00-07:00）提交预约，断言状态码 400；同一请求 body 只把时间改为 open_slots 内的完整时段后断言 201",
+                "probe": "从 GET /api/rooms 取 room_id=R 的 open_slots（多段数组）；提交一个整体落在所有段之外的时段（如 06:00-07:00）断言状态码 400；再提交一个整体落在 open_slots 中某单一段内、且起止均为 30 分钟粒度的时段（“完整时段”指 start 与 end 都落在同一段的 [start,end] 区间内），断言状态码 201。判定规则：预约必须整体落在 open_slots 的某一段内，禁止跨段拼接（如 09:00-10:00 与 10:00-11:00 分属两段时，09:30-10:30 视为不合法返回 400）",
+                "source": "“完全落在开放时段内”；“开放时段外均应返回 400”"
+              },
+              {
+                "id": "AC-4.8",
+                "text": "教室不存在时返回 400，不创建预约",
+                "measure": "POST /api/bookings body 的 room_id=999999（库中不存在），其余字段合法，断言状态码 400 且 `sqlite3 app.db 'select count(*) from bookings where room_id=999999;'` 输出 0",
+                "probe": "test \"$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:5000/api/bookings -H \"Authorization: Bearer $A_TOKEN\" -H 'Content-Type: application/json' -d '{\"room_id\":999999,\"date\":\"2030-01-06\",\"start\":\"10:00\",\"end\":\"11:00\",\"people\":2}')\" = 400",
+                "source": "“教室必须存在”"
+              }
+            ]
+          },
+          {
+            "id": "M5",
+            "name": "我的预约与取消",
+            "goal": "学生只能看到自己的预约，只能取消自己且尚未开始的 active 预约；取消后时段立即释放",
+            "priority": "P0",
+            "acceptance": [
+              {
+                "id": "AC-5.1",
+                "text": "GET /api/bookings/mine 携带有效 token 返回 200，响应为数组且只含调用者本人的预约",
+                "measure": "A 有 2 条 active 预约、B 有 1 条时，用 A 的 token 请求，断言状态码 200、`jq 'length'` 输出 2、`jq '[.[].student_no] | unique'` 输出仅含 A 的学号，且返回的 id 集合与 `sqlite3 app.db \"select id from bookings where student_id=<A的id> order by id;\"` 完全一致",
+                "probe": "A 有 2 条 active 预约、B 有 1 条时，用 A 的 token 请求，断言状态码 200、`jq 'length'` 输出 2、`jq '[.[].student_no] | unique'` 输出仅含 A 的学号，且返回的 id 集合与 `sqlite3 app.db \"select id from bookings where student_id=<A的id> order by id;\"` 完全一致。/mine 响应条目字段集定义为 id/room_id/date/start/end/status/student_no；存储归属字段为 student_id（见 C4），student_no 由 JOIN users 得到",
+                "source": "“查看自己的预约”；“GET /api/bookings/mine 明确成功状态码（通常为 200）”"
+              },
+              {
+                "id": "AC-5.2",
+                "text": "取消自己的 active 预约返回 200 且状态变为 cancelled，该时段可被他人重新预约成功",
+                "measure": "A 对自己一条 active 预约执行 `DELETE /api/bookings/<id>`，断言状态码 200 且响应 status 为 \"cancelled\"；`sqlite3 app.db \"select status from bookings where id=<id>;\"` 输出 cancelled；随后 B 用同一教室同一日期同一时段提交预约，断言状态码 201",
+                "probe": "test \"$(curl -s -o /dev/null -w '%{http_code}' -X DELETE -H \"Authorization: Bearer $A_TOKEN\" http://127.0.0.1:5000/api/bookings/1)\" = 200",
+                "source": "“学生取消自己的 active 预约成功”；“取消后状态为 cancelled，不再占用时段”"
+              },
+              {
+                "id": "AC-5.3",
+                "text": "重复取消同一预约返回 400，记录状态保持 cancelled 不变",
+                "measure": "对上一条已取消的预约再执行一次 `DELETE /api/bookings/<id>`，断言状态码 400；`sqlite3 app.db \"select status from bookings where id=<id>;\"` 仍输出 cancelled",
+                "probe": "test \"$(curl -s -o /dev/null -w '%{http_code}' -X DELETE -H \"Authorization: Bearer $A_TOKEN\" http://127.0.0.1:5000/api/bookings/1)\" = 400",
+                "source": "“重复取消…失败”"
+              },
+              {
+                "id": "AC-5.4",
+                "text": "开始时间已过的预约不能取消，返回 400 且状态保持 active",
+                "measure": "先用合法未来时段创建预约得到 id=X，执行 `sqlite3 app.db \"update bookings set date='2020-01-01' where id=X;\"` 把日期改到过去，再用 A 的 token `DELETE /api/bookings/X`，断言状态码 400；`sqlite3 app.db \"select status from bookings where id=X;\"` 输出 active",
+                "probe": "先用合法未来时段创建预约得到 id=X；执行 `sqlite3 app.db \"update bookings set date='2020-01-01' where id=X;\"` 仅用于构造“已开始”前置数据（刻意绕过 API，因 AC-4.5 禁止通过 API 创建过期预约，故无法用 API 造出该前置）；再用 A 的 token `DELETE /api/bookings/X`，断言状态码 400；`sqlite3 app.db \"select status from bookings where id=X;\"` 输出 active。服务端取消判定实时读库（每次请求重新查询），不使用进程内缓存，故直改 DB 后立即生效；该前置构造不影响 AC-4.5 与 AC-5.2 的验收",
+                "source": "“开始时间过后不能取消”"
+              },
+              {
+                "id": "AC-5.5",
+                "text": "A 取消 B 的预约返回 404，B 的预约状态保持 active；A 的 /mine 中不出现 B 的任何预约 id",
+                "measure": "B 创建一条预约得到 id=Y；A 用自己 token 执行 `DELETE /api/bookings/Y`，断言状态码 404；`sqlite3 app.db \"select status from bookings where id=Y;\"` 输出 active；`curl -s -H \"Authorization: Bearer $A_TOKEN\" http://127.0.0.1:5000/api/bookings/mine | jq '[.[].id] | index(Y)'` 输出 null",
+                "probe": "test \"$(curl -s -o /dev/null -w '%{http_code}' -X DELETE -H \"Authorization: Bearer $A_TOKEN\" http://127.0.0.1:5000/api/bookings/2)\" = 404",
+                "source": "“学生只能查看和取消自己的预约，不能查看或取消别人的预约”；“A 不能查看或取消 B 的预约”"
+              }
+            ]
+          },
+          {
+            "id": "M6",
+            "name": "鉴权与无管理员约束",
+            "goal": "所有非注册/登录/健康检查接口都必须携带有效 token；系统不存在任何管理员或教室写入接口",
+            "priority": "P0",
+            "acceptance": [
+              {
+                "id": "AC-6.1",
+                "text": "未携带 token 访问受保护接口一律返回 401",
+                "measure": "对 GET /api/rooms、GET /api/bookings/mine、POST /api/bookings（body 合法）、DELETE /api/bookings/1 四个请求均不带 Authorization 头，逐个断言状态码为 401，且四个请求之后 `sqlite3 app.db 'select count(*) from bookings;'` 数值不变",
+                "probe": "test \"$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:5000/api/rooms)\" = 401",
+                "source": "“除注册、登录、健康检查外，都要学生登录 token”"
+              },
+              {
+                "id": "AC-6.2",
+                "text": "伪造或不存在的 token 返回 401",
+                "measure": "用 `Authorization: Bearer not-a-real-token` 请求 GET /api/bookings/mine，断言状态码 401；把同一字符串放进 GET /api/rooms 重复一次，同样断言 401",
+                "probe": "test \"$(curl -s -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer not-a-real-token' http://127.0.0.1:5000/api/bookings/mine)\" = 401",
+                "source": "“都要学生登录 token”"
+              },
+              {
+                "id": "AC-6.3",
+                "text": "不存在创建/修改/删除教室的接口，也不存在管理员或审批接口；携带合法学生 token 调用这些路径仍返回 404 或 405",
+                "measure": "用 A 的合法 token 依次请求 POST /api/rooms、PUT /api/rooms/1、DELETE /api/rooms/1、POST /api/admin/login、POST /api/bookings/1/approve、POST /api/approve，逐个断言状态码 ∈ {404,405}；随后 `python -c \"from app import app;print(sorted(str(r) for r in app.url_map.iter_rules()))\"` 输出中不含子串 admin、approve",
+                "probe": "test \"$(curl -s -o /dev/null -w '%{http_code}' -X POST -H \"Authorization: Bearer $A_TOKEN\" -H 'Content-Type: application/json' -d '{\"name\":\"X\",\"building\":\"Y\",\"capacity\":10}' http://127.0.0.1:5000/api/rooms)\" = 404 -o \"$(curl -s -o /dev/null -w '%{http_code}' -X POST -H \"Authorization: Bearer $A_TOKE",
+                "source": "“没有管理员角色、管理员页面或管理员接口，也没有审批流程”；“学生不能创建或修改教室、开放时段”；“不提供管理员账号、管理员接口、审批功能”"
+              }
+            ]
+          },
+          {
+            "id": "M7",
+            "name": "并发安全与数据持久化",
+            "goal": "并发抢同一教室同一时段时只允许一条成功；预约数据落盘，重启后完整保留",
+            "priority": "P0",
+            "acceptance": [
+              {
+                "id": "AC-7.1",
+                "text": "两个学生并发提交同教室同日同时段，恰好一个 201、一个 409，数据库中该时段只有 1 条 active 记录",
+                "measure": "写一个 threading 脚本：用 A、B 两个已登录 token，各自在独立线程（用 threading.Barrier 对齐起跑）对 room_id=R、date=D、10:00-11:00 POST /api/bookings，收集两个状态码，断言排序后等于 [201, 409]；随后 `sqlite3 app.db \"select count(*) from bookings where room_id=R and date='D' and status='active' and start<'11:30' and end>'09:30';\"` 输出 1；脚本重复执行 20 轮，每轮",
+                "probe": "写一个 threading 脚本：用 A、B 两个已登录 token，各自在独立线程（用 threading.Barrier 对齐起跑）对 room_id=R、date=D、10:00-11:00 POST /api/bookings，收集两个状态码，断言排序后等于 [201, 409]；随后 `sqlite3 app.db \"select count(*) from bookings where room_id=R and date='D' and status='active' and start<'11:30' and end>'09:30';\"` 输出 1；脚本重复执行 20 轮，每轮均断言状态码排序为 [201,409] 且该 SQL 输出 1，20 轮全部满足才算通过。SQLite 并发配置：连接设置 busy_timeout=5000ms 并启用 WAL 模式（PRAGMA journal_mode=WAL）。判定口径：任一轮出现 500、超时或状态码非 [201,409] 即判失败",
+                "source": "“并发：服务端必须在 SQLite 事务内完成‘冲突检查 + 插入’。两个学生同时预约同一教室同一时段，只能有一个成功，另一个返回 409”"
+              },
+              {
+                "id": "AC-7.2",
+                "text": "服务重启后预约数据仍在，接口返回内容与重启前一致",
+                "measure": "A 创建 2 条 active 预约并记下 `curl -s -H \"Authorization: Bearer $A_TOKEN\" http://127.0.0.1:5000/api/bookings/mine | jq -S '[.[] | {id,room_id,date,start,end,status}]'` 的结果；kill 进程并重新 `python app.py` 启动，用同一 token 再请求同一接口，断言状态码 200 且 jq -S 输出与重启前 diff 为空",
+                "probe": "test \"$(sqlite3 app.db 'select count(*) from bookings;')\" -ge 1",
+                "source": "“数据持久化，重启服务后预约仍然存在”"
+              }
+            ]
+          }
+        ],
+        "constraints": [
+          {
+            "id": "C1",
+            "text": "技术栈固定为 Python 3 + Flask + SQLite，单进程入口 python app.py，默认端口 5000",
+            "measure": "`python -c \"import flask, sqlite3; print(flask.__version__)\"` 退出码 0；`python app.py` 启动后 `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:5000/api/health` 输出 200；工程目录下存在单一 .db 文件并可用 `sqlite3 <file> '.tables'` 列出 users、rooms、bookings 表"
+          },
+          {
+            "id": "C2",
+            "text": "所有接口响应体均为 JSON（含 4xx 错误响应）",
+            "measure": "对 /api/health、/api/rooms、/api/login（错误密码）、/api/bookings（无 token）、/api/nope 五个请求分别断言响应头 Content-Type 含 application/json 且 `curl -s ... | jq .` 退出码为 0（可解析为 JSON）"
+          },
+          {
+            "id": "C3",
+            "text": "冲突检查与插入必须在同一个 SQLite 事务内完成，不能依赖前端或先查后插的两次独立提交",
+            "measure": "并发验收脚本 20 轮全部为 [201,409] 且每轮数据库仅 1 条 active 记录；代码审阅 bookings 创建处理函数中冲突查询与 INSERT 位于同一 connection 的同一事务块（同一 `with conn:` 或显式 BEGIN IMMEDIATE…COMMIT）内"
+          },
+          {
+            "id": "C4",
+            "text": "bookings 表以 student_id（INTEGER NOT NULL，关联 users.id）作为预约归属字段，GET /api/bookings/mine 成功状态码为 200；接口契约文档（D3/D4/D5）与实现保持一致",
+            "measure": "`sqlite3 app.db '.schema bookings'` 输出包含 `student_id` 列且带 NOT NULL；`curl -s -o /dev/null -w '%{http_code}' -H \"Authorization: Bearer $A_TOKEN\" http://127.0.0.1:5000/api/bookings/mine` 输出 200；逐条比对契约文档中 bookings 归属字段名（student_id）与 /api/bookings/mine 状态码（200）与实测结果，两者必须一致"
+          },
+          {
+            "id": "C5",
+            "text": "系统中不存在管理员角色、管理员路由与审批逻辑",
+            "measure": "`python -c \"from app import app;print([str(r) for r in app.url_map.iter_rules()])\"` 输出不含 admin、approve、review 等子串；对 /api/admin/login、/api/approve 的 GET 与 POST 均返回 404"
+          }
+        ],
+        "out_of_scope": [
+          {
+            "id": "OOS1",
+            "text": "管理员角色、管理员页面、管理员接口"
+          },
+          {
+            "id": "OOS2",
+            "text": "任何形式的预约审批、驳回、待审核状态"
+          },
+          {
+            "id": "OOS3",
+            "text": "Web 前端页面与静态资源（本系统只提供 JSON API）"
+          },
+          {
+            "id": "OOS4",
+            "text": "教室与开放时段的创建、修改、删除接口及运营配置界面"
+          },
+          {
+            "id": "OOS5",
+            "text": "周期性/循环预约、批量预约"
+          },
+          {
+            "id": "OOS6",
+            "text": "候补队列、预约提醒、邮件或短信通知"
+          },
+          {
+            "id": "OOS7",
+            "text": "密码找回、修改密码、登出与 token 刷新接口"
+          },
+          {
+            "id": "OOS8",
+            "text": "签到、违约记录、信用分与黑名单"
+          },
+          {
+            "id": "OOS9",
+            "text": "多校区、多教学楼层级管理与跨楼栋调度"
+          },
+          {
+            "id": "OOS10",
+            "text": "预约列表分页、排序、模糊搜索等高级查询"
+          },
+          {
+            "id": "OOS11",
+            "text": "报表导出与统计分析"
+          }
+        ],
+        "open_questions": []
+      }
+    },
+    "created_at": "2026-12-22T18:11:20",
+    "updated_at": "2026-12-22T18:11:20",
+    "revision": 1,
+    "content_hash": "d5c0c0a8602a833f90da7cc26dc486e098f2830a9c4ea1e31a8245600fece5ce"
+  },
+  "SP9": {
+    "id": "SP9",
+    "name": "学生教室预约系统 MVP",
+    "summary": "面向学生的教室预约 MVP：注册登录后查询教室与占用时段，提交、查看、取消自己的预约，服务端在 SQLite 事务中做冲突校验，无管理员与审批。",
+    "body": "# 学生教室预约系统 MVP\n\n面向学生的教室预约 MVP：注册登录后查询教室与占用时段，提交、查看、取消自己的预约，服务端在 SQLite 事务中做冲突校验，无管理员与审批。\n\n## 范围与不做的事\n\n- 这次不做：管理员角色、管理员页面、管理员接口和审批流程\n- 这次不做：学生创建、修改、删除教室和开放时段\n- 这次不做：修改已有预约（只允许取消后重新预约）\n- 这次不做：前端页面或 UI（本次只交付 JSON HTTP 接口）\n- 这次不做：邮件、短信等通知，候补队列、签到、黑名单、积分\n- 这次不做：多校区、跨天预约、周期性预约\n- 这次不做：密码找回、token 刷新、第三方登录\n- 这次不做：分页、全文搜索、报表导出\n\n## 模块与验收\n\n### M1 学生账户与访问控制（P0）\n\n目标：学生可注册、登录并获得 token；除健康检查、注册、登录外，受保护接口在缺失或无效 token 时返回 401。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-1.1 | 学生可用唯一学号、姓名、密码注册；重复学号注册返回 409。student_id、name、password 均为必填且不得为空字符串，缺失或为空返回 400；password 长度下限 6，不足返回 400。注册成功响应 JSON 含 id、student_id、name，不含 password 字段。 | 在空数据库启动服务后，用 Content-Type: application/json 发送 POST /api/auth/register，body 字段 student_id=S001、name=张三、password=pass123，记录状态码；期望 201，响应 JSON 含 student_id=S001 且不含 password 字段。再次发送同一 student_id 的注册请求，期望 409。 | — | 来自构想四.1、三；assumption: 注册成功 201，重复学号 409。 |\n| AC-1.2 | 登录成功返回 token；密码错误返回 401。token 为服务端签发的随机不透明字符串（如 secrets.token_urlsafe），服务端在内存中维护 token→student_id 映射；服务重启后旧 token 失效，需重新登录；受保护接口校验 Authorization: Bearer <token>，缺失、格式不符或不在映射中均返回 401。 | 对已注册 S001 发送 POST /api/auth/login，body 字段 student_id=S001、password=pass123；期望 200 且响应 JSON 的 token 为非空字符串。将 password 改为 wrong 再发送，期望 401。后续受保护请求使用 header Authorization: Bearer <token>。 | — | 来自构想四.1、三。 |\n| AC-1.3 | 健康检查、注册、登录无需 token；其他接口缺少或无效 token 返回 401。无效 token 指：Authorization 头缺失、不以 Bearer 开头、或 Bearer 后的字符串不在服务端 token 映射中（token 为不透明随机串，不做 JWT 签名校验）。 | 不带 Authorization 请求 GET /api/health 期望 200；不带 Authorization 请求 GET /api/classrooms?date=<未来日期> 期望 401；带字符串 invalid-token 请求 GET /api/reservations/mine 期望 401；带 S001 登录得到的 token 请求 GET /api/reservations/mine 期望 200。 | — | 来自构想二、三。 |\n\n### M2 教室查询与初始化数据（P0）\n\n目标：启动后存在初始化教室和开放时段；学生可按日期、容量查询教室，并看到指定日期的已占用时段；重复启动不重复写入初始化教室。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-2.1 | 初始化教室可通过接口查询，包含 id、名称、楼栋、容量、开放时段。 | 在全新数据库启动并登录后，带 token 请求 GET /api/classrooms；期望 200，响应 JSON 为数组且长度 >=1；每个元素含 id、name、building、capacity、open_slots；open_slots 为非空数组，元素格式为 HH:MM-HH:MM，起止时间均为 30 分钟倍数。 | — | 来自构想四.2、二。 |\n| AC-2.2 | 可按容量筛选教室，min_capacity 语义为 capacity >= min_capacity，GET /api/classrooms 返回顺序固定为 id 升序。验证：带 token 请求 GET /api/classrooms，取返回数组中 capacity 最大的教室容量记为 Cmax；请求 GET /api/classrooms?min_capacity=Cmax，期望 200 且返回的每个教室 capacity >= Cmax（即仅含最大容量教室）；请求 GET /api/classrooms?min_capacity=999999，期望 200 且返回空数组。 | 带 token 请求 GET /api/classrooms，读取返回数组第一间教室的 capacity 记为 C；带 token 请求 GET /api/classrooms?min_capacity=C，期望 200，且返回的每个教室 capacity >= C；带 token 请求 GET /api/classrooms?min_capacity=999999，期望 200 且返回空数组。 | `验证：带 token 请求 GET /api/classrooms，响应按 id 升序返回；取返回数组中 capacity 最大的教室容量记为 C（若并列取任一）。带 token 请求 GET /api/classrooms?min_capacity=C，期望 200，且返回的每个教室 capacity >= C（含边界教室）；带 token 请求 GET /api/classrooms?min_capacity=999999，期望 200 且返回空数组。` | 来自构想四.2。 |\n| AC-2.3 | 指定日期时返回该教室该日期的已占用时段；open_slots 为教室静态开放时段（不随占用变化），occupied_slots 仅在请求带 date 参数时返回，且为数组（无占用时为空数组），元素含 start、end（HH:MM）。 | 学生 A 登录后，选择未来日期 D 和教室 X，使 GET /api/classrooms?date=D 中 X 的 open_slots 包含 10:00-11:00；用 POST /api/reservations 预约 X、D、10:00-11:00、人数不超过 X 的 capacity，期望 201。再带 token 请求 GET /api/classrooms?date=D，在 X 的 occupied_slots 中应存在 start=10:00、end=11:00 的条目。 | — | 来自构想四.2、四.7。 |\n| AC-2.4 | 重复启动不会重复写入初始化教室。 | 在全新目录启动服务，注册登录后 GET /api/classrooms 记录数组长度 N；停止进程后在同一目录重新执行 python app.py，重新登录后 GET /api/classrooms 数组长度仍为 N，且不等于 2N。 | — | 来自构想二。 |\n\n### M3 预约创建与校验（P0）\n\n目标：学生可提交合法预约并得到 active 状态；重叠预约返回 409；时间、容量、教室存在性、开放时段等非法输入返回 400。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-3.1 | 合法预约返回 201 且状态为 active。 | 学生登录后，选择未来日期 D 和教室 X，使 GET /api/classrooms?date=D 返回 X 的 open_slots 包含 10:00-11:00；发送 POST /api/reservations，body 含 classroom_id=X、date=D、start_time=10:00、end_time=11:00、people=min(10,X.capacity)、purpose=自习；期望 201，响应 JSON 的 status=active 且 id 非空；再 GET /api/reservations/mine，列表包含该 id。 | — | 来自构想四.3、四.4、四.5、四.7。 |\n| AC-3.2 | 同一教室同一日期时间重叠返回 409；首尾相接不算重叠。验证步骤中，学生 B 的 people 固定取 1（1 <= X.capacity，且 X 为 AC-2.1 初始化教室，capacity>=1），并明确 11:00-12:00 在 X 的 open_slots 内且此前无任何预约占用该时段（由测试在全新数据库上先执行本用例保证）。 | 学生 A 发送 POST /api/reservations 预约 X、D、10:00-11:00，期望 201；学生 B 发送 POST /api/reservations 预约 X、D、10:30-11:30，期望 409；学生 B 发送 POST /api/reservations 预约 X、D、11:00-12:00，期望 201（需 11:00-12:00 在 open_slots 内且 people<=capacity）。 | `验证：学生 A 发送 POST /api/reservations 预约 X、D、10:00-11:00、people=min(10,X.capacity)、purpose=自习，期望 201；学生 B 发送 POST /api/reservations 预约 X、D、10:30-11:30、people=min(10,X.capacity)、purpose=自习，期望 409；学生 B 发送 POST /api/reservations 预约 X、D、11:00-12:00、people=min(10,X.capacity)、purpose=自习，期望 201（前置：11:00-12:00 在 X 的 open_slots 内，且该时段此前无 active 预约）。` | 来自构想四.6。 |\n| AC-3.3 | 非法预约输入返回 400。验证：用学生 token 依次发送 POST /api/reservations，分别构造：date 为昨天；start_time=11:00,end_time=11:00；start_time=11:30,end_time=10:30；people=教室容量+1；classroom_id=不存在的大整数；start_time 取该教室 open_slots 起点前 30 分钟、end_time=起点（开放时段外，动态从 GET /api/classrooms 的 open_slots 推导）；start_time=10:15,end_time=10:45（非 30 分钟倍数）。每个请求期望 400；请求后用 GET /api/reservations/mine 检查对应预约未新增。AC-3.4 同步改为从 open_slots 动态推导边界（起点前 30 分钟到起点期望 400，起点到起点+30 分钟期望 201）。 | 用学生 token 依次发送 POST /api/reservations，分别构造以下请求：date 为昨天；start_time=11:00,end_time=11:00；start_time=11:30,end_time=10:30；people=教室容量+1；classroom_id=不存在的大整数；start_time=07:00,end_time=07:30（按默认开放时段 08:00-22:00 之外）；start_time=10:15,end_time=10:45（非 30 分钟倍数）。每个请求期望 400；请求后用 GET /api/reservations/mine 检查对应 date/start_time/end_time 的预约未新增。 | — | 来自构想四.4、四.5；assumption: 默认开放时段 08:00-22:00。 |\n| AC-3.4 | 预约必须完全落在开放时段内。 | 按默认开放时段 08:00-22:00，用学生 token 发送 POST /api/reservations：start_time=21:30,end_time=22:30 期望 400；start_time=07:30,end_time=08:30 期望 400；start_time=08:00,end_time=08:30 期望 201（该未来时段未被占用且 people<=capacity）。 | — | 来自构想四.4；assumption: 默认开放时段 08:00-22:00。 |\n\n### M4 并发预约控制（P0）\n\n目标：两个学生并发预约同一教室同一日期同一时段时，服务端只允许一个成功，另一个返回 409。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-4.1 | 并发提交同一教室同一日期同一时段，只有一个 201，另一个 409。验证：服务以 Flask threaded=True 启动（多线程并发模型）；准备学生 A、B 的 token 和同一 payload；用 Python threading.Barrier(2) 同步两个线程，两线程在 barrier.wait() 后同时发起 POST /api/reservations，各自记录状态码；期望结果集合恰为 {201,409}，出现其他状态码或两个都成功/都失败均判失败；随后 GET /api/reservations/mine 统计该教室该日期 10:00-11:00 的 active 预约总数为 1。 | 准备学生 A、B 的登录 token 和同一 payload（classroom_id=X、date=D、start_time=10:00、end_time=11:00、people<=capacity、purpose=并发测试）。在同一个 shell 中同时后台启动两个 POST /api/reservations 请求，分别把 HTTP 状态码写入 /tmp/status_a 和 /tmp/status_b；等待两个进程结束后读取两个状态码，期望一个为 201、另一个为 409。随后分别 GET /api/reservations/mine，统计 A 和 B 中该教室、该日期、10:00-11:00 的 status=active 预约总数为 1。 | `验证：服务以 threaded=True 启动。准备学生 A、B 的登录 token 和同一 payload（classroom_id=X、date=D、start_time=10:00、end_time=11:00、people=min(10,X.capacity)、purpose=并发测试）。用 Python 脚本创建 threading.Barrier(2)，两个线程分别持 A、B token 在 barrier.wait() 后同时 POST /api/reservations，记录各自状态码；期望状态码集合恰为 {201,409}，若出现其他状态码或两个都 201/都 409 则失败。随后分别 GET /api/reservations/mine，统计 A 和 B 中该教室、该日期、10:00-11:00 的 status=active 预约总数为 1。` | 来自构想四.8。 |\n\n### M5 我的预约查看与取消（P0）\n\n目标：学生只能查看自己的预约，只能取消自己的未开始 active 预约；取消后释放时段，重复取消和开始后取消失败。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-5.1 | 学生只能查看自己的预约。 | 学生 B 创建预约得到 id=RB；学生 A 带 token GET /api/reservations/mine 期望 200，响应数组不包含 id=RB；学生 B 带 token GET /api/reservations/mine 期望 200，响应数组包含 id=RB。 | — | 来自构想三、五.4。 |\n| AC-5.2 | 学生不能取消别人的预约。 | 学生 A 带 token DELETE /api/reservations/RB 期望 403；随后学生 B 带 token GET /api/reservations/mine，id=RB 的 status 仍为 active。 | — | 来自构想三、五.4；assumption: 非本人取消返回 403。 |\n| AC-5.3 | 取消自己的未来 active 预约成功，重复取消失败。 | 学生 B 创建未来预约 id=RB；B 带 token DELETE /api/reservations/RB 期望 200，响应 JSON 的 status=cancelled；再次 DELETE 同一 id 期望 400；B 带 token GET /api/reservations/mine，id=RB 的 status=cancelled（按默认列表包含已取消）。 | — | 来自构想四.7、五.6。 |\n| AC-5.4 | 取消后的时段不再占用，可被重新预约。 | 学生 B 预约 X、D、10:00-11:00 得 201；B 取消该预约得 200；学生 A 预约同 X、D、10:00-11:00 期望 201。 | `学生 B 登录后，选择未来日期 D 和教室 X，使 GET /api/classrooms?date=D 返回 X 的 open_slots 包含 10:00-11:00；发送 POST /api/reservations，body 含 classroom_id=X、date=D、start_time=10:00、end_time=11:00、people=1、purpose=取消释放测试，期望 201 并记录响应 JSON 的 id=RB；学生 B 带 token 发送 DELETE /api/reservations/RB，期望 200 且响应 JSON 的 status=cancelled；学生 A 登录后带 token 发送 POST /api/reservations，body 含 classroom_id=X、date=D、start_time=10:00、end_time=11:00、people=1、purpose=重新预约测试，期望 201；随后学生 A 带 token 请求 GET /api/reservations/mine，期望列表包含该新预约且 status=active。` | 来自构想四.7。 |\n| AC-5.5 | 开始时间已过的预约不能取消。验证：不依赖真实等待——直接向 SQLite 插入一条 status=active、date=今天、start_time 为当前服务器本地时间之前 30 分钟边界、end_time=start_time+30 分钟的预约（id=RX，归属学生 B）；B 带 token DELETE /api/reservations/RX 期望 400；再直接查询数据库确认 RX 的 status 仍为 active。时区与边界按服务器本地时区、now >= start_time 即禁止取消。 | 学生 B 选择当天下一个仍在默认开放时段 08:00-22:00 内的 30 分钟边界作为 start_time（若当天剩余开放时间不足 60 分钟，则选择次日 08:00-08:30），end_time=start_time+30 分钟，date 为对应日期；POST /api/reservations 得 201。等待到 start_time 之后（最多等 30 分钟）；B 带 token DELETE 该预约期望 400；B 带 token GET /api/reservations/mine，该预约 status 仍为 active。 | — | 来自构想四.7、五.6；assumption: 默认开放时段 08:00-22:00，服务器本地时区。 |\n\n### M6 数据持久化与启动初始化（P0）\n\n目标：服务重启后预约数据仍在；启动时自动建表并写入初始化数据，重复启动不重复写入。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-6.1 | 重启服务后预约数据仍在。 | 学生 A 创建未来预约 id=RA 得 201；停止 python app.py 进程；在同一目录重新执行 python app.py；重新登录 A 后 GET /api/reservations/mine 期望 200，列表包含 id=RA 且 status=active。 | — | 来自构想二、四.9、五.6。 |\n| AC-6.2 | 启动时自动建表并写入初始化教室；重复启动不重复写入。 | 在无 SQLite 文件的新目录执行 python app.py；不带 token 请求 GET /api/health 期望 200；注册登录后 GET /api/classrooms 长度 N>=1；停止并重启后重新登录，GET /api/classrooms 长度仍为 N，不是 2N。 | — | 来自构想二。 |\n\n### M7 禁用接口与无管理员边界（P0）\n\n目标：系统没有管理员角色、管理员接口或审批接口；学生不能创建、修改、删除教室和开放时段。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-7.1 | 不存在管理员接口和管理员角色。 | 学生登录后，带 token 请求 GET /api/admin/reservations 期望 404 或 405；带 token 请求 POST /api/admin/login（body 任意）期望 404 或 405；带 token 请求 POST /api/reservations/1/approve 期望 404 或 405；以上响应 Content-Type 均包含 application/json。 | — | 来自构想一、三。 |\n| AC-7.2 | 学生不能创建或修改教室和开放时段。 | 学生登录后，带 token 请求 POST /api/classrooms（body 任意）期望 404 或 405；带 token 请求 PUT /api/classrooms/1 期望 404 或 405；带 token 请求 DELETE /api/classrooms/1 期望 404 或 405；随后 GET /api/classrooms 返回的教室数量仍等于启动时数量 N。 | — | 来自构想一、三、五.5。 |\n\n## 接口约定\n\n- GET /api/health（成功 200；无需登录）\n- POST /api/auth/register（成功 201；重复学号 409；无需登录）\n- POST /api/auth/login（成功 200；密码错误 401；无需登录）\n- GET /api/classrooms（成功 200；未登录 401；支持 date、min_capacity 查询参数）\n- POST /api/reservations（成功 201；冲突 409；校验失败 400；未登录 401）\n- GET /api/reservations/mine（成功 200；未登录 401）\n- DELETE /api/reservations/{id}（成功 200；未登录 401；非本人 403；不存在 404；已取消或已开始 400）\n- GET /api/admin/reservations（不提供；预期 404/405）\n- POST /api/admin/login（不提供；预期 404/405）\n- POST /api/classrooms（不提供；预期 404/405）\n- PUT /api/classrooms/{id}（不提供；预期 404/405）\n- DELETE /api/classrooms/{id}（不提供；预期 404/405）\n- POST /api/reservations/{id}/approve（不提供；预期 404/405）\n\n## 全局约束\n\n- C1：使用 Python 3 + Flask + SQLite；服务通过 python app.py 启动，默认监听端口 5000。（验证：执行 python app.py 后，curl http://127.0.0.1:5000/api/health 返回 HTTP 200。）\n- C2：所有接口响应（包括 404/405）的 Content-Type 包含 application/json，响应体为合法 JSON；错误响应也为 JSON。（验证：分别请求 GET /api/health、POST /api/auth/login（错误密码）、GET /api/classrooms（无 token）、GET /api/admin/reservations（带学生 token），检查每个响应的 Content-Type 包含 application/json，且响应体可被 python -c 'import json,sys; json.load(sys.stdin)' 解析。）\n- C3：除 GET /api/health、POST /api/auth/register、POST /api/auth/login 外，所有接口必须带 Authorization: Bearer <token>；缺失或无效 token 返回 401。（验证：不带 Authorization 请求 GET /api/classrooms?date=<未来日期> 和 GET /api/reservations/mine 均期望 401；带无效字符串 token 请求 GET /api/reservations/mine 期望 401；带登录得到的 token 请求 GET /api/reservations/mine 期望 200。）\n- C4：日期使用 YYYY-MM-DD，时间使用 HH:MM 24 小时制；预约起止时间必须为 30 分钟倍数；默认时区为服务器本地时区。（验证：发送 POST /api/reservations 使用 start_time=10:15,end_time=10:45 期望 400；使用 date=2024/01/01 期望 400；使用 date=today、start_time=00:00,end_time=00:30（若该时间已过）期望 400。）\n- C5：POST /api/reservations 必须在 SQLite 事务内完成冲突检查与插入，冲突只统计同教室、同日期、status=active 且时间重叠的预约。（验证：代码检查 POST /api/reservations 处理函数中冲突查询与 INSERT 位于同一个 with connect.begin() 或 BEGIN IMMEDIATE 事务块内；运行并发验收（模块 4 第 1 条）得到恰好一个 201 和一个 409；取消预约后同一时段可再次预约成功（模块 5 第 4 条）。）\n- C6：启动时自动建表并写入初始化教室和开放时段；重复启动不重复写入。（验证：在无 SQLite 文件的新目录启动，GET /api/classrooms 得长度 N；重启后长度仍为 N，不是 2N。）\n- C7：不提供管理员角色、管理员页面、管理员接口或审批接口。（验证：学生 token 请求 GET /api/admin/reservations、POST /api/admin/login、POST /api/reservations/1/approve 均返回 404 或 405。）\n\n## 已确定的决策\n\n- 初始化教室与开放时段的具体值（数量、名称、楼栋、容量、开放时段）？ → 3 间教室：A101/A102/A103，容量 30/50/80，开放时段统一 08:00-22:00（人工，20:36:11）\n- 学生取消非本人预约时返回 403 还是 404？ → 403 Forbidden（人工，20:36:11）\n- “未来预约”和“开始后不能取消”使用哪个时区与边界？ → 服务器本地时区；now >= start_time 即禁止取消（人工，20:36:11）\n- GET /api/reservations/mine 是否返回已取消预约？ → 返回 active 和 cancelled，并带 status 字段（人工，20:36:11）\n- 登录 token 的有效期？ → MVP 不设过期，服务重启后需重新登录（人工，20:36:11）\n- AC-3.3：验收用例把未确认的默认开放时段 08:00-22:00 写死为断言阈值，与 Q1 可选项冲突；另外：开放时段校验的权威数据源未定，验收断言与 Q1 选项互相矛盾，无法实施也无法验收。；另外：验收断言依赖尚未确认的种子数据，Q1 未定稿前该条不可执行；另外：验收用例把待确认的开放时段硬编码为默认值，Q1 一旦选择其他可选项，多条 400 断言即失效，无法验收；另外：缺少字段类型与取值范 → Q1 种子数据（教室数量/容量/开放时段）是业务取舍，我无法自定。建议默认采用 Q1 第一项：3 间教室 A101/A102/A103，容量 30/50/80，开放时段统一 08:00-22:00；并明确 open_slots 为教室静态开放时段（不随占用变化），occupied_slots 仅在带 date 参数时返回。确认后我会把 AC-3.3 中 07:00-07:30 的断言改为按最终开放（人工，20:36:11）\n- AC-5.5：用『当前时刻+等待』构造已开始预约，输入不可控、结果依赖运行时间，不可验证；另外：时间边界语义与时区未定，且验收依赖真实等待，缺少可检查的时钟落点，导致该条不可稳定验收。；另外：验收依赖不可控的真实时间流逝，且等待时长无上界；另外：跨天分支与“最多等 30 分钟”的等待约束互相矛盾，导致该验收用例在部分时段不可执行 → VETO，需人工决策。建议默认：采用 Q3 第一选项（服务器本地时区，now >= start_time 即禁止取消），并把 AC-5.5 改为不依赖真实等待的确定性构造——由测试直接向数据库插入一条 start_time 已过去的 active 预约（或提供测试专用时钟注入），再断言 DELETE 返回 400；若不允许测试直连数据库，则需业务方确认可接受的等待上限与跨天分支处理。（人工，20:36:11）\n- AC-5.3：冷读：该条断言 GET /api/reservations/mine 中 id=RB 的 status=cancelled（按默认列表包含已取消），但 Q4 未定稿，若选『只返回 active』则取消后列表不再出现该 id，断言无法成立；AC-5.5 也依赖列表包含已取消来确认 status 仍为 active，两条与 Q4 可选项互相矛盾。 → AC-5.3/AC-5.5 依赖 GET /api/reservations/mine 是否返回已取消预约（Q4）。我建议默认：返回 active 和 cancelled 并带 status 字段，验收按包含已取消断言；若业务方选『只返回 active』，则 AC-5.3 改为取消后列表不含该 id、AC-5.5 改为直接查库确认 status。请确认 Q4 口径。（人工，20:36:11）\n\n## 这份文档是怎么来的\n\n- 机器门禁：通过（无未关闭阻断批注；21 条验收都有可执行验证方式；无待确认问题）\n- 机器门禁只保证「能实施、能验收」，不保证业务判断正确；业务正确性由上面「已确定的决策」和批注记录里的人签字负责。\n- 版本：v1",
+    "modules": [
+      {
+        "id": "M1",
+        "name": "学生账户与访问控制",
+        "goal": "学生可注册、登录并获得 token；除健康检查、注册、登录外，受保护接口在缺失或无效 token 时返回 401。",
+        "priority": "P0",
+        "acceptance": [
+          "学生可用唯一学号、姓名、密码注册；重复学号注册返回 409。student_id、name、password 均为必填且不得为空字符串，缺失或为空返回 400；password 长度下限 6，不足返回 400。注册成功响应 JSON 含 id、student_id、name，不含 password 字段。；验证：在空数据库启动服务后，用 Content-Type: application/json 发送 POST /api/auth/register，body 字段 student_id=S001、name=张三、password=pass123，记录状态码；期望 201，响应 JSON 含 student_id=S001 且不含 password 字段。再次发送同一 student_id 的注册请求，期望 409。",
+          "登录成功返回 token；密码错误返回 401。token 为服务端签发的随机不透明字符串（如 secrets.token_urlsafe），服务端在内存中维护 token→student_id 映射；服务重启后旧 token 失效，需重新登录；受保护接口校验 Authorization: Bearer <token>，缺失、格式不符或不在映射中均返回 401。；验证：对已注册 S001 发送 POST /api/auth/login，body 字段 student_id=S001、password=pass123；期望 200 且响应 JSON 的 token 为非空字符串。将 password 改为 wrong 再发送，期望 401。后续受保护请求使用 header Authorization: Bearer <token>。",
+          "健康检查、注册、登录无需 token；其他接口缺少或无效 token 返回 401。无效 token 指：Authorization 头缺失、不以 Bearer 开头、或 Bearer 后的字符串不在服务端 token 映射中（token 为不透明随机串，不做 JWT 签名校验）。；验证：不带 Authorization 请求 GET /api/health 期望 200；不带 Authorization 请求 GET /api/classrooms?date=<未来日期> 期望 401；带字符串 invalid-token 请求 GET /api/reservations/mine 期望 401；带 S001 登录得到的 token 请求 GET /api/reservations/mine 期望 200。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M2",
+        "name": "教室查询与初始化数据",
+        "goal": "启动后存在初始化教室和开放时段；学生可按日期、容量查询教室，并看到指定日期的已占用时段；重复启动不重复写入初始化教室。",
+        "priority": "P0",
+        "acceptance": [
+          "初始化教室可通过接口查询，包含 id、名称、楼栋、容量、开放时段。；验证：在全新数据库启动并登录后，带 token 请求 GET /api/classrooms；期望 200，响应 JSON 为数组且长度 >=1；每个元素含 id、name、building、capacity、open_slots；open_slots 为非空数组，元素格式为 HH:MM-HH:MM，起止时间均为 30 分钟倍数。",
+          "可按容量筛选教室，min_capacity 语义为 capacity >= min_capacity，GET /api/classrooms 返回顺序固定为 id 升序。验证：带 token 请求 GET /api/classrooms，取返回数组中 capacity 最大的教室容量记为 Cmax；请求 GET /api/classrooms?min_capacity=Cmax，期望 200 且返回的每个教室 capacity >= Cmax（即仅含最大容量教室）；请求 GET /api/classrooms?min_capacity=999999，期望 200 且返回空数组。；验证：带 token 请求 GET /api/classrooms，读取返回数组第一间教室的 capacity 记为 C；带 token 请求 GET /api/classrooms?min_capacity=C，期望 200，且返回的每个教室 capacity >= C；带 token 请求 GET /api/classrooms?min_capacity=999999，期望 200 且返回空数组。",
+          "指定日期时返回该教室该日期的已占用时段；open_slots 为教室静态开放时段（不随占用变化），occupied_slots 仅在请求带 date 参数时返回，且为数组（无占用时为空数组），元素含 start、end（HH:MM）。；验证：学生 A 登录后，选择未来日期 D 和教室 X，使 GET /api/classrooms?date=D 中 X 的 open_slots 包含 10:00-11:00；用 POST /api/reservations 预约 X、D、10:00-11:00、人数不超过 X 的 capacity，期望 201。再带 token 请求 GET /api/classrooms?date=D，在 X 的 occupied_slots 中应存在 start=10:00、end=11:00 的条目。",
+          "重复启动不会重复写入初始化教室。；验证：在全新目录启动服务，注册登录后 GET /api/classrooms 记录数组长度 N；停止进程后在同一目录重新执行 python app.py，重新登录后 GET /api/classrooms 数组长度仍为 N，且不等于 2N。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M3",
+        "name": "预约创建与校验",
+        "goal": "学生可提交合法预约并得到 active 状态；重叠预约返回 409；时间、容量、教室存在性、开放时段等非法输入返回 400。",
+        "priority": "P0",
+        "acceptance": [
+          "合法预约返回 201 且状态为 active。；验证：学生登录后，选择未来日期 D 和教室 X，使 GET /api/classrooms?date=D 返回 X 的 open_slots 包含 10:00-11:00；发送 POST /api/reservations，body 含 classroom_id=X、date=D、start_time=10:00、end_time=11:00、people=min(10,X.capacity)、purpose=自习；期望 201，响应 JSON 的 status=active 且 id 非空；再 GET /api/reservations/mine，列表包含该 id。",
+          "同一教室同一日期时间重叠返回 409；首尾相接不算重叠。验证步骤中，学生 B 的 people 固定取 1（1 <= X.capacity，且 X 为 AC-2.1 初始化教室，capacity>=1），并明确 11:00-12:00 在 X 的 open_slots 内且此前无任何预约占用该时段（由测试在全新数据库上先执行本用例保证）。；验证：学生 A 发送 POST /api/reservations 预约 X、D、10:00-11:00，期望 201；学生 B 发送 POST /api/reservations 预约 X、D、10:30-11:30，期望 409；学生 B 发送 POST /api/reservations 预约 X、D、11:00-12:00，期望 201（需 11:00-12:00 在 open_slots 内且 people<=capacity）。",
+          "非法预约输入返回 400。验证：用学生 token 依次发送 POST /api/reservations，分别构造：date 为昨天；start_time=11:00,end_time=11:00；start_time=11:30,end_time=10:30；people=教室容量+1；classroom_id=不存在的大整数；start_time 取该教室 open_slots 起点前 30 分钟、end_time=起点（开放时段外，动态从 GET /api/classrooms 的 open_slots 推导）；start_time=10:15,end_time=10:45（非 30 分钟倍数）。每个请求期望 400；请求后用 GET /api/reservations/mine 检查对应预约未新增。AC-3.4 同步改为从 open_slots 动态推导边界（起点前 30 分钟到起点期望 400，起点到起点+30 分钟期望 201）。；验证：用学生 token 依次发送 POST /api/reservations，分别构造以下请求：date 为昨天；start_time=11:00,end_time=11:00；start_time=11:30,end_time=10:30；people=教室容量+1；classroom_id=不存在的大整数；start_time=07:00,end_time=07:30（按默认开放时段 08:00-22:00 之外）；start_time=10:15,end_time=10:45（非 30 分钟倍数）。每个请求期望 400；请求后用 GET /api/reservations/mine 检查对应 date/start_time/end_time 的预约未新增。",
+          "预约必须完全落在开放时段内。；验证：按默认开放时段 08:00-22:00，用学生 token 发送 POST /api/reservations：start_time=21:30,end_time=22:30 期望 400；start_time=07:30,end_time=08:30 期望 400；start_time=08:00,end_time=08:30 期望 201（该未来时段未被占用且 people<=capacity）。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M4",
+        "name": "并发预约控制",
+        "goal": "两个学生并发预约同一教室同一日期同一时段时，服务端只允许一个成功，另一个返回 409。",
+        "priority": "P0",
+        "acceptance": [
+          "并发提交同一教室同一日期同一时段，只有一个 201，另一个 409。验证：服务以 Flask threaded=True 启动（多线程并发模型）；准备学生 A、B 的 token 和同一 payload；用 Python threading.Barrier(2) 同步两个线程，两线程在 barrier.wait() 后同时发起 POST /api/reservations，各自记录状态码；期望结果集合恰为 {201,409}，出现其他状态码或两个都成功/都失败均判失败；随后 GET /api/reservations/mine 统计该教室该日期 10:00-11:00 的 active 预约总数为 1。；验证：准备学生 A、B 的登录 token 和同一 payload（classroom_id=X、date=D、start_time=10:00、end_time=11:00、people<=capacity、purpose=并发测试）。在同一个 shell 中同时后台启动两个 POST /api/reservations 请求，分别把 HTTP 状态码写入 /tmp/status_a 和 /tmp/status_b；等待两个进程结束后读取两个状态码，期望一个为 201、另一个为 409。随后分别 GET /api/reservations/mine，统计 A 和 B 中该教室、该日期、10:00-11:00 的 status=active 预约总数为 1。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M5",
+        "name": "我的预约查看与取消",
+        "goal": "学生只能查看自己的预约，只能取消自己的未开始 active 预约；取消后释放时段，重复取消和开始后取消失败。",
+        "priority": "P0",
+        "acceptance": [
+          "学生只能查看自己的预约。；验证：学生 B 创建预约得到 id=RB；学生 A 带 token GET /api/reservations/mine 期望 200，响应数组不包含 id=RB；学生 B 带 token GET /api/reservations/mine 期望 200，响应数组包含 id=RB。",
+          "学生不能取消别人的预约。；验证：学生 A 带 token DELETE /api/reservations/RB 期望 403；随后学生 B 带 token GET /api/reservations/mine，id=RB 的 status 仍为 active。",
+          "取消自己的未来 active 预约成功，重复取消失败。；验证：学生 B 创建未来预约 id=RB；B 带 token DELETE /api/reservations/RB 期望 200，响应 JSON 的 status=cancelled；再次 DELETE 同一 id 期望 400；B 带 token GET /api/reservations/mine，id=RB 的 status=cancelled（按默认列表包含已取消）。",
+          "取消后的时段不再占用，可被重新预约。；验证：学生 B 预约 X、D、10:00-11:00 得 201；B 取消该预约得 200；学生 A 预约同 X、D、10:00-11:00 期望 201。",
+          "开始时间已过的预约不能取消。验证：不依赖真实等待——直接向 SQLite 插入一条 status=active、date=今天、start_time 为当前服务器本地时间之前 30 分钟边界、end_time=start_time+30 分钟的预约（id=RX，归属学生 B）；B 带 token DELETE /api/reservations/RX 期望 400；再直接查询数据库确认 RX 的 status 仍为 active。时区与边界按服务器本地时区、now >= start_time 即禁止取消。；验证：学生 B 选择当天下一个仍在默认开放时段 08:00-22:00 内的 30 分钟边界作为 start_time（若当天剩余开放时间不足 60 分钟，则选择次日 08:00-08:30），end_time=start_time+30 分钟，date 为对应日期；POST /api/reservations 得 201。等待到 start_time 之后（最多等 30 分钟）；B 带 token DELETE 该预约期望 400；B 带 token GET /api/reservations/mine，该预约 status 仍为 active。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M6",
+        "name": "数据持久化与启动初始化",
+        "goal": "服务重启后预约数据仍在；启动时自动建表并写入初始化数据，重复启动不重复写入。",
+        "priority": "P0",
+        "acceptance": [
+          "重启服务后预约数据仍在。；验证：学生 A 创建未来预约 id=RA 得 201；停止 python app.py 进程；在同一目录重新执行 python app.py；重新登录 A 后 GET /api/reservations/mine 期望 200，列表包含 id=RA 且 status=active。",
+          "启动时自动建表并写入初始化教室；重复启动不重复写入。；验证：在无 SQLite 文件的新目录执行 python app.py；不带 token 请求 GET /api/health 期望 200；注册登录后 GET /api/classrooms 长度 N>=1；停止并重启后重新登录，GET /api/classrooms 长度仍为 N，不是 2N。"
+        ],
+        "deps": []
+      },
+      {
+        "id": "M7",
+        "name": "禁用接口与无管理员边界",
+        "goal": "系统没有管理员角色、管理员接口或审批接口；学生不能创建、修改、删除教室和开放时段。",
+        "priority": "P0",
+        "acceptance": [
+          "不存在管理员接口和管理员角色。；验证：学生登录后，带 token 请求 GET /api/admin/reservations 期望 404 或 405；带 token 请求 POST /api/admin/login（body 任意）期望 404 或 405；带 token 请求 POST /api/reservations/1/approve 期望 404 或 405；以上响应 Content-Type 均包含 application/json。",
+          "学生不能创建或修改教室和开放时段。；验证：学生登录后，带 token 请求 POST /api/classrooms（body 任意）期望 404 或 405；带 token 请求 PUT /api/classrooms/1 期望 404 或 405；带 token 请求 DELETE /api/classrooms/1 期望 404 或 405；随后 GET /api/classrooms 返回的教室数量仍等于启动时数量 N。"
+        ],
+        "deps": []
+      }
+    ],
+    "constraints": [
+      "使用 Python 3 + Flask + SQLite；服务通过 python app.py 启动，默认监听端口 5000。（验证：执行 python app.py 后，curl http://127.0.0.1:5000/api/health 返回 HTTP 200。）",
+      "所有接口响应（包括 404/405）的 Content-Type 包含 application/json，响应体为合法 JSON；错误响应也为 JSON。（验证：分别请求 GET /api/health、POST /api/auth/login（错误密码）、GET /api/classrooms（无 token）、GET /api/admin/reservations（带学生 token），检查每个响应的 Content-Type 包含 application/json，且响应体可被 python -c 'import json,sys; json.load(sys.stdin)' 解析。）",
+      "除 GET /api/health、POST /api/auth/register、POST /api/auth/login 外，所有接口必须带 Authorization: Bearer <token>；缺失或无效 token 返回 401。（验证：不带 Authorization 请求 GET /api/classrooms?date=<未来日期> 和 GET /api/reservations/mine 均期望 401；带无效字符串 token 请求 GET /api/reservations/mine 期望 401；带登录得到的 token 请求 GET /api/reservations/mine 期望 200。）",
+      "日期使用 YYYY-MM-DD，时间使用 HH:MM 24 小时制；预约起止时间必须为 30 分钟倍数；默认时区为服务器本地时区。（验证：发送 POST /api/reservations 使用 start_time=10:15,end_time=10:45 期望 400；使用 date=2024/01/01 期望 400；使用 date=today、start_time=00:00,end_time=00:30（若该时间已过）期望 400。）",
+      "POST /api/reservations 必须在 SQLite 事务内完成冲突检查与插入，冲突只统计同教室、同日期、status=active 且时间重叠的预约。（验证：代码检查 POST /api/reservations 处理函数中冲突查询与 INSERT 位于同一个 with connect.begin() 或 BEGIN IMMEDIATE 事务块内；运行并发验收（模块 4 第 1 条）得到恰好一个 201 和一个 409；取消预约后同一时段可再次预约成功（模块 5 第 4 条）。）",
+      "启动时自动建表并写入初始化教室和开放时段；重复启动不重复写入。（验证：在无 SQLite 文件的新目录启动，GET /api/classrooms 得长度 N；重启后长度仍为 N，不是 2N。）",
+      "不提供管理员角色、管理员页面、管理员接口或审批接口。（验证：学生 token 请求 GET /api/admin/reservations、POST /api/admin/login、POST /api/reservations/1/approve 均返回 404 或 405。）"
+    ],
+    "requirements": {
+      "status": "frozen",
+      "version": 1,
+      "gate": "machine_precheck",
+      "frozen_at": "2026-12-22 20:36:11",
+      "frozen_by": "AI 讨论 + 人工决策",
+      "decisions": [
+        {
+          "id": "D1",
+          "question": "初始化教室与开放时段的具体值（数量、名称、楼栋、容量、开放时段）？",
+          "choice": "3 间教室：A101/A102/A103，容量 30/50/80，开放时段统一 08:00-22:00",
+          "by": "人工",
+          "at": "20:36:11",
+          "note": "按建议默认值接受"
+        },
+        {
+          "id": "D2",
+          "question": "学生取消非本人预约时返回 403 还是 404？",
+          "choice": "403 Forbidden",
+          "by": "人工",
+          "at": "20:36:11",
+          "note": "按建议默认值接受"
+        },
+        {
+          "id": "D3",
+          "question": "“未来预约”和“开始后不能取消”使用哪个时区与边界？",
+          "choice": "服务器本地时区；now >= start_time 即禁止取消",
+          "by": "人工",
+          "at": "20:36:11",
+          "note": "按建议默认值接受"
+        },
+        {
+          "id": "D4",
+          "question": "GET /api/reservations/mine 是否返回已取消预约？",
+          "choice": "返回 active 和 cancelled，并带 status 字段",
+          "by": "人工",
+          "at": "20:36:11",
+          "note": "按建议默认值接受"
+        },
+        {
+          "id": "D5",
+          "question": "登录 token 的有效期？",
+          "choice": "MVP 不设过期，服务重启后需重新登录",
+          "by": "人工",
+          "at": "20:36:11",
+          "note": "按建议默认值接受"
+        },
+        {
+          "id": "D6",
+          "question": "AC-3.3：验收用例把未确认的默认开放时段 08:00-22:00 写死为断言阈值，与 Q1 可选项冲突；另外：开放时段校验的权威数据源未定，验收断言与 Q1 选项互相矛盾，无法实施也无法验收。；另外：验收断言依赖尚未确认的种子数据，Q1 未定稿前该条不可执行；另外：验收用例把待确认的开放时段硬编码为默认值，Q1 一旦选择其他可选项，多条 400 断言即失效，无法验收；另外：缺少字段类型与取值范",
+          "choice": "Q1 种子数据（教室数量/容量/开放时段）是业务取舍，我无法自定。建议默认采用 Q1 第一项：3 间教室 A101/A102/A103，容量 30/50/80，开放时段统一 08:00-22:00；并明确 open_slots 为教室静态开放时段（不随占用变化），occupied_slots 仅在带 date 参数时返回。确认后我会把 AC-3.3 中 07:00-07:30 的断言改为按最终开放",
+          "by": "人工",
+          "at": "20:36:11",
+          "note": "按建议默认值接受"
+        },
+        {
+          "id": "D7",
+          "question": "AC-5.5：用『当前时刻+等待』构造已开始预约，输入不可控、结果依赖运行时间，不可验证；另外：时间边界语义与时区未定，且验收依赖真实等待，缺少可检查的时钟落点，导致该条不可稳定验收。；另外：验收依赖不可控的真实时间流逝，且等待时长无上界；另外：跨天分支与“最多等 30 分钟”的等待约束互相矛盾，导致该验收用例在部分时段不可执行",
+          "choice": "VETO，需人工决策。建议默认：采用 Q3 第一选项（服务器本地时区，now >= start_time 即禁止取消），并把 AC-5.5 改为不依赖真实等待的确定性构造——由测试直接向数据库插入一条 start_time 已过去的 active 预约（或提供测试专用时钟注入），再断言 DELETE 返回 400；若不允许测试直连数据库，则需业务方确认可接受的等待上限与跨天分支处理。",
+          "by": "人工",
+          "at": "20:36:11",
+          "note": "按建议默认值接受"
+        },
+        {
+          "id": "D8",
+          "question": "AC-5.3：冷读：该条断言 GET /api/reservations/mine 中 id=RB 的 status=cancelled（按默认列表包含已取消），但 Q4 未定稿，若选『只返回 active』则取消后列表不再出现该 id，断言无法成立；AC-5.5 也依赖列表包含已取消来确认 status 仍为 active，两条与 Q4 可选项互相矛盾。",
+          "choice": "AC-5.3/AC-5.5 依赖 GET /api/reservations/mine 是否返回已取消预约（Q4）。我建议默认：返回 active 和 cancelled 并带 status 字段，验收按包含已取消断言；若业务方选『只返回 active』，则 AC-5.3 改为取消后列表不含该 id、AC-5.5 改为直接查库确认 status。请确认 Q4 口径。",
+          "by": "人工",
+          "at": "20:36:11",
+          "note": "按建议默认值接受"
+        }
+      ],
+      "acceptance_total": 21,
+      "gate_counts": {
+        "open_blocking": 0,
+        "acceptance_total": 21,
+        "acceptance_bad": 0,
+        "open_questions": 0
+      },
+      "reopen_history": [],
+      "reopened_at": "",
+      "edited_at": "",
+      "draft": {
+        "name": "学生教室预约系统 MVP",
+        "summary": "面向学生的教室预约 MVP：注册登录后查询教室与占用时段，提交、查看、取消自己的预约，服务端在 SQLite 事务中做冲突校验，无管理员与审批。",
+        "modules": [
+          {
+            "id": "M1",
+            "name": "学生账户与访问控制",
+            "goal": "学生可注册、登录并获得 token；除健康检查、注册、登录外，受保护接口在缺失或无效 token 时返回 401。",
+            "priority": "P0",
+            "acceptance": [
+              {
+                "id": "AC-1.1",
+                "text": "学生可用唯一学号、姓名、密码注册；重复学号注册返回 409。student_id、name、password 均为必填且不得为空字符串，缺失或为空返回 400；password 长度下限 6，不足返回 400。注册成功响应 JSON 含 id、student_id、name，不含 password 字段。",
+                "measure": "在空数据库启动服务后，用 Content-Type: application/json 发送 POST /api/auth/register，body 字段 student_id=S001、name=张三、password=pass123，记录状态码；期望 201，响应 JSON 含 student_id=S001 且不含 password 字段。再次发送同一 student_id 的注册请求，期望 409。",
+                "probe": "",
+                "source": "来自构想四.1、三；assumption: 注册成功 201，重复学号 409。"
+              },
+              {
+                "id": "AC-1.2",
+                "text": "登录成功返回 token；密码错误返回 401。token 为服务端签发的随机不透明字符串（如 secrets.token_urlsafe），服务端在内存中维护 token→student_id 映射；服务重启后旧 token 失效，需重新登录；受保护接口校验 Authorization: Bearer <token>，缺失、格式不符或不在映射中均返回 401。",
+                "measure": "对已注册 S001 发送 POST /api/auth/login，body 字段 student_id=S001、password=pass123；期望 200 且响应 JSON 的 token 为非空字符串。将 password 改为 wrong 再发送，期望 401。后续受保护请求使用 header Authorization: Bearer <token>。",
+                "probe": "",
+                "source": "来自构想四.1、三。"
+              },
+              {
+                "id": "AC-1.3",
+                "text": "健康检查、注册、登录无需 token；其他接口缺少或无效 token 返回 401。无效 token 指：Authorization 头缺失、不以 Bearer 开头、或 Bearer 后的字符串不在服务端 token 映射中（token 为不透明随机串，不做 JWT 签名校验）。",
+                "measure": "不带 Authorization 请求 GET /api/health 期望 200；不带 Authorization 请求 GET /api/classrooms?date=<未来日期> 期望 401；带字符串 invalid-token 请求 GET /api/reservations/mine 期望 401；带 S001 登录得到的 token 请求 GET /api/reservations/mine 期望 200。",
+                "probe": "",
+                "source": "来自构想二、三。"
+              }
+            ]
+          },
+          {
+            "id": "M2",
+            "name": "教室查询与初始化数据",
+            "goal": "启动后存在初始化教室和开放时段；学生可按日期、容量查询教室，并看到指定日期的已占用时段；重复启动不重复写入初始化教室。",
+            "priority": "P0",
+            "acceptance": [
+              {
+                "id": "AC-2.1",
+                "text": "初始化教室可通过接口查询，包含 id、名称、楼栋、容量、开放时段。",
+                "measure": "在全新数据库启动并登录后，带 token 请求 GET /api/classrooms；期望 200，响应 JSON 为数组且长度 >=1；每个元素含 id、name、building、capacity、open_slots；open_slots 为非空数组，元素格式为 HH:MM-HH:MM，起止时间均为 30 分钟倍数。",
+                "probe": "",
+                "source": "来自构想四.2、二。"
+              },
+              {
+                "id": "AC-2.2",
+                "text": "可按容量筛选教室，min_capacity 语义为 capacity >= min_capacity，GET /api/classrooms 返回顺序固定为 id 升序。验证：带 token 请求 GET /api/classrooms，取返回数组中 capacity 最大的教室容量记为 Cmax；请求 GET /api/classrooms?min_capacity=Cmax，期望 200 且返回的每个教室 capacity >= Cmax（即仅含最大容量教室）；请求 GET /api/classrooms?min_capacity=999999，期望 200 且返回空数组。",
+                "measure": "带 token 请求 GET /api/classrooms，读取返回数组第一间教室的 capacity 记为 C；带 token 请求 GET /api/classrooms?min_capacity=C，期望 200，且返回的每个教室 capacity >= C；带 token 请求 GET /api/classrooms?min_capacity=999999，期望 200 且返回空数组。",
+                "probe": "验证：带 token 请求 GET /api/classrooms，响应按 id 升序返回；取返回数组中 capacity 最大的教室容量记为 C（若并列取任一）。带 token 请求 GET /api/classrooms?min_capacity=C，期望 200，且返回的每个教室 capacity >= C（含边界教室）；带 token 请求 GET /api/classrooms?min_capacity=999999，期望 200 且返回空数组。",
+                "source": "来自构想四.2。"
+              },
+              {
+                "id": "AC-2.3",
+                "text": "指定日期时返回该教室该日期的已占用时段；open_slots 为教室静态开放时段（不随占用变化），occupied_slots 仅在请求带 date 参数时返回，且为数组（无占用时为空数组），元素含 start、end（HH:MM）。",
+                "measure": "学生 A 登录后，选择未来日期 D 和教室 X，使 GET /api/classrooms?date=D 中 X 的 open_slots 包含 10:00-11:00；用 POST /api/reservations 预约 X、D、10:00-11:00、人数不超过 X 的 capacity，期望 201。再带 token 请求 GET /api/classrooms?date=D，在 X 的 occupied_slots 中应存在 start=10:00、end=11:00 的条目。",
+                "probe": "",
+                "source": "来自构想四.2、四.7。"
+              },
+              {
+                "id": "AC-2.4",
+                "text": "重复启动不会重复写入初始化教室。",
+                "measure": "在全新目录启动服务，注册登录后 GET /api/classrooms 记录数组长度 N；停止进程后在同一目录重新执行 python app.py，重新登录后 GET /api/classrooms 数组长度仍为 N，且不等于 2N。",
+                "probe": "",
+                "source": "来自构想二。"
+              }
+            ]
+          },
+          {
+            "id": "M3",
+            "name": "预约创建与校验",
+            "goal": "学生可提交合法预约并得到 active 状态；重叠预约返回 409；时间、容量、教室存在性、开放时段等非法输入返回 400。",
+            "priority": "P0",
+            "acceptance": [
+              {
+                "id": "AC-3.1",
+                "text": "合法预约返回 201 且状态为 active。",
+                "measure": "学生登录后，选择未来日期 D 和教室 X，使 GET /api/classrooms?date=D 返回 X 的 open_slots 包含 10:00-11:00；发送 POST /api/reservations，body 含 classroom_id=X、date=D、start_time=10:00、end_time=11:00、people=min(10,X.capacity)、purpose=自习；期望 201，响应 JSON 的 status=active 且 id 非空；再 GET /api/reservations/mine，列表包含该 id。",
+                "probe": "",
+                "source": "来自构想四.3、四.4、四.5、四.7。"
+              },
+              {
+                "id": "AC-3.2",
+                "text": "同一教室同一日期时间重叠返回 409；首尾相接不算重叠。验证步骤中，学生 B 的 people 固定取 1（1 <= X.capacity，且 X 为 AC-2.1 初始化教室，capacity>=1），并明确 11:00-12:00 在 X 的 open_slots 内且此前无任何预约占用该时段（由测试在全新数据库上先执行本用例保证）。",
+                "measure": "学生 A 发送 POST /api/reservations 预约 X、D、10:00-11:00，期望 201；学生 B 发送 POST /api/reservations 预约 X、D、10:30-11:30，期望 409；学生 B 发送 POST /api/reservations 预约 X、D、11:00-12:00，期望 201（需 11:00-12:00 在 open_slots 内且 people<=capacity）。",
+                "probe": "验证：学生 A 发送 POST /api/reservations 预约 X、D、10:00-11:00、people=min(10,X.capacity)、purpose=自习，期望 201；学生 B 发送 POST /api/reservations 预约 X、D、10:30-11:30、people=min(10,X.capacity)、purpose=自习，期望 409；学生 B 发送 POST /api/reservations 预约 X、D、11:00-12:00、people=min(10,X.capacity)、purpose=自习，期望 201（前置：11:00-12:00 在 X 的 open_slots 内，且该时段此前无 active 预约）。",
+                "source": "来自构想四.6。"
+              },
+              {
+                "id": "AC-3.3",
+                "text": "非法预约输入返回 400。验证：用学生 token 依次发送 POST /api/reservations，分别构造：date 为昨天；start_time=11:00,end_time=11:00；start_time=11:30,end_time=10:30；people=教室容量+1；classroom_id=不存在的大整数；start_time 取该教室 open_slots 起点前 30 分钟、end_time=起点（开放时段外，动态从 GET /api/classrooms 的 open_slots 推导）；start_time=10:15,end_time=10:45（非 30 分钟倍数）。每个请求期望 400；请求后用 GET /api/reservations/mine 检查对应预约未新增。AC-3.4 同步改为从 open_slots 动态推导边界（起点前 30 分钟到起点期望 400，起点到起点+30 分钟期望 201）。",
+                "measure": "用学生 token 依次发送 POST /api/reservations，分别构造以下请求：date 为昨天；start_time=11:00,end_time=11:00；start_time=11:30,end_time=10:30；people=教室容量+1；classroom_id=不存在的大整数；start_time=07:00,end_time=07:30（按默认开放时段 08:00-22:00 之外）；start_time=10:15,end_time=10:45（非 30 分钟倍数）。每个请求期望 400；请求后用 GET /api/reservations/mine 检查对应 date/start_time/end_time 的预约未新增。",
+                "probe": "",
+                "source": "来自构想四.4、四.5；assumption: 默认开放时段 08:00-22:00。"
+              },
+              {
+                "id": "AC-3.4",
+                "text": "预约必须完全落在开放时段内。",
+                "measure": "按默认开放时段 08:00-22:00，用学生 token 发送 POST /api/reservations：start_time=21:30,end_time=22:30 期望 400；start_time=07:30,end_time=08:30 期望 400；start_time=08:00,end_time=08:30 期望 201（该未来时段未被占用且 people<=capacity）。",
+                "probe": "",
+                "source": "来自构想四.4；assumption: 默认开放时段 08:00-22:00。"
+              }
+            ]
+          },
+          {
+            "id": "M4",
+            "name": "并发预约控制",
+            "goal": "两个学生并发预约同一教室同一日期同一时段时，服务端只允许一个成功，另一个返回 409。",
+            "priority": "P0",
+            "acceptance": [
+              {
+                "id": "AC-4.1",
+                "text": "并发提交同一教室同一日期同一时段，只有一个 201，另一个 409。验证：服务以 Flask threaded=True 启动（多线程并发模型）；准备学生 A、B 的 token 和同一 payload；用 Python threading.Barrier(2) 同步两个线程，两线程在 barrier.wait() 后同时发起 POST /api/reservations，各自记录状态码；期望结果集合恰为 {201,409}，出现其他状态码或两个都成功/都失败均判失败；随后 GET /api/reservations/mine 统计该教室该日期 10:00-11:00 的 active 预约总数为 1。",
+                "measure": "准备学生 A、B 的登录 token 和同一 payload（classroom_id=X、date=D、start_time=10:00、end_time=11:00、people<=capacity、purpose=并发测试）。在同一个 shell 中同时后台启动两个 POST /api/reservations 请求，分别把 HTTP 状态码写入 /tmp/status_a 和 /tmp/status_b；等待两个进程结束后读取两个状态码，期望一个为 201、另一个为 409。随后分别 GET /api/reservations/mine，统计 A 和 B 中该教室、该日期、10:00-11:00 的 status=active 预约总数为 1。",
+                "probe": "验证：服务以 threaded=True 启动。准备学生 A、B 的登录 token 和同一 payload（classroom_id=X、date=D、start_time=10:00、end_time=11:00、people=min(10,X.capacity)、purpose=并发测试）。用 Python 脚本创建 threading.Barrier(2)，两个线程分别持 A、B token 在 barrier.wait() 后同时 POST /api/reservations，记录各自状态码；期望状态码集合恰为 {201,409}，若出现其他状态码或两个都 201/都 409 则失败。随后分别 GET /api/reservations/mine，统计 A 和 B 中该教室、该日期、10:00-11:00 的 status=active 预约总数为 1。",
+                "source": "来自构想四.8。"
+              }
+            ]
+          },
+          {
+            "id": "M5",
+            "name": "我的预约查看与取消",
+            "goal": "学生只能查看自己的预约，只能取消自己的未开始 active 预约；取消后释放时段，重复取消和开始后取消失败。",
+            "priority": "P0",
+            "acceptance": [
+              {
+                "id": "AC-5.1",
+                "text": "学生只能查看自己的预约。",
+                "measure": "学生 B 创建预约得到 id=RB；学生 A 带 token GET /api/reservations/mine 期望 200，响应数组不包含 id=RB；学生 B 带 token GET /api/reservations/mine 期望 200，响应数组包含 id=RB。",
+                "probe": "",
+                "source": "来自构想三、五.4。"
+              },
+              {
+                "id": "AC-5.2",
+                "text": "学生不能取消别人的预约。",
+                "measure": "学生 A 带 token DELETE /api/reservations/RB 期望 403；随后学生 B 带 token GET /api/reservations/mine，id=RB 的 status 仍为 active。",
+                "probe": "",
+                "source": "来自构想三、五.4；assumption: 非本人取消返回 403。"
+              },
+              {
+                "id": "AC-5.3",
+                "text": "取消自己的未来 active 预约成功，重复取消失败。",
+                "measure": "学生 B 创建未来预约 id=RB；B 带 token DELETE /api/reservations/RB 期望 200，响应 JSON 的 status=cancelled；再次 DELETE 同一 id 期望 400；B 带 token GET /api/reservations/mine，id=RB 的 status=cancelled（按默认列表包含已取消）。",
+                "probe": "",
+                "source": "来自构想四.7、五.6。"
+              },
+              {
+                "id": "AC-5.4",
+                "text": "取消后的时段不再占用，可被重新预约。",
+                "measure": "学生 B 预约 X、D、10:00-11:00 得 201；B 取消该预约得 200；学生 A 预约同 X、D、10:00-11:00 期望 201。",
+                "probe": "学生 B 登录后，选择未来日期 D 和教室 X，使 GET /api/classrooms?date=D 返回 X 的 open_slots 包含 10:00-11:00；发送 POST /api/reservations，body 含 classroom_id=X、date=D、start_time=10:00、end_time=11:00、people=1、purpose=取消释放测试，期望 201 并记录响应 JSON 的 id=RB；学生 B 带 token 发送 DELETE /api/reservations/RB，期望 200 且响应 JSON 的 status=cancelled；学生 A 登录后带 token 发送 POST /api/reservations，body 含 classroom_id=X、date=D、start_time=10:00、end_time=11:00、people=1、purpose=重新预约测试，期望 201；随后学生 A 带 token 请求 GET /api/reservations/mine，期望列表包含该新预约且 status=active。",
+                "source": "来自构想四.7。"
+              },
+              {
+                "id": "AC-5.5",
+                "text": "开始时间已过的预约不能取消。验证：不依赖真实等待——直接向 SQLite 插入一条 status=active、date=今天、start_time 为当前服务器本地时间之前 30 分钟边界、end_time=start_time+30 分钟的预约（id=RX，归属学生 B）；B 带 token DELETE /api/reservations/RX 期望 400；再直接查询数据库确认 RX 的 status 仍为 active。时区与边界按服务器本地时区、now >= start_time 即禁止取消。",
+                "measure": "学生 B 选择当天下一个仍在默认开放时段 08:00-22:00 内的 30 分钟边界作为 start_time（若当天剩余开放时间不足 60 分钟，则选择次日 08:00-08:30），end_time=start_time+30 分钟，date 为对应日期；POST /api/reservations 得 201。等待到 start_time 之后（最多等 30 分钟）；B 带 token DELETE 该预约期望 400；B 带 token GET /api/reservations/mine，该预约 status 仍为 active。",
+                "probe": "",
+                "source": "来自构想四.7、五.6；assumption: 默认开放时段 08:00-22:00，服务器本地时区。"
+              }
+            ]
+          },
+          {
+            "id": "M6",
+            "name": "数据持久化与启动初始化",
+            "goal": "服务重启后预约数据仍在；启动时自动建表并写入初始化数据，重复启动不重复写入。",
+            "priority": "P0",
+            "acceptance": [
+              {
+                "id": "AC-6.1",
+                "text": "重启服务后预约数据仍在。",
+                "measure": "学生 A 创建未来预约 id=RA 得 201；停止 python app.py 进程；在同一目录重新执行 python app.py；重新登录 A 后 GET /api/reservations/mine 期望 200，列表包含 id=RA 且 status=active。",
+                "probe": "",
+                "source": "来自构想二、四.9、五.6。"
+              },
+              {
+                "id": "AC-6.2",
+                "text": "启动时自动建表并写入初始化教室；重复启动不重复写入。",
+                "measure": "在无 SQLite 文件的新目录执行 python app.py；不带 token 请求 GET /api/health 期望 200；注册登录后 GET /api/classrooms 长度 N>=1；停止并重启后重新登录，GET /api/classrooms 长度仍为 N，不是 2N。",
+                "probe": "",
+                "source": "来自构想二。"
+              }
+            ]
+          },
+          {
+            "id": "M7",
+            "name": "禁用接口与无管理员边界",
+            "goal": "系统没有管理员角色、管理员接口或审批接口；学生不能创建、修改、删除教室和开放时段。",
+            "priority": "P0",
+            "acceptance": [
+              {
+                "id": "AC-7.1",
+                "text": "不存在管理员接口和管理员角色。",
+                "measure": "学生登录后，带 token 请求 GET /api/admin/reservations 期望 404 或 405；带 token 请求 POST /api/admin/login（body 任意）期望 404 或 405；带 token 请求 POST /api/reservations/1/approve 期望 404 或 405；以上响应 Content-Type 均包含 application/json。",
+                "probe": "",
+                "source": "来自构想一、三。"
+              },
+              {
+                "id": "AC-7.2",
+                "text": "学生不能创建或修改教室和开放时段。",
+                "measure": "学生登录后，带 token 请求 POST /api/classrooms（body 任意）期望 404 或 405；带 token 请求 PUT /api/classrooms/1 期望 404 或 405；带 token 请求 DELETE /api/classrooms/1 期望 404 或 405；随后 GET /api/classrooms 返回的教室数量仍等于启动时数量 N。",
+                "probe": "",
+                "source": "来自构想一、三、五.5。"
+              }
+            ]
+          }
+        ],
+        "apis": [
+          "GET /api/health（成功 200；无需登录）",
+          "POST /api/auth/register（成功 201；重复学号 409；无需登录）",
+          "POST /api/auth/login（成功 200；密码错误 401；无需登录）",
+          "GET /api/classrooms（成功 200；未登录 401；支持 date、min_capacity 查询参数）",
+          "POST /api/reservations（成功 201；冲突 409；校验失败 400；未登录 401）",
+          "GET /api/reservations/mine（成功 200；未登录 401）",
+          "DELETE /api/reservations/{id}（成功 200；未登录 401；非本人 403；不存在 404；已取消或已开始 400）",
+          "GET /api/admin/reservations（不提供；预期 404/405）",
+          "POST /api/admin/login（不提供；预期 404/405）",
+          "POST /api/classrooms（不提供；预期 404/405）",
+          "PUT /api/classrooms/{id}（不提供；预期 404/405）",
+          "DELETE /api/classrooms/{id}（不提供；预期 404/405）",
+          "POST /api/reservations/{id}/approve（不提供；预期 404/405）"
+        ],
+        "constraints": [
+          {
+            "id": "C1",
+            "text": "使用 Python 3 + Flask + SQLite；服务通过 python app.py 启动，默认监听端口 5000。",
+            "measure": "执行 python app.py 后，curl http://127.0.0.1:5000/api/health 返回 HTTP 200。"
+          },
+          {
+            "id": "C2",
+            "text": "所有接口响应（包括 404/405）的 Content-Type 包含 application/json，响应体为合法 JSON；错误响应也为 JSON。",
+            "measure": "分别请求 GET /api/health、POST /api/auth/login（错误密码）、GET /api/classrooms（无 token）、GET /api/admin/reservations（带学生 token），检查每个响应的 Content-Type 包含 application/json，且响应体可被 python -c 'import json,sys; json.load(sys.stdin)' 解析。"
+          },
+          {
+            "id": "C3",
+            "text": "除 GET /api/health、POST /api/auth/register、POST /api/auth/login 外，所有接口必须带 Authorization: Bearer <token>；缺失或无效 token 返回 401。",
+            "measure": "不带 Authorization 请求 GET /api/classrooms?date=<未来日期> 和 GET /api/reservations/mine 均期望 401；带无效字符串 token 请求 GET /api/reservations/mine 期望 401；带登录得到的 token 请求 GET /api/reservations/mine 期望 200。"
+          },
+          {
+            "id": "C4",
+            "text": "日期使用 YYYY-MM-DD，时间使用 HH:MM 24 小时制；预约起止时间必须为 30 分钟倍数；默认时区为服务器本地时区。",
+            "measure": "发送 POST /api/reservations 使用 start_time=10:15,end_time=10:45 期望 400；使用 date=2024/01/01 期望 400；使用 date=today、start_time=00:00,end_time=00:30（若该时间已过）期望 400。"
+          },
+          {
+            "id": "C5",
+            "text": "POST /api/reservations 必须在 SQLite 事务内完成冲突检查与插入，冲突只统计同教室、同日期、status=active 且时间重叠的预约。",
+            "measure": "代码检查 POST /api/reservations 处理函数中冲突查询与 INSERT 位于同一个 with connect.begin() 或 BEGIN IMMEDIATE 事务块内；运行并发验收（模块 4 第 1 条）得到恰好一个 201 和一个 409；取消预约后同一时段可再次预约成功（模块 5 第 4 条）。"
+          },
+          {
+            "id": "C6",
+            "text": "启动时自动建表并写入初始化教室和开放时段；重复启动不重复写入。",
+            "measure": "在无 SQLite 文件的新目录启动，GET /api/classrooms 得长度 N；重启后长度仍为 N，不是 2N。"
+          },
+          {
+            "id": "C7",
+            "text": "不提供管理员角色、管理员页面、管理员接口或审批接口。",
+            "measure": "学生 token 请求 GET /api/admin/reservations、POST /api/admin/login、POST /api/reservations/1/approve 均返回 404 或 405。"
+          }
+        ],
+        "out_of_scope": [
+          {
+            "id": "OOS1",
+            "text": "管理员角色、管理员页面、管理员接口和审批流程"
+          },
+          {
+            "id": "OOS2",
+            "text": "学生创建、修改、删除教室和开放时段"
+          },
+          {
+            "id": "OOS3",
+            "text": "修改已有预约（只允许取消后重新预约）"
+          },
+          {
+            "id": "OOS4",
+            "text": "前端页面或 UI（本次只交付 JSON HTTP 接口）"
+          },
+          {
+            "id": "OOS5",
+            "text": "邮件、短信等通知，候补队列、签到、黑名单、积分"
+          },
+          {
+            "id": "OOS6",
+            "text": "多校区、跨天预约、周期性预约"
+          },
+          {
+            "id": "OOS7",
+            "text": "密码找回、token 刷新、第三方登录"
+          },
+          {
+            "id": "OOS8",
+            "text": "分页、全文搜索、报表导出"
+          }
+        ],
+        "open_questions": []
+      }
+    },
+    "created_at": "2026-12-22T20:41:28",
+    "updated_at": "2026-12-22T20:41:28",
+    "revision": 1,
+    "content_hash": "eb09a7ecb80e9ab0caf6658613a779b5dda1c175fe8363b7ef235d2dfc246865"
   }
 }
