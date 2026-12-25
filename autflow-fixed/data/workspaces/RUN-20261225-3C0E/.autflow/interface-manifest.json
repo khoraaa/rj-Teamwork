@@ -1,0 +1,568 @@
+{
+  "version": 1,
+  "modules": {
+    "m2": {
+      "title": "「M2 空教室查询」方案与接口设计",
+      "files": [
+        "docs/design-m2.md"
+      ],
+      "public_api": [
+        "src.m2.models.Classroom",
+        "src.m2.models.ClassroomsQueryError",
+        "src.m2.service.list_classrooms(building: str, date: str, start: str, end: str, min_capacity: int | None = None, multimedia: bool | None = None, data_dir: str | None = None, now: str | None = None) -> list[dict[str, object]]",
+        "src.m2.service.query_classrooms(query: dict[str, str], data_dir: str | None = None, now: str | None = None) -> list[dict[str, object]]",
+        "src.api.m2.handle_request(method: str, path: str, query: dict[str, str] | None = None, session: dict[str, object] | None = None, data_dir: str | None = None, now: str | None = None) -> tuple[int, list[dict[str, object]] | dict[str, object]]"
+      ],
+      "endpoints": [
+        {
+          "id": "GET /api/classrooms",
+          "method": "GET",
+          "path": "/api/classrooms",
+          "success_status": 200,
+          "error_statuses": [
+            400,
+            401
+          ],
+          "request": {
+            "query": {
+              "building": {
+                "type": "string",
+                "required": true,
+                "description": "楼栋标识，非空字符串；固定种子数据中教室楼栋为 A。"
+              },
+              "date": {
+                "type": "string",
+                "required": true,
+                "format": "YYYY-MM-DD",
+                "description": "查询日期，必须严格为 YYYY-MM-DD 格式；例如验收固定日期 2030-05-21。"
+              },
+              "start": {
+                "type": "string",
+                "required": true,
+                "format": "HH:MM",
+                "description": "查询开始时间，必须为整点且位于 08:00–22:00 范围内。"
+              },
+              "end": {
+                "type": "string",
+                "required": true,
+                "format": "HH:MM",
+                "description": "查询结束时间，必须为整点且位于 08:00–22:00 范围内，并且 start < end。"
+              },
+              "minCapacity": {
+                "type": "integer",
+                "required": false,
+                "description": "可选最小容量过滤条件；必须是整数且不小于 0。"
+              },
+              "multimedia": {
+                "type": "boolean",
+                "required": false,
+                "description": "可选多媒体条件过滤；仅接受 true 或 false。"
+              }
+            }
+          },
+          "response": {
+            "200": {
+              "type": "array",
+              "items": "Classroom",
+              "description": "空闲教室数组；每个元素字段集合恰为 id、capacity、multimedia。"
+            },
+            "400": {
+              "type": "object",
+              "fields": {
+                "error": "string"
+              },
+              "description": "缺少必填参数或参数非法时返回，error 必须非空，不得返回空数组。"
+            },
+            "401": {
+              "type": "object",
+              "fields": {
+                "error": "string"
+              },
+              "description": "未登录或会话无效时返回，error 必须非空。"
+            }
+          }
+        }
+      ]
+    },
+    "m3": {
+      "title": "「M3 预约与冲突检测」方案与接口设计",
+      "files": [
+        "docs/design-m3.md"
+      ],
+      "public_api": [
+        "src.m3.service.create_reservation(student_id: str, payload: dict, *, data_dir: str | None = None, now: datetime | None = None) -> dict",
+        "src.m3.service.validate_reservation_payload(payload: dict, *, now: datetime | None = None) -> dict",
+        "src.m3.service.find_conflict(classroom_id: str, date: str, start: str, end: str, *, data_dir: str | None = None) -> dict | None",
+        "src.m3.service.load_reservations(data_dir: str | None = None) -> list[dict]",
+        "src.m3.service.load_classrooms(data_dir: str | None = None) -> list[dict]",
+        "src.m3.service.load_timetable(data_dir: str | None = None) -> list[dict]",
+        "src.api.m3.handle_request(method: str, path: str, body: dict | None = None, *, data_dir: str | None = None, now: datetime | None = None, session: dict | None = None) -> tuple[int, dict]",
+        "src.m3.models.ReservationValidationError",
+        "src.m3.models.ReservationConflictError"
+      ],
+      "endpoints": [
+        {
+          "id": "m3.create_reservation",
+          "method": "POST",
+          "path": "/api/reservations",
+          "success_status": 201,
+          "error_statuses": [
+            400,
+            401,
+            409
+          ],
+          "request": {
+            "content_type": "application/json",
+            "required": true,
+            "body": {
+              "classroomId": {
+                "type": "string",
+                "required": true,
+                "description": "教室编号，必须存在于 data/classrooms.json；不存在返回 400"
+              },
+              "date": {
+                "type": "string",
+                "required": true,
+                "format": "YYYY-MM-DD",
+                "description": "预约日期；早于 now 对应当天返回 400"
+              },
+              "start": {
+                "type": "string",
+                "required": true,
+                "format": "HH:MM",
+                "description": "开始时间；必须为整点且满足 start < end"
+              },
+              "end": {
+                "type": "string",
+                "required": true,
+                "format": "HH:MM",
+                "description": "结束时间；必须为整点且满足 start < end"
+              },
+              "purpose": {
+                "type": "string",
+                "required": true,
+                "description": "预约用途；去除空白后不得为空"
+              },
+              "headcount": {
+                "type": "integer",
+                "required": true,
+                "minimum": 1,
+                "maximum": 50,
+                "description": "人数，必须为 1 到 50 的整数"
+              },
+              "contact": {
+                "type": "string",
+                "required": true,
+                "pattern": "^[0-9]{11}$",
+                "description": "联系电话，必须为 11 位数字字符串"
+              }
+            }
+          },
+          "response": {
+            "201": {
+              "description": "预约创建成功；返回完整预约记录，status 固定为 reserved，code 为 6 位数字字符串",
+              "schema": "Reservation",
+              "fields": [
+                "id",
+                "studentId",
+                "classroomId",
+                "date",
+                "start",
+                "end",
+                "purpose",
+                "headcount",
+                "contact",
+                "code",
+                "status"
+              ]
+            },
+            "400": {
+              "description": "请求体字段缺失、类型错误、格式非法、教室不存在、人数越界、purpose 空白、contact 非 11 位数字、日期早于当天、非整点或 start >= end",
+              "schema": "ErrorResponse",
+              "fields": {
+                "error": "非空错误说明字符串"
+              }
+            },
+            "401": {
+              "description": "未登录、session 缺失或 session 中缺少 studentId",
+              "schema": "ErrorResponse",
+              "fields": {
+                "error": "非空错误说明字符串"
+              }
+            },
+            "409": {
+              "description": "目标教室同一日期与已有有效预约或 data/timetable.json 排课发生半开区间重叠",
+              "schema": "ErrorResponse",
+              "fields": {
+                "error": "非空错误说明字符串"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "m4": {
+      "title": "「M4 我的预约与取消」方案与接口设计",
+      "files": [
+        "docs/design-m4.md"
+      ],
+      "public_api": [
+        "src.m4.models.Reservation",
+        "src.m4.models.AuthRequiredError",
+        "src.m4.models.ForbiddenError",
+        "src.m4.models.NotFoundError",
+        "src.m4.models.ConflictError",
+        "src.m4.service.get_my_reservations(student_id: str, data_dir: str = \"data\", now: str | None = None) -> list[dict]",
+        "src.m4.service.get_reservation(student_id: str, reservation_id: str, data_dir: str = \"data\", now: str | None = None) -> dict",
+        "src.m4.service.cancel_reservation(student_id: str, reservation_id: str, data_dir: str = \"data\", now: str | None = None) -> dict",
+        "src.api.m4.handle_request(method: str, path: str, query: dict[str, list[str]] | None = None, body: dict | None = None, student_id: str | None = None, data_dir: str = \"data\", now: str | None = None) -> tuple[int, list[dict] | dict, dict[str, str]]"
+      ],
+      "endpoints": [
+        {
+          "id": "M4-01-GET-MINE",
+          "method": "GET",
+          "path": "/api/reservations/mine",
+          "success_status": 200,
+          "error_statuses": [
+            401
+          ],
+          "request": {
+            "path_params": {},
+            "query": {},
+            "body": null,
+            "auth": "需要有效 sid 会话；由集成层解析为 student_id 后调用 M4 服务。未登录或无效会话返回 401。"
+          },
+          "response": {
+            "success": {
+              "type": "array",
+              "items": "Reservation",
+              "description": "仅包含当前 studentId 的预约记录，每条包含 Reservation 的全部字段，不包含他人预约 id。"
+            },
+            "error": {
+              "type": "object",
+              "model": "ErrorResponse",
+              "description": "错误体为 {\"error\": \"非空错误说明\"}。"
+            }
+          }
+        },
+        {
+          "id": "M4-02-GET-DETAIL",
+          "method": "GET",
+          "path": "/api/reservations/{param}",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            403,
+            404
+          ],
+          "request": {
+            "path_params": {
+              "param": "预约 id，字符串，必填。"
+            },
+            "query": {},
+            "body": null,
+            "auth": "需要有效 sid 会话；由集成层解析为 student_id 后调用 M4 服务。未登录或无效会话返回 401。"
+          },
+          "response": {
+            "success": {
+              "type": "object",
+              "model": "Reservation",
+              "description": "仅本人可读取的完整预约记录。"
+            },
+            "error": {
+              "type": "object",
+              "model": "ErrorResponse",
+              "description": "未登录 401、不存在 404、非本人 403，错误体为 {\"error\": \"非空错误说明\"}。"
+            }
+          }
+        },
+        {
+          "id": "M4-03-POST-CANCEL",
+          "method": "POST",
+          "path": "/api/reservations/{param}/cancel",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            403,
+            404,
+            409
+          ],
+          "request": {
+            "path_params": {
+              "param": "预约 id，字符串，必填。"
+            },
+            "query": {},
+            "body": null,
+            "auth": "需要有效 sid 会话；由集成层解析为 student_id 后调用 M4 服务。未登录或无效会话返回 401。"
+          },
+          "response": {
+            "success": {
+              "type": "object",
+              "model": "Reservation",
+              "description": "取消成功后的完整预约记录，status 必为 canceled。"
+            },
+            "error": {
+              "type": "object",
+              "model": "ErrorResponse",
+              "description": "未登录 401、不存在 404、非本人 403、已开始/已签到/已释放/重复取消 409，错误体为 {\"error\": \"非空错误说明\"}。"
+            }
+          }
+        }
+      ]
+    },
+    "m6": {
+      "title": "「M6 本地启动与运行入口」方案与接口设计",
+      "files": [
+        "docs/design-m6.md"
+      ],
+      "public_api": [
+        "src.m6.models.HealthResponse",
+        "src.m6.models.Student",
+        "src.m6.models.Classroom",
+        "src.m6.models.TimetableEntry",
+        "src.m6.models.Reservation",
+        "src.m6.service.ensure_data_files(data_dir: str, seed_dir: str | None = None) -> dict",
+        "src.m6.service.validate_data_files(data_dir: str) -> dict",
+        "src.m6.service.health_payload() -> dict",
+        "src.api.m6.handle_request(method: str, path: str, data_dir: str | None = None, now: str | None = None) -> dict"
+      ],
+      "endpoints": [
+        {
+          "id": "M6-HEALTH",
+          "method": "GET",
+          "path": "/api/health",
+          "success_status": 200,
+          "error_statuses": [],
+          "request": {
+            "path_params": [],
+            "query": [],
+            "body": null,
+            "required": []
+          },
+          "response": {
+            "model": "HealthResponse",
+            "fields": [
+              {
+                "name": "status",
+                "type": "string",
+                "required": true,
+                "description": "服务就绪时固定为 ok"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "m5": {
+      "title": "「M5 到场签到与自动释放」方案与接口设计",
+      "files": [
+        "docs/design-m5.md"
+      ],
+      "public_api": [
+        "src.m5.models.Reservation",
+        "src.m5.service.checkin_reservation(reservation_id: str, code: str | None, student_id: str | None, data_dir: str | None = None, now: datetime | str | None = None) -> tuple[int, dict]",
+        "src.m5.service.release_expired(data_dir: str | None = None, now: datetime | str | None = None) -> dict",
+        "src.m5.service.lazy_release_expired(data_dir: str | None = None, now: datetime | str | None = None) -> int",
+        "src.m5.service.find_reservation(reservation_id: str, data_dir: str | None = None) -> dict | None",
+        "src.api.m5.handle_request(method: str, path: str, body: dict | None = None, student_id: str | None = None, data_dir: str | None = None, now: datetime | str | None = None) -> tuple[int, dict]"
+      ],
+      "endpoints": [
+        {
+          "id": "reservation_checkin",
+          "method": "POST",
+          "path": "/api/reservations/{id}/checkin",
+          "success_status": 200,
+          "error_statuses": [
+            400,
+            401,
+            403,
+            404,
+            409
+          ],
+          "request": {
+            "auth": {
+              "type": "session_cookie",
+              "cookieName": "sid",
+              "required": true,
+              "note": "sid Cookie 由 app 层解析为已认证学生身份，并以 student_id 参数传入 src.api.m5.handle_request；student_id 为 None 即视作未登录"
+            },
+            "path_params": {
+              "id": {
+                "type": "string",
+                "required": true,
+                "description": "预约 id（如 R）；不限制格式，查不到即 404"
+              }
+            },
+            "query_params": {},
+            "body": {
+              "code": {
+                "type": "string",
+                "required": true,
+                "description": "6 位数字预约码；缺失、非字符串、非 6 位数字或与记录 code 不一致均为 400（该判断排在 401/404/403/非 reserved 409 之后）"
+              }
+            }
+          },
+          "response": {
+            "success": {
+              "status": 200,
+              "description": "返回签到后的完整预约记录 JSON，其中 status 为 checked_in；键集合与 entities 中 Reservation 完全一致",
+              "model": "dict（键集合与 entities.Reservation 完全一致：id、studentId、classroomId、date、start、end、status、code、createdAt）"
+            },
+            "errors": [
+              {
+                "status": 401,
+                "body": {
+                  "error": "unauthorized"
+                },
+                "trigger": "未登录（student_id 为 None 或空字符串）；此分支不触发任何数据写入"
+              },
+              {
+                "status": 404,
+                "body": {
+                  "error": "reservation not found"
+                },
+                "trigger": "data/reservations.json 中不存在该 id 的记录"
+              },
+              {
+                "status": 403,
+                "body": {
+                  "error": "forbidden"
+                },
+                "trigger": "记录 studentId 与当前已登录 student_id 不一致"
+              },
+              {
+                "status": 409,
+                "body": {
+                  "error": "reservation not reserved"
+                },
+                "trigger": "记录 status 不等于 reserved（canceled/checked_in/released，含本请求入口惰性释放后的记录）"
+              },
+              {
+                "status": 400,
+                "body": {
+                  "error": "invalid code"
+                },
+                "trigger": "body 缺少 code，或 code 非字符串、非 6 位数字、与记录 code 不一致"
+              },
+              {
+                "status": 409,
+                "body": {
+                  "error": "not in checkin window"
+                },
+                "trigger": "当前时间不在 [预约开始时刻 - 15 分钟, 预约开始时刻 + 15 分钟) 内"
+              }
+            ],
+            "error_precedence": [
+              "401",
+              "404",
+              "403",
+              "409(reservation not reserved)",
+              "400(invalid code)",
+              "409(not in checkin window)"
+            ]
+          }
+        },
+        {
+          "id": "maintenance_release_expired",
+          "method": "POST",
+          "path": "/api/maintenance/release-expired",
+          "success_status": 200,
+          "error_statuses": [],
+          "request": {
+            "auth": {
+              "type": "none",
+              "required": false,
+              "note": "仅监听 localhost，无鉴权、无频率限制、无需 Cookie"
+            },
+            "path_params": {},
+            "query_params": {},
+            "body": {}
+          },
+          "response": {
+            "success": {
+              "status": 200,
+              "description": "released 为本次调用实际将 status 由 reserved 变为 released 的记录数（不包含此前已被惰性释放的记录）；幂等，重复调用返回 released=0",
+              "model": "dict（键集合与 entities.ReleaseExpiredResponse 完全一致：released）"
+            },
+            "errors": []
+          }
+        }
+      ]
+    },
+    "m1": {
+      "title": "「M1 学生身份确认」方案与接口设计",
+      "files": [
+        "docs/design-m1.md"
+      ],
+      "public_api": [
+        "src.m1.models.Student",
+        "src.m1.models.Session",
+        "src.m1.models.SessionResponse",
+        "src.m1.models.ErrorResponse",
+        "src.m1.models.InvalidSessionRequestError",
+        "src.m1.models.SessionForbiddenError",
+        "src.m1.service.SessionStore",
+        "src.m1.service.load_students(data_dir: str = \"data\") -> dict[str, dict[str, str]]",
+        "src.m1.service.find_student(student_id: str, *, data_dir: str = \"data\") -> src.m1.models.Student | None",
+        "src.m1.service.login_student(student_id: str | None, name: str | None, *, data_dir: str = \"data\", session_store: src.m1.service.SessionStore | None = None) -> dict[str, str]",
+        "src.m1.service.authenticate_session(sid: str | None, *, session_store: src.m1.service.SessionStore | None = None) -> src.m1.models.Student | None",
+        "src.m1.service.authenticate_cookie(cookie_header: str | None, *, session_store: src.m1.service.SessionStore | None = None) -> src.m1.models.Student | None",
+        "src.m1.service.error_response(status: int, message: str) -> tuple[int, dict[str, str], dict[str, str]]",
+        "src.m1.service.session_success_response(student_id: str, name: str, sid: str) -> tuple[int, dict[str, str], dict[str, str]]",
+        "src.m1.service.reset_default_session_store() -> None",
+        "src.api.m1.handle_request(method: str, path: str, *, body: dict | None = None, cookie_header: str | None = None, data_dir: str = \"data\", session_store: src.m1.service.SessionStore | None = None, now: datetime.datetime | None = None) -> tuple[int, dict, dict[str, str]]"
+      ],
+      "endpoints": [
+        {
+          "id": "M1-POST-SESSION",
+          "method": "POST",
+          "path": "/api/session",
+          "success_status": 200,
+          "error_statuses": [
+            400,
+            403
+          ],
+          "request": {
+            "contentType": "application/json",
+            "body": {
+              "studentId": {
+                "type": "string",
+                "required": true,
+                "description": "白名单学号；缺失、非字符串或空字符串返回 400"
+              },
+              "name": {
+                "type": "string",
+                "required": true,
+                "description": "与 data/students.json 中 studentId 对应的姓名；缺失、非字符串或空字符串返回 400"
+              }
+            }
+          },
+          "response": {
+            "200": {
+              "entity": "SessionResponse",
+              "fields": [
+                "studentId",
+                "name"
+              ],
+              "description": "响应体顶层回显请求中的 studentId 与 name；同时通过 Set-Cookie 写入 sid=<token>"
+            },
+            "400": {
+              "entity": "ErrorResponse",
+              "fields": [
+                "error"
+              ],
+              "description": "参数缺失或类型非法；不创建会话、不设置有效 sid"
+            },
+            "403": {
+              "entity": "ErrorResponse",
+              "fields": [
+                "error"
+              ],
+              "description": "学号不在白名单或姓名不匹配；不创建会话、不设置有效 sid"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

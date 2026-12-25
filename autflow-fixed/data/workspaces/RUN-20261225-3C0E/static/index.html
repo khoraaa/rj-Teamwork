@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>教室预约</title>
+<style>
+  :root { --bg:#f5f7fa; --card:#fff; --line:#e3e8ef; --text:#1f2933; --muted:#6b7785; --primary:#2563eb; --primary-dark:#1d4ed8; --danger:#dc2626; --ok:#059669; --warn:#b45309; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; background:var(--bg); color:var(--text); line-height:1.5; }
+  header { background:var(--card); border-bottom:1px solid var(--line); padding:14px 20px; display:flex; align-items:center; gap:16px; flex-wrap:wrap; }
+  header h1 { font-size:18px; margin:0; }
+  header .who { color:var(--muted); font-size:14px; }
+  header .spacer { flex:1; }
+  main { max-width:1080px; margin:0 auto; padding:20px; display:grid; gap:20px; }
+  section.card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:18px; }
+  section.card h2 { font-size:15px; margin:0 0 12px; color:var(--muted); font-weight:600; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:flex-end; }
+  label.field { display:flex; flex-direction:column; gap:4px; font-size:13px; color:var(--muted); }
+  input, select, textarea { font:inherit; padding:7px 10px; border:1px solid var(--line); border-radius:6px; background:#fff; color:var(--text); min-width:140px; }
+  textarea { min-height:64px; resize:vertical; }
+  input:focus, select:focus, textarea:focus { outline:2px solid #bfdbfe; border-color:var(--primary); }
+  button { font:inherit; padding:8px 14px; border-radius:6px; border:1px solid var(--primary); background:var(--primary); color:#fff; cursor:pointer; }
+  button:hover { background:var(--primary-dark); }
+  button.ghost { background:#fff; color:var(--primary); }
+  button.danger { background:#fff; color:var(--danger); border-color:var(--danger); }
+  button.ok { background:#fff; color:var(--ok); border-color:var(--ok); }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  th,td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--line); }
+  th { color:var(--muted); font-weight:600; font-size:13px; }
+  tr:last-child td { border-bottom:none; }
+  .badge { display:inline-block; padding:1px 8px; border-radius:999px; font-size:12px; border:1px solid transparent; }
+  .badge.reserved { background:#eff6ff; color:var(--primary); border-color:#bfdbfe; }
+  .badge.checked_in { background:#fffbeb; color:var(--warn); border-color:#fde68a; }
+  .badge.canceled { background:#fef2f2; color:var(--danger); border-color:#fecaca; }
+  .badge.released { background:#ecfdf5; color:var(--ok); border-color:#a7f3d0; }
+  .badge.expired { background:#f3f4f6; color:var(--muted); border-color:#e5e7eb; }
+  .msg { font-size:13px; margin-top:10px; min-height:18px; }
+  .msg.error { color:var(--danger); }
+  .msg.ok { color:var(--ok); }
+  .muted { color:var(--muted); font-size:13px; }
+  .hidden { display:none !important; }
+  .grid-2 { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:14px; }
+  .detail { margin-top:12px; padding:12px; border:1px dashed var(--line); border-radius:8px; font-size:13px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>教室预约系统</h1>
+  <span class="who" id="whoami">未登录</span>
+  <span class="spacer"></span>
+  <button class="ghost hidden" id="btnLogout" type="button">退出登录</button>
+</header>
+
+<main>
+  <section class="card" id="loginCard">
+    <h2>学生登录</h2>
+    <div class="row">
+      <label class="field">学号<input id="loginStudentId" type="text" placeholder="例如 2025001" autocomplete="off"></label>
+      <label class="field">姓名<input id="loginName" type="text" placeholder="例如 张三" autocomplete="off"></label>
+      <button id="btnLogin" type="button">登录</button>
+    </div>
+    <div class="msg" id="loginMsg"></div>
+  </section>
+
+  <section class="card hidden" id="appCard">
+    <h2>查询空教室</h2>
+    <div class="row">
+      <label class="field">楼栋<input id="building" type="text" value="A"></label>
+      <label class="field">日期<input id="date" type="date"></label>
+      <label class="field">开始<input id="start" type="time" value="10:00"></label>
+      <label class="field">结束<input id="end" type="time" value="12:00"></label>
+      <button id="btnQuery" type="button">查询空教室</button>
+    </div>
+    <div class="msg" id="queryMsg"></div>
+    <div class="row" style="margin-top:10px">
+      <label class="field">可用教室<select id="roomSelect"></select></label>
+      <button class="ghost" id="btnRefreshRooms" type="button">刷新</button>
+    </div>
+  </section>
+
+  <section class="card hidden" id="bookCard">
+    <h2>创建预约</h2>
+    <div class="row">
+      <label class="field">教室<select id="roomSelect2"></select></label>
+      <label class="field">人数<input id="headcount" type="number" min="1" step="1" value="1"></label>
+      <label class="field">联系方式<input id="contact" type="text" placeholder="手机号或邮箱"></label>
+      <label class="field" style="flex:1;min-width:200px">用途<textarea id="purpose" placeholder="例如 小组讨论"></textarea></label>
+      <button id="btnCreate" type="button">创建预约</button>
+    </div>
+    <div class="msg" id="createMsg"></div>
+  </section>
+
+  <section class="card hidden" id="resCard">
+    <h2>我的预约</h2>
+    <div class="row">
+      <button class="ghost" id="btnRefreshRes" type="button">刷新我的预约</button>
+      <button class="ghost" id="btnRelease" type="button">释放超时预约</button>
+    </div>
+    <div class="msg" id="resMsg"></div>
+    <table>
+      <thead><tr><th>预约号</th><th>教室</th><th>日期</th><th>时段</th><th>状态</th><th>操作</th></tr></thead>
+      <tbody id="resBody"></tbody>
+    </table>
+    <div class="detail hidden" id="detailBox"></div>
+  </section>
+</main>
+
+<script>
+(function () {
+  var state = { rooms: [], user: null };
+  function $(id) { return document.getElementById(id); }
+  function msg(el, text, cls) { el.textContent = text || ""; el.className = "msg " + (cls || ""); }
+  function esc(value) {
+    return String(value == null ? "" : value).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c];
+    });
+  }
+  function statusText(s) {
+    return { reserved: "已预约", checked_in: "已签到", canceled: "已取消", released: "已释放", expired: "已过期" }[s] || s || "-";
+  }
+  function api(method, url, body) {
+    var opts = { method: method, credentials: "same-origin", headers: {} };
+    if (body !== undefined) { opts.headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(body); }
+    return fetch(url, opts).then(function (resp) {
+      return resp.text().then(function (text) {
+        var data = null;
+        try { data = text ? JSON.parse(text) : null; } catch (e) { data = text; }
+        if (!resp.ok) throw new Error((data && (data.error || data.message)) || ("请求失败 " + resp.status));
+        return data;
+      });
+    });
+  }
+  function login() {
+    var studentId = $("loginStudentId").value.trim();
+    var name = $("loginName").value.trim();
+    if (!studentId || !name) { msg($("loginMsg"), "请填写学号和姓名", "error"); return; }
+    msg($("loginMsg"), "登录中...", "");
+    api("POST", "/api/session", { studentId: studentId, name: name }).then(function (data) {
+      state.user = { studentId: (data && data.studentId) || studentId, name: (data && data.name) || name };
+      $("whoami").textContent = state.user.name + "（" + state.user.studentId + "）";
+      $("loginCard").classList.add("hidden");
+      $("btnLogout").classList.remove("hidden");
+      $("appCard").classList.remove("hidden");
+      $("bookCard").classList.remove("hidden");
+      $("resCard").classList.remove("hidden");
+      msg($("loginMsg"), "", "");
+      queryRooms();
+      loadReservations();
+    }).catch(function (err) { msg($("loginMsg"), err.message, "error"); });
+  }
+  function queryRooms() {
+    var q = "building=" + encodeURIComponent($("building").value.trim()) +
+      "&date=" + encodeURIComponent($("date").value) +
+      "&start=" + encodeURIComponent($("start").value) +
+      "&end=" + encodeURIComponent($("end").value);
+    msg($("queryMsg"), "查询中...", "");
+    api("GET", "/api/classrooms?" + q).then(function (data) {
+      state.rooms = Array.isArray(data) ? data : (data && data.classrooms) || [];
+      renderRooms();
+      msg($("queryMsg"), "找到 " + state.rooms.length + " 间空闲教室", state.rooms.length ? "ok" : "error");
+    }).catch(function (err) { msg($("queryMsg"), err.message, "error"); });
+  }
+  function renderRooms() {
+    var opts = state.rooms.map(function (r) {
+      return '<option value="' + esc(r.id) + '">' + esc(r.id) + '（容量 ' + esc(r.capacity) + '）</option>';
+    }).join("");
+    $("roomSelect").innerHTML = opts;
+    $("roomSelect2").innerHTML = opts;
+  }
+  function createBooking() {
+    var classroomId = $("roomSelect2").value;
+    var date = $("date").value;
+    var start = $("start").value;
+    var end = $("end").value;
+    var headcount = parseInt($("headcount").value, 10);
+    var contact = $("contact").value.trim();
+    var purpose = $("purpose").value.trim();
+    if (!classroomId) { msg($("createMsg"), "请先查询并选择空闲教室", "error"); return; }
+    if (!contact || !purpose) { msg($("createMsg"), "请填写联系方式和用途", "error"); return; }
+    if (isNaN(headcount) || headcount < 1) { msg($("createMsg"), "人数必须为正整数", "error"); return; }
+    msg($("createMsg"), "提交中...", "");
+    api("POST", "/api/reservations", {
+      classroomId: classroomId, date: date, start: start, end: end,
+      purpose: purpose, headcount: headcount, contact: contact
+    }).then(function (data) {
+      msg($("createMsg"), "预约成功" + (data && data.code ? "，签到码 " + data.code : ""), "ok");
+      loadReservations();
+    }).catch(function (err) { msg($("createMsg"), err.message, "error"); });
+  }
+  function loadReservations() {
+    api("GET", "/api/reservations/mine").then(function (data) {
+      var list = Array.isArray(data) ? data : (data && data.reservations) || [];
+      renderReservations(list);
+    }).catch(function (err) { msg($("resMsg"), err.message, "error"); });
+  }
+  function renderReservations(list) {
+    var body = $("resBody");
+    body.innerHTML = list.length ? list.map(function (r) {
+      var id = r.id || r.reservationId;
+      return "<tr><td>" + esc(id) + "</td><td>" + esc(r.classroomId || "-") + "</td><td>" + esc(r.date || "-") + "</td>" +
+        "<td>" + esc((r.start || "") + " - " + (r.end || "")) + "</td>" +
+        "<td><span class=\"badge " + esc(r.status) + "\">" + esc(statusText(r.status)) + "</span></td>" +
+        "<td><button class=\"ghost\" data-detail=\"" + esc(id) + "\" type=\"button\">详情</button> " +
+        "<button class=\"ok\" data-checkin=\"" + esc(id) + "\" type=\"button\">签到</button> " +
+        "<button class=\"danger\" data-cancel=\"" + esc(id) + "\" type=\"button\">取消</button></td></tr>";
+    }).join("") : '<tr><td colspan="6" class="muted">暂无预约</td></tr>';
+  }
+  function showDetail(id) {
+    api("GET", "/api/reservations/" + encodeURIComponent(id)).then(function (r) {
+      $("detailBox").classList.remove("hidden");
+      $("detailBox").innerHTML = "<b>预约详情</b><br>预约号：" + esc(r.id) + "<br>教室：" + esc(r.classroomId) +
+        "<br>日期：" + esc(r.date) + "<br>时段：" + esc((r.start || "") + " - " + (r.end || "")) +
+        "<br>用途：" + esc(r.purpose) + "<br>人数：" + esc(r.headcount) + "<br>联系方式：" + esc(r.contact) +
+        "<br>状态：" + esc(statusText(r.status)) + (r.code ? "<br>签到码：" + esc(r.code) : "");
+    }).catch(function (err) { msg($("resMsg"), err.message, "error"); });
+  }
+  function cancelReservation(id) {
+    if (!window.confirm("确认取消预约 " + id + "？")) return;
+    api("POST", "/api/reservations/" + encodeURIComponent(id) + "/cancel").then(function () {
+      msg($("resMsg"), "已取消预约", "ok"); loadReservations();
+    }).catch(function (err) { msg($("resMsg"), err.message, "error"); });
+  }
+  function checkin(id) {
+    var code = window.prompt("请输入 6 位签到码");
+    if (!code) return;
+    api("POST", "/api/reservations/" + encodeURIComponent(id) + "/checkin", { code: code }).then(function () {
+      msg($("resMsg"), "签到成功", "ok"); loadReservations();
+    }).catch(function (err) { msg($("resMsg"), err.message, "error"); });
+  }
+  function releaseExpired() {
+    api("POST", "/api/maintenance/release-expired").then(function (data) {
+      msg($("resMsg"), "本次释放 " + ((data && data.released) || 0) + " 条超时预约", "ok"); loadReservations();
+    }).catch(function (err) { msg($("resMsg"), err.message, "error"); });
+  }
+  function logout() {
+    api("DELETE", "/api/session").catch(function () {}).then(function () {
+      state.user = null; state.rooms = [];
+      $("loginCard").classList.remove("hidden"); $("btnLogout").classList.add("hidden");
+      $("appCard").classList.add("hidden"); $("bookCard").classList.add("hidden"); $("resCard").classList.add("hidden");
+      $("whoami").textContent = "未登录";
+    });
+  }
+  function defaults() {
+    var d = new Date(Date.now() + 24 * 3600 * 1000);
+    var y = d.getFullYear(), m = String(d.getMonth() + 1).padStart(2, "0"), day = String(d.getDate()).padStart(2, "0");
+    $("date").value = y + "-" + m + "-" + day;
+  }
+  $("btnLogin").addEventListener("click", login);
+  $("btnLogout").addEventListener("click", logout);
+  $("btnQuery").addEventListener("click", queryRooms);
+  $("btnRefreshRooms").addEventListener("click", queryRooms);
+  $("btnCreate").addEventListener("click", createBooking);
+  $("btnRefreshRes").addEventListener("click", loadReservations);
+  $("btnRelease").addEventListener("click", releaseExpired);
+  $("resBody").addEventListener("click", function (ev) {
+    var t = ev.target; if (!t || !t.getAttribute) return;
+    var id = t.getAttribute("data-detail"); if (id != null) { showDetail(id); return; }
+    id = t.getAttribute("data-cancel"); if (id != null) { cancelReservation(id); return; }
+    id = t.getAttribute("data-checkin"); if (id != null) { checkin(id); return; }
+  });
+  $("loginName").addEventListener("keydown", function (ev) { if (ev.key === "Enter") login(); });
+  $("loginStudentId").addEventListener("keydown", function (ev) { if (ev.key === "Enter") login(); });
+  defaults();
+})();
+</script>
+</body>
+</html>
