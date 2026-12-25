@@ -1,4 +1,4 @@
-﻿"""G · 真实 SDD 全流程验收：《闲贝校园》软件设计规格说明书 → 任务清单 → 工作流 → 跑完。
+"""G · 真实 SDD 全流程验收：《闲贝校园》软件设计规格说明书 → 任务清单 → 工作流 → 跑完。
 
 用的是真实的《软件设计规格说明书（SDD）》原文（`tools/fixtures/xianbei-sdd.md`，
 13KB、10 章、8 个模块的划分表、F1~F6 功能点、非功能表、"范围外"清单），验证这条链路：
@@ -6,7 +6,8 @@
   1. 导入：模块划分表读出 M1~M8（含依赖列）、F1~F6 挂到模块验收、
      非功能表与"不做"清单进全局约束；
   2. 存规格：模块依赖不丢；
-  3. 分解：每个模块 设计/实现/测试/评审，每条任务都有 做什么 / 怎么做 / 落点文件 / 子步骤 / 验收，
+  3. 分解：每个模块 设计/实现/测试/评审，每条任务都有 做什么 / 怎么做 / 落点或步骤 / 验收；
+     实现类以完整文件为交付单元，不拆子步骤，设计和测试任务拆子步骤；
      模块依赖落成任务先后关系且不成环；
   4. 编排：任务清单 → 通过校验的 DAG，节点带任务内容；
   5. 跑完：每个执行过的节点都有执行说明 / 产出内容 / 日志，
@@ -154,13 +155,21 @@ def main():
                 if not {"implementation", "verification", "review"} <= set(kinds)]
         check(not thin, "每个模块都有 实现/测试/评审（缺：%s）" % (thin or "无"))
         missing = [t["id"] for t in tasks
-                   if not (t.get("what") and t.get("how") and (t.get("files") or t.get("steps")))]
-        check(not missing, "每条任务都有 做什么 / 怎么做 / 落点或步骤（缺：%s）" % (missing[:3] or "无"))
-        no_steps = [t["id"] for t in tasks if len(t.get("steps") or []) < 2]
-        check(not no_steps, "每条任务至少 2 个子步骤（缺：%s）" % (no_steps[:3] or "无"))
-        rich = [s for t in tasks if t.get("kind") == "implementation"
+                   if not (t.get("what") and t.get("how")
+                           and (t.get("files") or t.get("steps") or t.get("kind") == "review"))]
+        check(not missing, "每条任务都有 做什么 / 怎么做 / 落点或步骤（评审例外；缺：%s）"
+              % (missing[:3] or "无"))
+        impls = [t for t in tasks if t.get("kind") == "implementation"]
+        check(bool(impls) and all(t.get("files") and not (t.get("steps") or []) for t in impls),
+              "实现任务以完整文件为交付单元，不拆子步骤")
+        no_steps = [t["id"] for t in tasks
+                    if (t.get("kind") == "design"
+                        or (t.get("kind") == "verification" and t.get("part") == "testgen"))
+                    and len(t.get("steps") or []) < 2]
+        check(not no_steps, "设计与测试生成任务至少 2 个子步骤（缺：%s）" % (no_steps[:3] or "无"))
+        rich = [s for t in tasks if t.get("kind") == "verification"
                 for s in (t.get("steps") or []) if s.get("file") and s.get("symbols") and s.get("assertion")]
-        check(bool(rich), "实现类子步骤带 落点文件 / 产出符号 / 验收断言（%d 条）" % len(rich))
+        check(bool(rich), "测试类子步骤带 落点文件 / 产出符号 / 验收断言（%d 条）" % len(rich))
         stray = [(t["id"], s.get("file")) for t in tasks for s in (t.get("steps") or [])
                  if s.get("file") and s["file"] not in (t.get("files") or [])]
         check(not stray, "子步骤的落点文件都在任务的 files 里（越界：%s）" % (stray[:2] or "无"))

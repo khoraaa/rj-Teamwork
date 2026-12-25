@@ -249,6 +249,18 @@ def main():
     check("assert 404 == 200" in evidence3,
           "流程性错误不会覆盖原始测试失败现场")
     check("继续修复" in evidence3, "保留原始现场时仍带上人工要求")
+    # 6b-2) 失败现场很长时，人工要求不能被 4000 字截断整段丢掉
+    huge_impl = dict(retry_impl)
+    huge_impl["message"] = "无法归因的测试失败：" + ("现场" * 1500)
+    huge_impl["output"] = {"artifact": "test-v1", "passed": 0, "failed": 1,
+                           "summary": "测试失败：" + ("输出" * 1500)}
+    huge_impl.pop("rework_context", None)
+    huge_impl.pop("rework_history", None)
+    evidence4 = engine._retry_evidence(huge_impl, "把第 305 行的条件改成无条件检查")
+    check(evidence4.startswith("人工本次要求"),
+          "长失败现场下人工要求仍排在证据最前面")
+    check("第 305 行的条件改成无条件检查" in evidence4,
+          "长失败现场不会把人工要求截断掉")
 
     # 6c) 人工明确要求“回到编码环节”时，必须退回编码节点，而不是在测试节点上原样重跑
     rb = S.Engine()

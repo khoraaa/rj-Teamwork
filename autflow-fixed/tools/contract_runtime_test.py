@@ -108,15 +108,38 @@ class ContractRuntimeTest(unittest.TestCase):
         self.assertTrue(tasks["T4"]["test_scope"]["may_import_app"])
         self.assertEqual("T3", self.contract["integration"]["assembly_task_id"])
 
-    def test_scoped_task_carries_module_public_api(self):
+    def test_scoped_task_does_not_inject_guessed_public_api(self):
         task = dict(self.workflow["tasks"][1])
         ctask = contract.task_for_node(
             self.contract, {"task_id": "T2"}, task)
         scoped = contract.scoped_task(task, self.contract, ctask)
         self.assertEqual("M1", scoped["module_id"])
         self.assertEqual("backend", scoped["module_kind"])
-        self.assertIn("register_routes(app, db_path=None)",
-                      scoped["public_api"])
+        # 契约不再假定 Flask；公开入口由设计文档与实际代码共同确定。
+        self.assertEqual([], scoped["public_api"])
+
+    def test_http_acceptance_is_verified_by_integration_task(self):
+        workflow = json.loads(json.dumps(self.workflow))
+        task = workflow["tasks"][1]
+        task["acceptance"] = [
+            "合法预约 POST /api/a 返回 201，状态为 active。；验证：POST /api/a 断言 201。"
+        ]
+        task["acceptance_sources"] = ["/M1/acceptance/2"]
+        workflow["tasks"][0]["acceptance"] = [
+            "合法预约 POST /api/a 返回 201。；验证：POST /api/a 断言 201。"
+        ]
+        data = contract.generate_contract(workflow, freeze=True)
+        ac = next(item for item in data["acceptance"]
+                  if "合法预约" in str(item.get("statement") or ""))
+        self.assertEqual("module", ac["level"])
+        self.assertTrue(ac["requires_app_entry"])
+        self.assertEqual("T4", ac["verified_by_task_id"])
+        self.assertEqual(["tests/test_integration.py"], ac["test_files"])
+        self.assertEqual([], contract.validate_contract(data, workflow))
+        tasks = {item["task_id"]: item for item in data["tasks"]}
+        self.assertNotIn(ac["acceptance_id"], tasks["T2"]["acceptance_ids"])
+        self.assertIn(ac["acceptance_id"], tasks["T4"]["acceptance_ids"])
+        self.assertTrue(any("MOD" in aid for aid in tasks["T2"]["acceptance_ids"]))
 
     def test_prepare_contract_writes_workspace_file(self):
         old_dir = server.WORKSPACES_DIR
@@ -229,6 +252,30 @@ class ContractRuntimeTest(unittest.TestCase):
             self.workspace, ["tests/test_a.py"], self.contract, ctask)
         self.assertTrue(any("禁止启动服务进程" in item for item in problems))
 
+    def test_module_test_may_run_non_server_subprocess(self):
+        with open(os.path.join(self.workspace, "tests", "test_a.py"), "w",
+                  encoding="utf-8") as fh:
+            fh.write("import subprocess\n\n"
+                     "def test_ls():\n"
+                     "    subprocess.run(['ls', 'data'])\n")
+        ctask = contract.task_for_node(
+            self.contract, {"task_id": "T2"}, self.workflow["tasks"][1])
+        problems = contract.scope_problems(
+            self.workspace, ["tests/test_a.py"], self.contract, ctask)
+        self.assertFalse(any("禁止启动服务进程" in item for item in problems), problems)
+
+    def test_module_test_blocks_server_via_sys_executable(self):
+        with open(os.path.join(self.workspace, "tests", "test_a.py"), "w",
+                  encoding="utf-8") as fh:
+            fh.write("import subprocess, sys\n\n"
+                     "def test_boot():\n"
+                     "    subprocess.run([sys.executable, '-m', 'src.app'])\n")
+        ctask = contract.task_for_node(
+            self.contract, {"task_id": "T2"}, self.workflow["tasks"][1])
+        problems = contract.scope_problems(
+            self.workspace, ["tests/test_a.py"], self.contract, ctask)
+        self.assertTrue(any("禁止启动服务进程" in item for item in problems), problems)
+
     def test_stale_report_without_provenance_is_rejected(self):
         self.assertFalse(contract.fresh_report(
             {"failure_signature": "old"}, "RUN-1", "N1", 1))
@@ -282,6 +329,25 @@ class ContractRuntimeTest(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("契约校验未通过", message)
         self.assertEqual("IDLE", engine.run["status"])
+
+    def test_positive_ui_constraint_requires_ui_at_decomposition(self):
+        api_only = {
+            "body": "这次不做：桌面端界面及 Chrome 1366×768 适配验收；允许减少非核心展示页面。",
+            "constraints": [],
+        }
+        self.assertFalse(contract.requires_ui(api_only, [], []))
+        with_ui = {
+            "body": api_only["body"],
+            "constraints": [
+                "C7：提供学生端网页入口，页面可完成登录、查询、预约、查看与签到。"
+            ],
+        }
+        self.assertTrue(contract.requires_ui(with_ui, [], []))
+        negative = {
+            "body": api_only["body"],
+            "constraints": ["C7：不提供学生端页面。"],
+        }
+        self.assertFalse(contract.requires_ui(negative, [], []))
 
 
 if __name__ == "__main__":

@@ -26,6 +26,11 @@ import time
 import urllib.error
 import urllib.request
 
+try:
+    import contract as _contract_mod
+except Exception:  # pragma: no cover
+    _contract_mod = None
+
 # 直接指向当前解释器：Windows 上 `python` 常被 Store 别名挡住（exit 9009）
 PYTHON = ('"%s"' % sys.executable) if " " in sys.executable else sys.executable
 
@@ -61,7 +66,10 @@ def _strip_control_tags(text):
         if line.strip() and not cleaned.strip():
             continue
         out.append(cleaned)
-    return "\n".join(out)
+    # Keep the file's trailing newline: splitlines()/join() silently removes it,
+    # which makes a later edit_file with an old_text ending in "\n" fail.
+    suffix = "\n" if text.endswith("\n") else ""
+    return "\n".join(out) + suffix
 
 
 def _test_source_path(path):
@@ -280,7 +288,7 @@ class Workspace:
         if not os.path.isdir(target):
             return out
         for dirpath, dirnames, filenames in os.walk(target):
-            dirnames[:] = [d for d in dirnames if d not in (".git", "__pycache__", "node_modules", ".venv")]
+            dirnames[:] = [d for d in dirnames if d not in (".git", "__pycache__", "node_modules", ".venv", ".autflow")]
             rel_dir = os.path.relpath(dirpath, self.root).replace("\\", "/")
             if rel_dir.count("/") >= depth:
                 dirnames[:] = []
@@ -326,7 +334,10 @@ class Workspace:
         cmd = (command or "").strip()
         if not cmd:
             raise ValueError("命令为空")
-        if len(cmd) > 400:
+        # 测试/实现 Agent 常用 `python -c "..."` 在隔离目录里构造夹具并调用
+        # 一个公开入口；带 JSON 的语句很容易超过 400 字符。这里是“命令长度”
+        # 护栏而不是安全边界（安全仍由白名单决定），留足正常调试空间。
+        if len(cmd) > 2000:
             raise ValueError("命令过长")
         # 允许用顶层 ";" 串联多条白名单命令（逐条校验后顺序执行，遇失败即停）；
         # 其余 shell 连接符（&&、||、|、重定向等）仍然禁止。
@@ -379,6 +390,11 @@ class Workspace:
                if not secret_re.search(k) and not k.upper().startswith("AUTFLOW_LLM")}
         env["PYTHONIOENCODING"] = "utf-8"
         env["PYTHONDONTWRITEBYTECODE"] = "1"
+        try:
+            import test_unit
+            test_unit._ensure_posix_bash(env)
+        except Exception:
+            pass
         # 模型自己的 pip/pytest 也要落在工作区 .venv 里，和测试执行用同一个解释器。
         if prog in ("pip", "pip3", "pytest"):
             try:
@@ -428,8 +444,27 @@ def parse_test_output(text):
     text = text or ""
     passed = total = 0
     found = False
+    # pytest 的汇总行可能同时含 passed / failed / errors（例如
+    # "48 passed, 19 errors in 1.53s"）：原先只认 passed+failed，会把
+    # 收集/夹具错误误判成“48/48 全过”，界面显示通过但退出码为 1。
+    # 先按汇总行统一收集三类计数，避免 errors 被静默丢掉。
+    if not found:
+        for line in reversed(text.splitlines()):
+            if " in " not in line:
+                continue
+            if not re.search(r"\d+ (?:passed|failed|errors?)\b", line):
+                continue
+            counts = {}
+            for num, kind in re.findall(r"(\d+) (passed|failed|errors?)\b", line):
+                key = "errors" if kind.startswith("error") else kind
+                counts[key] = counts.get(key, 0) + int(num)
+            if counts:
+                passed = counts.get("passed", 0)
+                total = passed + counts.get("failed", 0) + counts.get("errors", 0)
+                found = True
+                break
     m = re.search(r"(\d+) passed[^\d]*(\d+) failed", text)
-    if m:
+    if not found and m:
         passed, failed = int(m.group(1)), int(m.group(2))
         total = passed + failed
         found = True
@@ -442,6 +477,13 @@ def parse_test_output(text):
     # pytest 全部失败时摘要只有 "N failed"，仍属于明确的用例失败。
     if not found:
         m = re.search(r"(\d+) failed(?:\s|,|$)", text)
+        if m:
+            passed, total = 0, int(m.group(1))
+            found = True
+    # 只有 errors（收集/夹具错误）时也必须识别成失败，不能落到后面的
+    # “N passed”兜底分支或返回 found=False。
+    if not found:
+        m = re.search(r"(\d+) errors?(?:\s|,|$)", text)
         if m:
             passed, total = 0, int(m.group(1))
             found = True
@@ -559,6 +601,9 @@ def same_test_command(executed, detected):
     if a == b:
         return True
     al, bl = a.lower(), b.lower()
+    if "--collect-only" in al or "--collect-only" in bl or re.search(r"\bpytest\b[^\n]*\s--co(\s|$)", al) or re.search(r"\bpytest\b[^\n]*\s--co(\s|$)", bl):
+        # 只收集用例不代表运行过测试，不能作为通过证据。
+        return False
     if al.startswith("npm test") and bl.startswith("npm test"):
         return True
     ta, tb = _pytest_targets(a), _pytest_targets(b)
@@ -927,14 +972,44 @@ class ToolAgent:
             return "", ""
         hard = []
         warnings = []
+        try:
+            tree = ast.parse(str(content or ""), filename=normalized)
+            attr_problems = test_unit._missing_python_module_attributes(
+                self.ws.root,
+                os.path.join(self.ws.root, normalized),
+                tree)
+            internal_problems = test_unit.python_internal_call_problems(
+                normalized, content)
+            structure_problems = test_unit.python_test_file_structure_problems(
+                content, normalized)
+        except (OSError, SyntaxError, ValueError):
+            attr_problems = []
+            internal_problems = []
+            structure_problems = []
+        for problem in structure_problems[:4]:
+            hard.append("集成/回归测试隔离检查未通过：" + problem)
+        for problem in internal_problems[:4]:
+            hard.append("本模块内部调用接口不一致：" + problem)
+        for problem in attr_problems[:4]:
+            match = re.search(r"访问本地模块 ([^ ]+) 中不存在的名字", problem)
+            writable = bool(
+                match and self.allowed_files is not None
+                and match.group(1) in self.allowed_files)
+            (warnings if writable else hard).append(
+                "引用了模块中不存在的属性：" + problem)
         for issue in issues[:4]:
             module = issue.get("module") or ""
             module_file = issue.get("module_file") or ""
             missing = "、".join(issue.get("missing") or [])
             available = "、".join((issue.get("available") or [])[:20]) or "（无可静态读取的公开导出）"
-            message = ("从 %s 导入了不存在的名字：%s（该模块真实可用：%s）。"
-                       "请按真实导出名实现或调用，禁止臆造名字。"
-                       % (module, missing, available))
+            if issue.get("missing_module"):
+                message = ("导入了不存在的本地模块：%s。"
+                           "不要动态猜测模块名；请改用本任务/现有源码真实存在且已声明的模块入口。"
+                           % module)
+            else:
+                message = ("从 %s 导入了不存在的名字：%s（该模块真实可用：%s）。"
+                           "请按真实导出名实现或调用，禁止臆造名字。"
+                           % (module, missing, available))
             writable = (self.allowed_files is not None
                         and module_file in self.allowed_files)
             if self.allowed_files is not None and not writable:
@@ -942,9 +1017,8 @@ class ToolAgent:
             else:
                 warnings.append(message)
         if hard:
-            return ("写入前接口检查未通过：%s。请改成该模块真实导出的名字；"
-                    "如果确需新符号，先在同一任务的实现步骤中补齐并保持接口一致。"
-                    % "；".join(hard[:3])), ""
+            return ("写入前接口检查未通过：%s。请先修正接口、签名或测试结构问题，"
+                    "再写入。" % "；".join(hard[:3])), ""
         if warnings:
             return "", ("写入前接口检查提醒（相关模块本次也可写，请同步保持接口一致）：%s"
                         % "；".join(warnings[:3]))
@@ -1154,6 +1228,8 @@ class ToolAgent:
             env = dict(os.environ)
             env.update({
                 "PORT": str(probe_port),
+                "APP_PORT": str(probe_port),
+                "APP_HOST": "127.0.0.1",
                 "NOTES_DB": os.path.join(temp, "notes.db"),
                 "AUTFLOW_DB": os.path.join(temp, "notes.db"),
                 "DATABASE_URL": "sqlite:///" + os.path.join(temp, "notes.db").replace("\\", "/"),
@@ -1403,14 +1479,41 @@ class ToolAgent:
             if declared and node.get("task_id"):
                 return "\n".join([
                     "你是 AutoFlow 的集成验收 Agent。此节点负责编写并运行集成/回归测试；"
-                    "若测试暴露实现或装配缺陷，可在 app/、src/ 做最小修复，但不得削弱测试断言来换取通过。",
+                    "只允许写任务声明的目标测试文件，不得修改 app/、src/、static/ 等实现文件；"
+                    "若测试暴露实现或装配缺陷，保留失败结果让平台回退到对应实现节点，"
+                    "不得削弱测试断言来换取通过。",
                     "任务声明的目标测试文件：%s。必须用 write_file 写出完整、可运行的测试"
                     "（pytest 或项目现有测试框架；规格是单文件标准库脚本时用 subprocess "
                     "启动 python <入口> 并走 HTTP 验证，不要假设 Flask/src 包），覆盖任务列出的每条验收条款。"
                     % "、".join(declared),
-                    "上述测试文件以及 app/、src/、static/ 下的实现文件都可以修改；"
-                    "测试失败时优先判断是实现缺失还是测试假设错误，修实现或按真实契约修正测试，"
+                    "测试失败时优先判断是实现缺失还是测试假设错误：测试自身的数据/接口假设错误可在本文件修正，"
+                    "但实现/装配缺陷不在本节点修，保留失败并指明具体文件与断言；按真实契约修正测试，"
                     "不得删除验收用例或把断言改成恒真。不要创建探针、临时文件，也不要写 def test_placeholder / assert True 这类空壳测试。",
+                    "启动与隔离必须遵循契约的 runtime：优先用 start_command 启动真实服务；"
+                    "Windows 上启动 start.sh 必须使用环境变量 AUTFLOW_POSIX_BASH 提供的 Git Bash 绝对路径，"
+                    "不要硬编码 bash（系统目录里的 bash 可能是未安装的 WSL 占位）；"
+                    "若要在进程内启动，只能调用契约/设计中明确声明的模块级工厂函数及其真实签名，"
+                    "禁止对 create_app(...) 的返回对象臆造 build_server/start 等未声明方法；"
+                    "临时数据目录优先用工厂参数或复制工作区后按 start_command 启动，避免写死数据路径。"
+                    "测试自己的接口假设写错时，修正测试文件，不要改产品去迎合臆造接口。",
+                    "隔离规则（强制）：集成测试的 Service/服务器 fixture 必须使用 function scope，"
+                    "每个会写数据的用例（预约/取消/签到/释放/重启/端到端流程）必须使用独立临时工作区和独立服务进程，"
+                    "禁止 module/session 级共享服务或共享可写数据库；全局只读检查也必须使用已启动的 service fixture，"
+                    "没有服务时不得访问 localhost，不得依赖 ss/netstat 等系统工具。",
+                    "隔离工作区必须复制完整项目（src/app + data + 启动脚本）到临时目录，"
+                    "并从该临时目录启动服务；禁止只复制 data/ 却把原项目根目录加入 PYTHONPATH/"
+                    "从原项目导入源码，否则实现按源码相对路径仍会读写原项目 data，造成用例间污染和假 409。",
+                    "时间与断言规则：签到测试使用同一基准时间 T 创建当天、位于签到窗口内的预约，"
+                    "并在窗口内签到，不得用 D+1 的预约在 T 时刻签到；只断言验收条款/探针明确要求的状态码、"
+                    "响应体字段和行为，不要断言未声明的实现细节（例如失败登录的 Set-Cookie 清理）；"
+                    "测试自己的数据或时间假设错了就改测试，不要改产品迎合错误假设。",
+                    "固定编号/固定值集合断言必须与验收原文一致：同时校验集合长度、首尾编号和关键元素，"
+                    "不要用错误的字符串模板凭空生成期望集合（例如把 A-110 生成成 A-1010）；"
+                    "不要把前一个用例留下的数据当成干净种子，写用例应基于每个用例独立工作区的初始 seed。",
+                    "进程清理必须跨平台：测试在 Windows 上运行时 os.killpg 不存在，禁止直接调用它；"
+                    "停止服务时要把整个进程树杀掉（Windows 用 taskkill /PID <pid> /T /F 或等价的递归终止，"
+                    "POSIX 才用 os.killpg/进程组），并等待监听端口释放；每个用例 teardown 必须真正结束服务，"
+                    "不能遗留固定端口 18765 的进程，否则下一个用例的 start 会失败或整套测试超时。",
                     "写完用 run_command 运行一次测试（优先工作区 .venv 下的 pytest），失败就修正后重跑；"
                     "通过后调用 finish，summary 说明测试命令、退出码和测试结果。",
                     "run_command 可用 ; 串联多条命令（逐条执行，遇失败即停），"
@@ -1422,6 +1525,19 @@ class ToolAgent:
                 "先查看工作区和已有测试，只运行一次最合适的集成/回归测试命令。",
                 "若测试失败，依据真实错误做最小修复并重跑；可以修改 app/、src/ 下的实现文件修复联调问题，"
                 "但不要为了通过而削弱测试；若测试通过，不要为了满足形式而写文件。",
+                "集成测试启动遵循契约 start_command；禁止对 create_app(...) 返回对象臆造 build_server/start "
+                "等未声明方法；测试自己的接口假设写错时先修正测试，不要改产品迎合臆造接口。",
+                "隔离规则（强制）：Service/服务器 fixture 必须 function scope，每个写用例使用独立临时工作区和独立服务进程，"
+                "禁止 module/session 级共享服务或共享可写数据库；不要依赖 ss/netstat 等系统工具。"
+                "测试函数不得同时声明 service fixture 又在函数内调用 _start_service 启动固定端口的新服务，"
+                "每个用例只使用一种服务启动方式；Windows 上启动 start.sh 必须使用环境变量 AUTFLOW_POSIX_BASH 提供的 Git Bash，不要硬编码 bash。"
+                "隔离工作区必须复制完整项目（src/app + data + 启动脚本）到临时目录，并从该临时目录启动服务；"
+                "禁止只复制 data/ 却把原项目根目录加入 PYTHONPATH/从原项目导入源码，否则服务仍会读写原项目 data，造成用例间污染。",
+                "时间与断言规则：签到测试用同一基准时间 T 创建当天窗口内的预约并在窗口内签到；"
+                "只断言验收条款/探针明确要求的行为，不要断言未声明的实现细节。",
+                "进程清理必须跨平台：测试在 Windows 上运行时 os.killpg 不存在，禁止直接调用它；"
+                "停止服务要杀掉整个进程树（Windows 用 taskkill /PID <pid> /T /F 或等价递归终止，"
+                "POSIX 才用 os.killpg/进程组）并等待端口释放，否则固定端口会泄漏、整套测试会超时。",
                 "运行结果已满足验收后立即调用 finish，summary 说明测试命令、退出码和测试结果；files 可为空。",
                 "run_command 可用 ; 串联多条命令（逐条执行，遇失败即停），"
                 "不要使用 &&、||、|、>、< 等 shell 串接符。",
@@ -1449,6 +1565,17 @@ class ToolAgent:
             "逐条执行遇失败即停；不要使用 &&、||、|、>、< 等 shell 串接符。",
             "3b. 修改已有文件时只做最小改动：保留现有公开函数、类、字段、常量名和函数签名，不要整套重写；"
             "若必须改公共接口，必须同时修改所有引用它的声明目标文件，并确认整个任务文件组能正常 import。",
+            "3d. 设计文档 public_api 中列出的每个入口都必须在本任务中实际实现并导出"
+            "（函数/类/异常/常量），名字和模块路径保持一致；不能省略、改名或只写内部等价物。"
+            "测试只会通过 design public_api 与 HTTP 契约调用；缺少任一入口，本轮实现就不算完成。",
+            "3e. 接口层（src/api/*.py 或 app/api/*.py）只能 import/调用设计 public_api 中"
+            "明确声明的服务函数；禁止猜测或自造 handle_*_request 等未声明的内部入口，"
+            "也不要假设未声明函数的返回形状（例如把 service 返回值当成 HTTP 状态/列表解包）。"
+            "若接口层需要新的服务入口或返回结构，先在实现计划中用已声明的 public_api 表达；"
+            "不要偷偷调用文档里没有的函数来绕过检查。",
+            "3f. 生成或修改静态前端页面时，页面调用每个写接口（POST/PUT/PATCH）必须提交"
+            "契约验收/探针示例中该接口的全部请求体字段：字段名、类型要一致，页面要有对应"
+            "输入或明确默认值并随请求发送；不能只提交部分字段，也不能依赖后端补默认值。",
             "4. 测试失败要自己改，最多迭代 %s 步。" % (self.settings.get("max_steps") or 14),
             "5. 结束时调用 finish，files 里列出真正写过的文件；"
             "若跑过测试且已全部通过、确实无需修改，也可直接 finish，并在 summary 里写明测试命令与结果。",
@@ -1492,6 +1619,17 @@ class ToolAgent:
                                               task.get("estimate") or 3)]
         if task.get("files"):
             lines.append("目标文件（本轮必须实际写入）：" + "、".join(task["files"]))
+        required_public = task.get("_required_public_api") or []
+        if required_public:
+            lines.extend([
+                "",
+                "## 必须落实的设计 public_api（缺一不可，签名逐字一致）",
+                "以下入口由设计文档声明，是本任务必须实际导出到模块顶层的精确点路径；"
+                "每一项都要存在且名字完全一致（函数/类/异常/常量均可）。"
+                "带函数签名的条目必须逐字落实参数名、默认值、关键字/仅位置参数和返回类型，"
+                "不能改名、省略参数或改变返回结构：",
+            ])
+            lines.extend("- " + str(item) for item in required_public)
         if task.get("step_target"):
             lines.append(
                 "本子步骤主目标：%s。优先只修改这个文件；同一任务的其他目标文件"
@@ -1543,7 +1681,14 @@ class ToolAgent:
                 + "；其他路径一律拒绝，禁止创建临时、探针、笔记文件。")
         if task.get("acceptance") and not step_mode:
             lines.append("验收标准：")
-            lines.extend("- " + str(a) for a in task["acceptance"][:8])
+            acceptance = list(task["acceptance"])
+            # 种子任务要从验收示例里提取固定数据（学号、姓名、教室、排课、
+            # 初始记录等），这些值可能分散在任意一条验收里；只展示前 8 条会
+            # 丢掉后置条款中的初始数据。普通任务仍保持原有条数上限。
+            if str(task.get("part") or "") == "seed":
+                lines.extend("- " + str(a) for a in acceptance)
+            else:
+                lines.extend("- " + str(a) for a in acceptance[:8])
         rework = ctx.get("rework") or {}
         rework_note = str(rework.get("note") or "").strip()
         target_text = "、".join(
@@ -1609,6 +1754,14 @@ class ToolAgent:
                     "如果根因无法确认、修复存在风险或验证仍失败，调用 finish 并设置 blocked=true，"
                     "说明原因；不要把未解决的返工报告为成功。",
                 ])
+        contract_text = ""
+        if _contract_mod is not None and ctx.get("contract"):
+            try:
+                contract_text = _contract_mod.prompt_summary(ctx.get("contract"))
+            except Exception:
+                contract_text = ""
+        if contract_text:
+            lines.extend(["", contract_text])
         lines.append("")
         lines.append("## 工作区现状")
         # 隐藏目录（.autflow/.pytest_cache/.git 等）的产物不占正文预算；
@@ -2481,7 +2634,13 @@ class ToolAgent:
         # 猜错 schema 会被格式门拦下并触发无意义重试。
         schema = node.get("out_schema") or "code-result-v1"
         payload = dict(base, artifact=schema)
-        if (finished or {}).get("blocked"):
+        blocked_finish = bool((finished or {}).get("blocked"))
+        # 验证/集成/评审节点即使模型主动标记 blocked，也必须先让执行器真实跑一次
+        # 测试命令：如果测试实际失败，这是产品/测试失败证据，应交给失败路由处理，
+        # 而不是丢掉证据直接变成 E-AGENT 转人工。只有测试通过或无法建立测试时
+        # 才保留模型的 blocked 结论。
+        if blocked_finish and not (
+                self.run_tests and kind in ("verification", "integration", "review")):
             return {
                 "ok": False,
                 "output": dict(payload, notes=(finished or {}).get("notes") or ""),
@@ -2545,6 +2704,20 @@ class ToolAgent:
                 return {"ok": False, "output": payload,
                         "error": {"code": "E-TEST-FAIL",
                                   "reason": "通过 %d/%d 条测试" % (passed, total)}}
+
+        if blocked_finish:
+            return {
+                "ok": False,
+                "output": dict(payload, notes=(finished or {}).get("notes") or ""),
+                "error": {
+                    "code": "E-AGENT",
+                    "reason": (
+                        "返工未能安全完成，已请求人工处理：%s"
+                        % ((finished or {}).get("notes") or
+                           (finished or {}).get("summary") or "原因未说明")
+                    ),
+                },
+            }
 
         if schema == "scan-v1":
             # 安全扫描不编分数：真的扫一遍工作区里的危险写法

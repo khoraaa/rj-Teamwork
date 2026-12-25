@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python
+#!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """对运行中的原型做一次端到端冒烟测试（不依赖第三方库）。
 
@@ -8,6 +8,7 @@
 A. 顺利模式（qa_mode=pass）跑完整条链路，直到手动审批后成功；
 B. 质量门模式（demo=true + qa_mode=auto，评分 72 < 80）必须在质量门处
    硬门终止：运行 FAILED、下游 CANCELLED、failure_reason 写清评分与阈值。
+   默认模板的质量门阈值是 60，冒烟会把 N5 临时改成 80 再验证硬门。
 """
 import json
 import sys
@@ -23,11 +24,11 @@ BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8010"
 SPEED = 4
 
 
-def call(path, body=None):
+def call(path, body=None, method=None):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(BASE + path, data=data,
                                  headers={"Content-Type": "application/json"},
-                                 method="POST" if data else "GET")
+                                 method=method or ("POST" if data else "GET"))
     with urllib.request.urlopen(req, timeout=10) as r:
         return json.loads(r.read().decode())
 
@@ -36,9 +37,13 @@ def state():
     return call("/api/state")
 
 
-def run_to_end(qa_mode, demo, approve=True, timeout=120):
+def run_to_end(qa_mode, demo, approve=True, timeout=120, workflow_id=None):
     call("/api/run/reset", {})
-    r = call("/api/run/start", {"speed": SPEED, "demo": demo, "qa_mode": qa_mode})
+    if workflow_id:
+        r = call("/api/workflows/%s/runs" % workflow_id,
+                 {"speed": SPEED, "demo": demo, "qa_mode": qa_mode})
+    else:
+        r = call("/api/run/start", {"speed": SPEED, "demo": demo, "qa_mode": qa_mode})
     assert r["ok"], r
     seen, t0, approved = {}, time.time(), False
     while time.time() - t0 < timeout:
@@ -94,7 +99,14 @@ def main():
     check(len(s["events"]) > 20, "事件流已记录（%d 条）" % len(s["events"]))
 
     print("\n→ 冒烟 B：质量门 72 分必须硬门终止（qa_mode=auto, demo=true）")
-    s, seen = run_to_end("auto", True, approve=False)
+    editor = call("/api/editor")
+    wf_id = editor["workflow_id"]
+    definition = editor["draft"]["definition"]
+    gate = next(n for n in definition["nodes"] if n["id"] == "N5")
+    gate["expression"] = "qa_score >= 80"
+    saved = call("/api/workflows/%s" % wf_id, {"definition": definition}, method="PUT")
+    assert saved.get("ok"), saved
+    s, seen = run_to_end("auto", True, approve=False, workflow_id=wf_id)
     by = {n["id"]: n for n in s["nodes"]}
     print("\n=== 断言 B：质量门失败即终止 ===")
     check(s["run"]["status"] == "FAILED", "运行最终失败")

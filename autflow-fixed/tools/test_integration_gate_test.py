@@ -64,6 +64,14 @@ class SameTestCommandTest(unittest.TestCase):
             "python -m pytest tests/test_a.py -q",
             "pytest tests/test_a.py"))
 
+    def test_collect_only_is_not_real_test_run(self):
+        self.assertFalse(tool_agent.same_test_command(
+            "python -m pytest -q --collect-only",
+            "python -m pytest -q"))
+        self.assertFalse(tool_agent.same_test_command(
+            "pytest --co tests/test_a.py",
+            "python -m pytest tests/test_a.py -q"))
+
     def test_other_runners(self):
         self.assertTrue(tool_agent.same_test_command(
             "npm test", "npm test --silent"))

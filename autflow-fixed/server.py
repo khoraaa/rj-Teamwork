@@ -44,7 +44,17 @@ from urllib.parse import parse_qs, unquote, urlparse
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 # 数据目录可用环境变量覆盖，便于测试与多实例隔离；默认仍是项目内 data/
-DATA_DIR = os.environ.get("AUTFLOW_DATA_DIR") or os.path.join(BASE_DIR, "data")
+# 安全兜底：测试进程若忘记设置 AUTFLOW_DATA_DIR，绝不能读写真实 data/run_state.json。
+_RUNNING_UNDER_TESTS = (
+    "unittest" in sys.modules
+    or "pytest" in sys.modules
+    or bool(os.environ.get("PYTEST_CURRENT_TEST"))
+)
+if not os.environ.get("AUTFLOW_DATA_DIR") and _RUNNING_UNDER_TESTS:
+    DATA_DIR = tempfile.mkdtemp(prefix="autflow-test-data-")
+    os.environ["AUTFLOW_DATA_DIR"] = DATA_DIR
+else:
+    DATA_DIR = os.environ.get("AUTFLOW_DATA_DIR") or os.path.join(BASE_DIR, "data")
 STORE_PATH = os.path.join(DATA_DIR, "workflows.json")
 RUN_STATE_PATH = os.path.join(DATA_DIR, "run_state.json")
 SPEC_PATH = os.path.join(DATA_DIR, "specs.json")
@@ -56,10 +66,11 @@ PREVIEW_CACHE_DIR = os.path.join(DATA_DIR, "preview_cache")
 # 默认只跑模拟工作流。真实代码写盘/命令执行必须通过环境变量显式启用。
 LOCAL_CODE_EXECUTION_ENABLED = os.environ.get("AUTFLOW_ENABLE_LOCAL_CODE_EXECUTION") == "1"
 # 规范契约模式：strict=完整门禁；soft=生成并记录，但不阻断执行；off=不生成。
-# 默认 soft 优先保证流程能跑完；需要质量门时用 AUTOFLOW_CONTRACT_MODE=strict 恢复。
-CONTRACT_MODE = (os.environ.get("AUTFLOW_CONTRACT_MODE") or "soft").strip().lower()
+# 默认 strict：契约是唯一事实源，任务/写入/启动/测试门禁全部生效；
+# 仅调试时可显式设置 AUTOFLOW_CONTRACT_MODE=soft 或 off。
+CONTRACT_MODE = (os.environ.get("AUTFLOW_CONTRACT_MODE") or "strict").strip().lower()
 if CONTRACT_MODE not in ("strict", "soft", "off"):
-    CONTRACT_MODE = "soft"
+    CONTRACT_MODE = "strict"
 # 同一个审核节点连续退回达到这个次数就结束本次运行，避免"退回→重跑→再退回"无限循环
 MAX_APPROVAL_RETURNS = 3
 # 成果展示：后台运行的“在线试用”服务进程（run_id -> 进程、地址、日志）
@@ -67,13 +78,36 @@ _SERVICES = {}
 _SERVICES_LOCK = threading.Lock()
 
 
-def _deliverable_service_cmd(entry):
+def _python_entry_module(entry):
+    """包内 Python 入口的模块名；顶层脚本返回空串。"""
+    rel = str(entry or "").replace("\\", "/").strip().lstrip("./")
+    parts = rel.split("/")
+    if len(parts) < 2:
+        return ""
+    if parts[-1] not in ("app.py", "main.py", "server.py", "cli.py", "run.py", "__init__.py"):
+        return ""
+    parent = ".".join(p for p in parts[:-1] if p)
+    if not parent:
+        return ""
+    if parts[-1] == "__init__.py":
+        return parent
+    return parent + "." + parts[-1][:-3]
+
+
+def _python_entry_command(entry, python_exe=None):
+    """Python 入口命令：包内应用统一按模块启动，兼容 src/app.py 等装配入口。"""
+    python_exe = python_exe or sys.executable
+    module = _python_entry_module(entry)
+    if module:
+        return [python_exe, "-m", module], ""
+    return [python_exe, str(entry)], ""
+
+
+def _deliverable_service_cmd(entry, python_exe=None):
     """把交付入口映射成后台启动命令；返回 (cmd, error)。"""
     ext = os.path.splitext(entry)[1].lower()
     if ext == ".py":
-        if entry in ("app/server.py", "app/main.py", "app/__init__.py"):
-            return [sys.executable, "-m", entry[:-3].replace("/", ".")], ""
-        return [sys.executable, entry], ""
+        return _python_entry_command(entry, python_exe)
     if ext in (".js", ".mjs", ".cjs"):
         node = shutil.which("node")
         if not node:
@@ -166,6 +200,7 @@ NODE_FIELDS = ("id", "type", "name", "role", "deps", "status", "retry_count", "a
                "return_to", "return_count", "approval_history", "review_items", "rework",
                # 测试失败受控回退：只保存目标与运行轮次，不在 DAG 中增加反向边
                "rollback_to", "max_rollbacks", "rollback_count", "rollback_history",
+               "rollback_budget_floor",
                # 任务清单字段（由规格分解而来）：进快照后前端右栏才能显示验收条款与规格出处
                "task_id", "module", "spec_ref", "priority", "estimate", "acceptance",
                "acceptance_sources", "kind", "spec_revision", "spec_hash",
@@ -192,7 +227,9 @@ NODE_FIELDS = ("id", "type", "name", "role", "deps", "status", "retry_count", "a
                # 统一失败路由：本轮动作、原因码、归属与证据，成功时清空
                "failure_route",
                # 方案 B：评审降级——上游未全部成功时仍给静态结论，人工仍要拍板
-               "degraded_review", "runtime_verified")
+               "degraded_review", "runtime_verified",
+               # 项目契约确认门：快照/SSE/归档也要保留，否则前端识别不出契约审核节点
+               "contract_gate", "contract_version", "contract_hash", "contract_summary")
 
 
 # 任务分组：比"阶段"更细的一层，画布上同组节点用同色底框圈起来
@@ -715,6 +752,128 @@ TASK_ROLE_TO_AGENT = {
 }
 
 
+def _insert_contract_confirmation_gate(definition):
+    """在冻结契约后插入人工确认门，确保下游全部等待确认。
+
+    契约在规划时生成并冻结；PRD/验收/设计/测试/编码不得在人工确认前启动。
+    确认门放在 start 之后，所有原本从 start 出发的依赖改由确认门承担，
+    其余节点保持原有依赖关系。返回确认门节点 id，无法插入时返回空串。
+    """
+    nodes = definition.get("nodes") or []
+    edges = definition.get("edges") or []
+    contract = definition.get("project_contract")
+    if not contract:
+        return ""
+    start = next((n for n in nodes if n.get("type") == "start"), None)
+    if not start:
+        return ""
+    if any(n.get("contract_gate") for n in nodes):
+        return next(n["id"] for n in nodes if n.get("contract_gate"))
+    start_id = start["id"]
+    used = {n.get("id") for n in nodes}
+    seq = len(nodes) + 1
+    while ("N%d" % seq) in used:
+        seq += 1
+    gate_id = "N%d" % seq
+    gate = {
+        "id": gate_id,
+        "type": "approval",
+        "role": "human",
+        "name": "项目契约确认",
+        "deps": [start_id],
+        "max_retries": 0,
+        "part": "review",
+        "part_label": part_label("review"),
+        "contract_gate": True,
+        "contract_version": contract.get("contract_version"),
+        "contract_hash": definition.get("contract_hash") or "",
+        "review_items": [
+            "冻结契约的路由、方法、成功/错误状态码是否与规格一致",
+            "DTO 模型字段（exact/required）与数据库表列是否完整",
+            "下游 PRD、验收、设计、测试、编码只能引用该契约，不得自造路由/字段",
+            "契约确认后如规格变化，必须重新规划生成新契约并重新确认",
+        ],
+        "contract_summary": contract_mod.prompt_summary(contract, 3000),
+    }
+    nodes.append(gate)
+    for n in nodes:
+        if n is gate:
+            continue
+        deps = n.get("deps") or []
+        if start_id in deps:
+            n["deps"] = [gate_id if d == start_id else d for d in deps]
+    for e in edges:
+        if e.get("source") == start_id:
+            e["source"] = gate_id
+    edges.append({"source": start_id, "target": gate_id})
+    definition["nodes"] = nodes
+    definition["edges"] = edges
+    return gate_id
+
+
+def contract_gate_payload(node_id, run_id=""):
+    """返回契约确认节点的完整项目契约（只读）。
+
+    节点上的 contract_summary 只是 3000 字摘要；完整契约保存在运行定义
+    project_contract 中，旧运行还可回退到工作区 .autflow/contract.json。
+    """
+    node_id = (node_id or "").strip()
+    if not node_id:
+        return {"ok": False, "message": "缺少节点编号"}, 400
+    live = ENGINE.run if isinstance(ENGINE.run, dict) else {}
+    if run_id:
+        run_obj = live if live.get("run_id") == run_id else (ARCHIVE.get(run_id) or {})
+        if not run_obj:
+            return {"ok": False, "message": "运行记录不存在"}, 404
+    else:
+        run_obj = live
+    nodes = run_obj.get("nodes") or {}
+    if isinstance(nodes, dict):
+        node = nodes.get(node_id)
+    else:
+        node = next((n for n in nodes if isinstance(n, dict)
+                     and n.get("id") == node_id), None)
+    definition = run_obj.get("definition") if isinstance(run_obj, dict) else None
+    if not isinstance(definition, dict):
+        definition = {}
+    if not node:
+        wf = definition or (ENGINE.wf if isinstance(ENGINE.wf, dict) else {})
+        node = next((n for n in (wf.get("nodes") or []) if isinstance(n, dict)
+                     and n.get("id") == node_id), None)
+        if node and not definition:
+            definition = wf
+    if not node:
+        return {"ok": False, "message": "节点不存在"}, 404
+    is_gate = bool(node.get("contract_gate") or
+                   (node.get("type") == "approval"
+                    and node.get("name") == "项目契约确认"))
+    if not is_gate:
+        return {"ok": False, "message": "该节点不是项目契约确认节点"}, 400
+    contract = definition.get("project_contract")
+    effective_run_id = run_id or live.get("run_id") or ""
+    if not contract and effective_run_id:
+        ws = live.get("workspace") if live.get("run_id") == effective_run_id else ""
+        if not ws and _valid_run_id(effective_run_id):
+            ws = os.path.join(WORKSPACES_DIR, effective_run_id)
+        if ws and os.path.isdir(ws):
+            try:
+                contract = contract_mod.load_contract(ws)
+            except Exception:
+                contract = None
+    if not isinstance(contract, dict) or not contract:
+        return {"ok": False, "message": "该运行没有保存项目契约"}, 404
+    return {
+        "ok": True,
+        "node_id": node_id,
+        "run_id": effective_run_id,
+        "contract_version": node.get("contract_version")
+        or contract.get("contract_version"),
+        "contract_hash": node.get("contract_hash")
+        or definition.get("contract_hash") or contract.get("contract_hash") or "",
+        "contract": contract,
+    }, 200
+
+
 def plan_from_tasks(spec, tasks, template="default"):
     """任务清单 → 可执行 DAG（编排入口）。
 
@@ -853,7 +1012,10 @@ def plan_from_tasks(spec, tasks, template="default"):
             reviewed_verification_tasks.update(t["id"] for t in verification_tasks)
 
         for t in tasks:
-            if t.get("kind") != "verification":
+            # 冻结测试的生成任务只负责写测试、不执行测试；失败走生成修订或转人工，
+            # 不应被当成“测试代码失败”回退到前置骨架/编码任务。
+            # 集成联调节点直接依赖装配任务时，也要回落装配实现，而不是转人工。
+            if t.get("kind") not in ("verification", "integration") or t.get("testgen_only"):
                 continue
             # 第一阶段只支持“一个测试任务对应一个直接编码任务”。多上游场景不猜，
             # 留给工作流定义显式配置 rollback_to。
@@ -893,8 +1055,6 @@ def plan_from_tasks(spec, tasks, template="default"):
                         "，".join("%s 走 %s" % (k, v) for k, v in info["branch_map"].items())))
     if risk:
         trace.append("风险识别：命中 " + "、".join(risk) + "，追加安全评审")
-    trace.append("收尾：" + " → ".join(n["name"] for n in nodes[-3:]))
-    trace.append("共编排 %d 个节点 / %d 条边" % (len(nodes), len(edges)))
 
     title = spec.get("name") or "未命名规格"
     definition = {
@@ -913,17 +1073,40 @@ def plan_from_tasks(spec, tasks, template="default"):
         "nodes": nodes,
         "edges": edges,
     }
+    # 规划阶段就生成并冻结项目契约，后续设计与验收只能基于这份契约。
+    contract_errors = []
+    try:
+        project_contract = contract_mod.generate_contract(definition, freeze=True)
+        contract_errors = contract_mod.validate_contract(project_contract, definition)
+        if not contract_errors:
+            definition["project_contract"] = project_contract
+            definition["contract_hash"] = project_contract.get("contract_hash") or \
+                contract_mod.contract_fingerprint(project_contract)
+    except Exception as exc:
+        # 契约失败必须把错误带给调用方；调用方（规划/预览/启动）据此阻断保存。
+        contract_errors = ["契约生成失败：%s" % str(exc)[:300]]
+    if definition.get("project_contract"):
+        gate_id = _insert_contract_confirmation_gate(definition)
+        if gate_id:
+            trace.append("契约确认门：项目契约已冻结，人工确认前下游不启动")
+    else:
+        trace.append("契约校验未通过：%d 个问题，草稿不得保存或启动"
+                     % len(contract_errors))
+    tail_nodes = [n for n in nodes if not n.get("contract_gate")]
+    trace.append("收尾：" + " → ".join(n["name"] for n in tail_nodes[-3:]))
+    trace.append("共编排 %d 个节点 / %d 条边" % (len(nodes), len(edges)))
     return definition, {"trace": trace, "risk": risk, "tasks": len(tasks),
-                        "nodes": len(nodes), "edges": len(edges), "template": tpl["id"]}
+                        "nodes": len(nodes), "edges": len(edges), "template": tpl["id"],
+                        "contract_errors": contract_errors}
 
 
 # --------------------------------------------------------------------------
 # 运行归档：历史查看
 # --------------------------------------------------------------------------
 class RunArchive:
-    """保存已结束的运行快照，供历史回看（保留最近 20 次）。"""
+    """保存已结束的运行快照，供历史回看（保留最近 15 次）。"""
 
-    LIMIT = 20
+    LIMIT = 15
 
     def __init__(self, path):
         self.lock = threading.RLock()
@@ -1483,9 +1666,12 @@ SPECS = SpecStore()
 # --------------------------------------------------------------------------
 TASK_ROLE_RULES = (
     ("前端", ("前端", "页面", "界面", "交互", "组件", "样式", "小程序", "客户端", "表单")),
-    ("后端", ("接口", "服务", "数据库", "存储", "后端", "api", "并发", "幂等", "算法", "回调", "任务")),
+    ("后端", ("接口", "服务", "数据库", "存储", "后端", "api", "并发", "幂等", "算法", "回调", "任务",
+              "查询", "校验", "处理")),
     ("测试", ("测试", "用例", "回归", "压测")),
-    ("运维", ("部署", "监控", "运维", "容量", "扩容")),
+    # “容量”是业务参数（如教室容量），不是运维任务的充分条件；只有明确的
+    # 部署/运维语境才归到运维，否则查询、统计类模块会被错拆成 healthcheck 脚本。
+    ("运维", ("部署", "监控", "运维", "扩容", "上线", "发布", "值班", "容量规划", "容量评估")),
 )
 TASK_PRIORITY_ESTIMATE = {"P0": 5, "P1": 3, "P2": 2}
 TASK_DESIGN_WORDS = ("接口", "数据模型", "数据表", "流程", "架构", "算法", "协议",
@@ -1643,7 +1829,12 @@ def _impl_files(module, role, profile=None):
         return ["src/%s/view.js" % slug, "src/%s/style.css" % slug]
     if role == "运维":
         return ["deploy/%s.md" % slug, "src/%s/healthcheck.py" % py_slug]
-    return ["src/%s/service.py" % py_slug, "src/%s/models.py" % py_slug, "src/api/%s.py" % py_slug]
+    return ["src/%s/service.py" % py_slug, "src/%s/models.py" % py_slug]
+
+
+def _api_files(module):
+    """接口实现任务的文件落点；业务实现任务只负责 service/models。"""
+    return ["src/api/%s.py" % _python_slug(module)]
 
 
 def _impl_how(module, role, acceptance, profile=None):
@@ -2155,11 +2346,19 @@ ENDPOINT_RE = re.compile(r"\b(GET|POST|PUT|PATCH|DELETE)\s+(/api/[\w/{}\-.:]+)",
 TABLE_HEAD_RE = re.compile(r"^\*\*\s*([A-Za-z_][\w]*)\s+([^*]{1,20}?表)\s*\*\*", re.M)
 ENDPOINT_OWNER_ALIASES = {
     "auth": "认证 登录 用户", "login": "登录 认证 用户",
-    "users": "用户 账号", "items": "物品 商品",
-    "tasks": "任务", "audits": "审计 记录 日志",
-    "trades": "交易 订单", "messages": "消息 会话",
-    "reports": "举报 审核", "reviews": "评价 评审",
-    "health": "健康检查 基础支撑",
+    "session": "会话 登录 认证 身份", "logout": "登出 退出",
+    "users": "用户 账号", "profile": "资料 用户",
+    "items": "物品 商品", "tasks": "任务",
+    "audits": "审计 记录 日志", "trades": "交易 订单",
+    "messages": "消息 会话", "reports": "举报 审核",
+    "reviews": "评价 评审", "health": "健康 启动 服务",
+    "classrooms": "教室 空教室 房间", "rooms": "房间 教室",
+    "reservations": "预约 预订", "reservation": "预约 预订",
+    "bookings": "预约 预订", "booking": "预约 预订",
+    "mine": "我的 本人", "my": "我的 本人",
+    "cancel": "取消", "checkin": "签到 到场",
+    "maintenance": "维护 释放", "release": "释放 过期",
+    "expired": "过期 释放",
 }
 
 def _bigrams(text):
@@ -2194,7 +2393,7 @@ def _doc_profile(spec):
     sections = {}
     for level, head, lines in _doc_sections(body):
         sections[head] = "\n".join(lines)[:4000]
-    return {"endpoints": endpoints[:12], "tables": tables[:10], "sections": sections}
+    return {"endpoints": endpoints, "tables": tables[:10], "sections": sections}
 
 
 def _doc_sections(text):
@@ -2208,6 +2407,33 @@ def _doc_sections(text):
         elif cur is not None:
             cur[2].append(line)
     return out
+
+
+_ENDPOINT_ID_RE = re.compile(
+    r"^(?:\{[^{}\/]+\}|id[A-Za-z0-9_-]*|not[-_]?exist[-_]?id|\d+)$", re.I)
+_ENDPOINT_ACTION_TOKENS = {
+    "session", "login", "auth", "logout", "health", "maintenance",
+    "checkin", "cancel", "release",
+}
+
+
+def _endpoint_route_key(path):
+    """把文档里的具体 id 归一到同一个可比较路由键。"""
+    raw = str(path or "").strip().strip("`")
+    raw = raw.split("?", 1)[0].split("#", 1)[0].replace("\\", "/")
+    if not raw.startswith("/"):
+        return ""
+    raw = re.sub(r"/+", "/", raw)
+    trailing = len(raw) > 1 and raw.endswith("/")
+    parts = []
+    for segment in raw.strip("/").split("/"):
+        if not segment:
+            continue
+        parts.append("{id}" if _ENDPOINT_ID_RE.fullmatch(segment) else segment.lower())
+    result = "/" + "/".join(parts) if parts else "/"
+    if trailing and result != "/":
+        result += "/"
+    return result
 
 
 def _owner_of(label, modules):
@@ -2224,12 +2450,30 @@ def _owner_of(label, modules):
     return best if score >= 1 else None
 
 
-def _endpoint_owner_label(label, path):
-    """给英文 REST 路径补中文语义，避免 audits 被错误归到第一个模块。"""
+def _endpoint_owner_label(label, path, method=""):
+    """给英文 REST 路径补中文语义；参数位和动作语义必须参与归属判断。"""
     tokens = [part.lower() for part in re.split(r"[/{}_.:-]+", path or "") if part]
-    aliases = [ENDPOINT_OWNER_ALIASES[token]
-               for token in tokens if token in ENDPOINT_OWNER_ALIASES]
-    return " ".join([str(label or ""), str(path or "")] + aliases)
+    aliases = []
+    has_param = False
+    for token in tokens:
+        if token in ("api", "v1", "v2"):
+            continue
+        if _ENDPOINT_ID_RE.fullmatch(token):
+            has_param = True
+            continue
+        if token in ENDPOINT_OWNER_ALIASES:
+            aliases.append(ENDPOINT_OWNER_ALIASES[token])
+    verb = str(method or "").upper()
+    if verb == "GET" and has_param:
+        aliases.append("查看 详情 单条")
+    elif verb in ("POST", "PUT", "PATCH") and not has_param and not any(
+            token in _ENDPOINT_ACTION_TOKENS for token in tokens):
+        aliases.append("创建 新增")
+    elif verb == "DELETE":
+        aliases.append("删除")
+    if aliases:
+        return " ".join(aliases)
+    return str(label or "").strip()
 
 
 def _claim(label, modules, used):
@@ -2348,10 +2592,18 @@ def _deliverable_layout(ws_dir, files):
     # 需要按模块方式启动（python -m app.server），否则 app 包内的相对导入会失败。
     py_entry = ""
     for pref in ("main.py", "app.py", "cli.py", "run.py", "server.py",
+                 "src/app.py", "src/main.py", "src/server.py", "src/cli.py", "src/run.py",
                  "app/server.py", "app/main.py", "app/__init__.py"):
         if pref in fset and pref.endswith(".py"):
             py_entry = pref
             break
+    if not py_entry:
+        for rel in sorted(fset):
+            if (rel.count("/") == 1
+                    and rel.rsplit("/", 1)[1] in ("app.py", "main.py", "server.py")
+                    and rel.rsplit("/", 1)[0] not in ("tests", "test")):
+                py_entry = rel
+                break
     if not py_entry:
         for rel in py_files:
             try:
@@ -2397,14 +2649,17 @@ def _deliverable_layout(ws_dir, files):
         except OSError:
             readme_text = ""
 
+    start_script = pick(["start.sh", "run.sh", "scripts/start.sh", "scripts/run.sh"])
     commands = []
+    if start_script:
+        commands.append("./%s" % start_script if "/" not in start_script
+                        else "bash %s" % start_script)
     if web_entry:
         commands.append("在浏览器中直接打开 %s（或使用下方「在线预览」）" % web_entry)
     if py_entry:
-        if py_entry in ("app/server.py", "app/main.py", "app/__init__.py"):
-            commands.append("python -m %s" % py_entry[:-3].replace("/", "."))
-        else:
-            commands.append("python %s" % py_entry)
+        module = _python_entry_module(py_entry)
+        commands.append("python -m %s" % module if module
+                        else "python %s" % py_entry)
     if node_entry:
         commands.append("node %s" % node_entry)
     for name in ("start", "serve", "dev"):
@@ -2425,20 +2680,45 @@ def _deliverable_layout(ws_dir, files):
         kind, entry = "other", ""
     service_preview = False
     if entry and kind in ("python", "node"):
-        try:
-            with open(os.path.join(ws_dir, entry), encoding="utf-8", errors="ignore") as fh:
-                source = fh.read(200000)
-            service_preview = any(token in source for token in (
+        candidates = [entry]
+        if kind == "python":
+            base = os.path.dirname(entry)
+            for name in ("server.py", "app.py", "main.py", "wsgi.py", "asgi.py"):
+                rel = (base + "/" + name) if base else name
+                if rel in fset and rel not in candidates:
+                    candidates.append(rel)
+        for rel in candidates:
+            try:
+                with open(os.path.join(ws_dir, *rel.split("/")),
+                          encoding="utf-8", errors="ignore") as fh:
+                    source = fh.read(200000)
+            except OSError:
+                continue
+            if any(token in source for token in (
                 "serve_forever(", "HTTPServer", "ThreadingHTTPServer",
                 "Flask(", "FastAPI(", "uvicorn.run", "app.run(",
                 "http.createServer(", ".listen(",
-            ))
-        except OSError:
-            service_preview = False
+            )):
+                service_preview = True
+                break
+    api_only = False
+    if not web_entry and service_preview:
+        try:
+            with open(os.path.join(ws_dir, ".autflow", "contract.json"), encoding="utf-8") as fh:
+                contract = json.load(fh)
+            integration = contract.get("integration") if isinstance(contract, dict) else None
+        except (OSError, ValueError):
+            integration = None
+        if (isinstance(integration, dict)
+                and integration.get("browser_e2e") is False
+                and not integration.get("root_page")):
+            api_only = True
     return {
         "kind": kind, "entry": entry, "web_entry": web_entry,
         "python_entry": py_entry, "node_entry": node_entry,
+        "start_script": start_script,
         "service_preview": service_preview,
+        "api_only": api_only,
         "readme": readme, "readme_text": readme_text, "commands": commands,
     }
 
@@ -2719,6 +2999,7 @@ def _deliverable_manifest(run_id, ws_dir, run_obj, nodes):
         "node_entry": layout["node_entry"],
         "node_available": bool(shutil.which("node")),
         "service_preview": bool(layout.get("service_preview")),
+        "api_only": bool(layout.get("api_only")),
         "preview_url": preview_url,
         "download_url": "/api/runs/%s/download" % run_id,
         "execute_url": "/api/runs/%s/execute" % run_id,
@@ -3115,6 +3396,9 @@ _DSML_CONTROL_TAG = re.compile(
     r"</?(?:final_answer|final|br|parameter|function|tool_call|invoke)"
     r"(?:\s[^<>]*)?>", re.I)
 
+_CODE_WRAPPER_TAG = re.compile(
+    r"^\s*</?(?:code|pre)(?:\s[^<>]*)?>\s*$", re.I)
+
 
 def _strip_dsml_control_tags(code):
     """移除偶发漏进正文的 DSML 控制标签行；普通代码行保持原样。
@@ -3130,6 +3414,8 @@ def _strip_dsml_control_tags(code):
     out = []
     for line in code.splitlines():
         if any(token in line for token in drop_tokens):
+            continue
+        if _CODE_WRAPPER_TAG.match(line):
             continue
         cleaned = _DSML_CONTROL_TAG.sub("", line)
         if line.strip() and not cleaned.strip():
@@ -3607,6 +3893,33 @@ def _generate_step_code(task, step, target, ai_id=None, prior="", feedback="",
            "，只返回了思考内容、没有正文" if saw_reasoning else ""))
 
 
+def _spec_fixed_data_files(spec):
+    """规格正文/验收/约束里明确要求的固定数据文件。"""
+    texts = [spec.get("name") or "", spec.get("summary") or "",
+             spec.get("body") or ""]
+    texts.extend(str(item) for item in (spec.get("constraints") or []))
+    for module in (spec.get("modules") or []):
+        texts.append(str(module.get("goal") or ""))
+        texts.extend(str(item) for item in (module.get("acceptance") or []))
+    files = []
+    for text in texts:
+        for path in contract_mod.data_artifact_paths(text):
+            if path not in files:
+                files.append(path)
+    # 同一份固定数据在规格里可能既写 `data/students.json`，也在说明文字里
+    # 写简称 `students.json`。只创建 data/ 下的规范路径，不能把简写也当成
+    # 第二个目标文件；否则种子任务会生成两套内容，随后在根目录副本上
+    # 反复重写、触发 E-STALL，或让实现/测试读到不同的数据。
+    canonical = {path.rsplit("/", 1)[-1]: path for path in files
+                 if path.startswith("data/") and path.endswith(".json")}
+    result = []
+    for path in files:
+        if "/" not in path and path in canonical:
+            continue
+        result.append(path)
+    return result
+
+
 def decompose_spec(spec):
     """设计规格 → (tasks, trace, stats)：三级结构（阶段 → 任务 → 子步骤）。
 
@@ -3616,8 +3929,9 @@ def decompose_spec(spec):
       P3 测试：每个模块一条「单元测试与回归」，要求 pytest 用例矩阵
       P4 评审：每个模块一条「代码评审」，对照验收条款给结论（不拆子步骤）
       P5 交付：集成联调 + 交付清单，收所有分支
-    除 P4 外每条任务都带 what（做什么）/ how（怎么做）/ files（落在哪）/ steps（子步骤）；
-    P4 的 steps 恒为空列表——评审是一次性读码出结论，没有可逐段交付的代码，
+    子步骤归属：设计/测试任务拆子步骤；编码、交付、工程骨架与契约任务以完整文件为交付单元，
+    steps 为空；P4 评审是一次性读码出结论，steps 也为空。
+    每条任务都带 what（做什么）/ how（怎么做）/ files 或 steps / acceptance（验收）。
     `plan_from_tasks` 再把它们变成 DAG 节点。
     """
     modules = [dict(m) for m in (spec.get("modules") or [])]
@@ -3759,14 +4073,14 @@ def decompose_spec(spec):
                      % script_entry)
     else:
         skeleton = add("工程骨架与环境搭建", None, "后端", "P0", 1, [],
-                       ["构建脚本可一键起服务", "目录结构与模板、规格存放就位"],
+                       ["Python 包与测试目录就位，测试可收集", "目录结构与规格存放就位"],
                        kind="foundation", part="skeleton",
-                       what="把项目骨架立起来：目录、入口、测试基线",
-                       how=("建 src/、tests/ 目录、README.md 与 requirements.txt；"
-                            "在 src/app.py 提供最小可启动入口（create_app() 与启动方式按规格/设计要求选型，"
-                            "规格未指定时不要硬套 Flask/PORT 约定）；确保 python -m pytest -q 能跑"),
-                       files=["README.md", "requirements.txt", "src/__init__.py",
-                              "src/app.py", "tests/__init__.py", "tests/test_smoke.py"],
+                       what="把 Python 工程骨架和测试基线立起来",
+                       how=("建 src/、tests/ 目录与包标记文件，写 tests/test_smoke.py 作为最小导入测试；"
+                            "确保 python -m pytest -q 能收集测试。README、requirements.txt、"
+                            "src/app.py、src/server.py 与 start.sh 由后续装配/交付任务负责，"
+                            "不要在骨架阶段抢占这些文件"),
+                       files=["src/__init__.py", "tests/__init__.py", "tests/test_smoke.py"],
                        source_label="%s/derived/engineering-skeleton" % spec["id"])
 
     # 文档证据 → 归属模块（按接口/表的标题与模块名做字面匹配）
@@ -3775,9 +4089,13 @@ def decompose_spec(spec):
     doc_eps, doc_tbls = {}, {}
     claimed = set()
     for method, path, label in doc_profile["endpoints"]:
-        owner = _owner_of(_endpoint_owner_label(label, path), modules)
+        route_path = _endpoint_route_key(path)
+        route_key = "%s %s" % (method.upper(), route_path)
+        if not route_path or route_key in doc_eps:
+            continue
+        owner = _owner_of(_endpoint_owner_label(label, path, method), modules)
         if owner:
-            doc_eps[label or path] = (method, path, owner["id"])
+            doc_eps[route_key] = (method.upper(), route_path, owner["id"])
             claimed.add(owner["id"])
     claimed_tbl = set()
     for name, label in doc_profile["tables"]:
@@ -3793,6 +4111,35 @@ def decompose_spec(spec):
     api_count = 0
     review_of = {}
     base_dep = contract["id"] if single_script and contract else skeleton["id"]
+    # 先把规格点名的固定数据文件交给一个明确任务创建，再让业务模块、
+    # 装配和测试依赖它。否则验收里的 data/xxx.json 只存在于文字里，
+    # 实现会各自猜路径，测试则得到一个没人负责的文件。
+    owned_so_far = set()
+    for existing in tasks:
+        owned_so_far.update(contract_mod._task_files(existing))
+    fixed_data = [path for path in _spec_fixed_data_files(spec)
+                  if path not in owned_so_far]
+    if fixed_data:
+        data_seed = add(
+            "固定数据文件与种子数据准备", None,
+            "前端" if frontend_static else "后端", "P0", 1, [base_dep],
+            ["按规格创建固定数据文件：" + "、".join(fixed_data),
+             "文件内容与规格验收/探针中的示例一致，后续实现与测试直接读取"],
+            kind="foundation", part="seed", out_schema="code-result-v1",
+            what="创建规格明确引用的固定数据文件，作为实现、启动和测试的共同数据基石",
+            how=("逐条读取规格正文、模块验收和全局约束中的固定文件路径与示例，"
+                 "按原路径生成内容；JSON/YAML/TOML 文件必须是合法文本；"
+                 "尊重规格要求的字段名、示例记录与初始值；任务验收条款中出现的"
+                 "学号、姓名、教室编号、初始数组等固定值就是唯一种子数据，"
+                 "必须逐字照用，不得用常识、设计示例或自编示例替换；"
+                 "不要改写到别的路径，也不要在首次请求或测试运行时临时猜数据"),
+            files=fixed_data,
+            source_label="%s/derived/fixed-data" % spec["id"])
+        trace.append("固定数据落成：%d 个文件由「%s」创建（%s）"
+                     % (len(fixed_data), data_seed["title"], "、".join(fixed_data)))
+        base_dep = data_seed["id"]
+        if single_script:
+            single_prev = base_dep
     single_prev = base_dep if single_script else ""
     single_tests = []
     for m in modules:
@@ -3949,16 +4296,15 @@ def decompose_spec(spec):
         if mine_eps and not single_script:
             api = add("「%s」接口实现" % m["name"], m, "后端", priority,
                       1 + (1 if len(mine_eps) > 2 else 0), [impl["id"]],
-                      ["%s 可调用且返回统一结构" % _endpoint_label(*mine_eps[0])]
-                      + ["错误码与规格一致"],
+                      list(acc) or ["按规格正文逐条验证"],
                       kind="implementation", part="api", out_schema="code-result-v1",
                       what="实现「%s」的 %d 个接口：%s"
                            % (m["name"], len(mine_eps),
-                              "、".join(_endpoint_label(*e) for e in mine_eps[:4])),
-                      how="读取本模块已经生成的业务层公开接口，再按规格实现请求校验、调用与统一返回体",
-                      files=["src/api/%s.py" % py_slug],
+                              "、".join(_endpoint_label(*e) for e in mine_eps[:6])),
+                      how="读取本模块已经生成的业务层公开接口，再按规格实现请求校验、调用与统一返回体；严格遵循规格接口约定与全局会话/错误响应约定",
+                      files=_api_files(m),
                       steps=[],
-                      acceptance_sources=["%s/derived/api" % module_ref])
+                      acceptance_sources=acc_sources or ["%s/body" % module_ref])
             api_count += 1
 
         test = add("「%s」单元测试与回归" % m["name"], m, "测试", priority,
@@ -4051,16 +4397,56 @@ def decompose_spec(spec):
     # 集成节点和“成果展示/试运行”都无从下手。
     assembly = None
     if not frontend_static and not single_script:
+        assembly_port = contract_mod.runtime_port_from_spec(spec)
+        port_hint = (
+            "监听端口 %d（规格明确要求，不得改成别的端口）" % assembly_port
+            if assembly_port else
+            "监听端口按规格选型，规格未指定时用 PORT 默认 8000")
+        needs_ui = contract_mod.requires_ui(spec, tasks)
+        assembly_acceptance = [
+            "统一入口可启动，所有模块接口在同一应用下可访问",
+        ]
+        if needs_ui:
+            assembly_acceptance.append("静态页面可直接访问并与后端接口连通")
+        assembly_acceptance.append("requirements.txt 列出真实依赖，按 README 可本地启动")
+        assembly_files = ["src/app.py", "src/server.py", "start.sh", "requirements.txt"]
+        if needs_ui:
+            assembly_files.append("static/index.html")
+        assembly_how = (
+            "逐个读取 docs/design-m*.md 的 public_api 与接口说明，核对每个模块实际导出的函数、类和调用签名；"
+            "有的模块没有 src/api/mN.py，只在 service 暴露函数，不同模块的 handler 参数/返回结构也可能不同。"
+            "按真实入口接线或写薄适配器，禁止假设所有模块都有统一的 src.api.mN.handle_request(dict) 接口，"
+            "禁止动态猜测模块名。契约 api_contract 的每条路径/方法都必须映射到真实存在的处理函数。"
+            "同一 API 前缀下不同动作可能属于不同模块，必须按契约路径、方法和模块归属精确分流，"
+            "禁止用 `/api/reservations` 之类前缀把查询、取消、签到或历史记录全部交给创建模块。"
+            "若契约 integration.root_page 非空，必须在应用入口提供对应 GET 路由，直接返回 static/index.html "
+            "并带 text/html Content-Type；页面必须包含登录、预约、签到、取消入口。"
+            "在 src/app.py 扩展/提供唯一的 create_app() 并注册全部路由"
+            "（可写薄适配器统一各模块的响应结构与存储），在 src/server.py "
+            "提供可执行入口（%s）；若规格要求 ./start.sh 或脚本启动，"
+            "在项目根写 start.sh 并调用 python -m src.app（若工作区存在 .venv，"
+            "优先使用其中解释器，避免第三方依赖只在 venv 里导致启动失败），"
+            "不得再另建 app/__init__.py 入口。"
+        )
+        if needs_ui:
+            assembly_how += (
+                "静态页面放 static/index.html。"
+                "静态页面调用写接口（POST/PUT/PATCH）时，必须从契约验收/探针示例中读出"
+                "每个写接口的完整请求体字段，全部做成可见输入或明确默认值并随请求提交，"
+                "字段名和类型与契约一致；不能只提交部分字段，也不能依赖后端补默认值"
+                "（例如创建预约必须提交 purpose、headcount、contact）。"
+            )
+        assembly_how += "依赖写 requirements.txt"
+        assembly_how = assembly_how % port_hint
         assembly = add(
             "应用装配与运行入口", None, "后端", "P0", 2, tails,
-            ["统一入口可启动，所有模块接口在同一应用下可访问",
-             "静态页面可直接访问并与后端接口连通",
-             "requirements.txt 列出真实依赖，按 README 可本地启动"],
+            assembly_acceptance,
             kind="implementation", part="integrate", out_schema="code-result-v1",
-            what="把各模块装成一个可启动的应用：统一入口、路由注册、静态页面与依赖清单",
-            how="读 docs/design-*.md 与 src/api/*.py，列出全部路由与处理函数；在 app/__init__.py 建 create_app() 并注册全部路由（可写薄适配器统一各模块的响应结构与存储），在 app/server.py 提供可执行入口（监听端口/环境变量按规格选型，规格未指定时用 PORT 默认 8000），静态页面放 static/index.html，依赖写 requirements.txt",
-            files=["app/__init__.py", "app/server.py", "requirements.txt",
-                   "static/index.html"],
+            what=("把各模块装成一个可启动的应用：统一入口、路由注册、静态页面与依赖清单"
+                  if needs_ui else
+                  "把各模块装成一个可启动的应用：统一入口、路由注册与依赖清单"),
+            how=assembly_how,
+            files=assembly_files,
             source_label="%s/derived/assembly" % spec["id"])
         trace.append("P5 增加「应用装配与运行入口」：统一入口、静态页面与依赖（原模板只到集成测试）")
     integ_deps = [assembly["id"]] if assembly else tails
@@ -4156,6 +4542,11 @@ AGENT_ERR = {
     "FAILED_IMPORT":    {"category": "implementation", "label": "实现导入错误", "retryable": False},
     "FAILED_ASSERTION": {"category": "assertion",  "label": "断言失败", "retryable": False},
     "FAILED_TIMEOUT":   {"category": "timeout",    "label": "测试超时", "retryable": False},
+    # 设计输出与冻结的验收契约冲突：归因到规格/设计，不归因到实现。
+    "DESIGN_CONTRACT_CONFLICT": {"category": "design_conflict",
+                                 "label": "设计契约冲突", "retryable": True},
+    "PRD_CONTRACT_CONFLICT": {"category": "requirements_conflict",
+                              "label": "PRD 契约冲突", "retryable": True},
     # 执行器说成功、却拿不出报告：这是假绿，必须与测试失败区分开
     "FAILED_REPORT_MISSING": {"category": "report", "label": "报告缺失", "retryable": False},
     "FAILED_COVERAGE":  {"category": "coverage",   "label": "验收未覆盖", "retryable": False},
@@ -4374,6 +4765,13 @@ def _llm_prompt(node, context):
     if rework.get("note"):
         parts.append("人工已退回修改（第 %s 轮），必须落实以下意见后再输出：%s"
                      % (rework.get("round") or 1, rework.get("note")))
+    if context.get("contract"):
+        try:
+            summary = contract_mod.prompt_summary(context.get("contract"))
+        except Exception:
+            summary = ""
+        if summary:
+            parts.append(summary)
     return "\n".join(parts)
 
 
@@ -4470,18 +4868,156 @@ class DesignAgent(Agent):
         self.client = client or LLM
 
     def run(self, node, context):
-        task = context.get("task") or {}
+        task = dict(context.get("task") or {})
         spec = context.get("spec") or {}
         upstream = context.get("upstream") or []
-        system = "\n".join([
+        contract = context.get("contract") or {}
+        ctask = None
+        if contract:
+            ctask = contract_mod.task_for_node(contract, node, task)
+            if ctask:
+                # 设计也必须看到契约补全后的完整验收，而不是任务清单里被截断的前 8 条。
+                task = contract_mod.scoped_task(task, contract, ctask)
+        has_task = bool((ctask or {}).get("task_id")
+                        or task.get("id") or node.get("task_id"))
+        module_id = str((ctask or {}).get("module_id")
+                        or task.get("module_id") or "").strip().upper()
+        owned_paths: List[str] = []
+        if has_task:
+            for module in (contract.get("modules") or []):
+                if (str(module.get("module_id") or "").strip().upper()
+                        == module_id):
+                    owned_paths = list(module.get("owned_paths") or [])
+                    break
+            if not owned_paths:
+                owned_paths = [
+                    path for item in (contract.get("tasks") or [])
+                    if str(item.get("module_id") or "").strip().upper() == module_id
+                    for path in (item.get("allowed_write") or [])
+                ]
+        owned_py = [str(path) for path in owned_paths if str(path).endswith(".py")]
+        api_example = "src.m2.service.list_items"
+        if owned_py:
+            api_example = owned_py[0][:-3].replace("/", ".") + ".list_items"
+        system_lines = [
             "你是架构师，只负责产出 design-v1 设计 JSON。",
             "不要调用工具，不要创建或修改文件，不要运行命令。",
             "只输出一个 JSON 对象，必须包含 artifact=\"design-v1\"、"
-            "endpoints 数组和 entities 数组。",
+            "endpoints 数组、entities 数组和 public_api 数组。",
+            "public_api 是本模块测试可以直接 import 的精确 Python 公开入口，每项写完整点路径；"
+            "函数/可调用入口必须写出完整签名和返回类型，例如 %s(arg: str) -> dict，"
+            "类只写点路径（如 pkg.models.Item）。"
+            "这些签名会被冻结并同时约束实现与测试，参数名、默认值和返回类型不得省略或自行改动。"
+            "返回类型必须与同一设计正文写明的返回对象一致；若正文写返回某个实体/模型，"
+            "public_api 就写该模型的全限定名；若写返回 dict，正文与实现都必须返回可 JSON 化的 dict，"
+            "不得出现声明返回 dict、正文却写返回某模型这类自相矛盾。"
+            "必须列出所有测试会直接调用/导入的函数、类和 HTTP 分发入口；"
+            "私有 helper、未实际实现的入口和 JavaScript 函数不得列入。" % api_example,
+            "若模块通过 Python HTTP handler 对外提供接口，public_api 必须包含唯一的最终分发"
+            "入口（如 handle_request）；测试不得猜测未声明的分发函数名。"
+            "接口层（src/api/*.py）只能调用本设计 public_api 声明的服务函数，"
+            "因此服务层若需要被接口层调用（包括查询、校验、响应拼装），必须在 public_api 中声明，"
+            "禁止让接口层猜测或自造 handle_*_request 等内部入口，也禁止依赖未声明的返回结构。"
+            "需要读写业务数据的 handler 必须提供可选的数据目录/根目录参数（如 data_dir 或 root）"
+            "以及可选的时钟参数（如 now），让独立测试能注入临时数据和固定时间；"
+            "若设计不允许测试直接调用 handler，design_notes 必须明确测试只能通过带 data_dir 的"
+            "service 公开入口验证数据行为，不能让测试依赖工作区默认 data/ 或 monkeypatch.chdir。"
+            "public_api 必须与 endpoints/entities、实现计划和验收条款一致；没有 Python 公开"
+            "入口时写空数组。",
+            "public_api 每一项的模块路径必须对应本模块实现计划中的 .py 文件"
+            "（例如模块负责 src/m2/service.py 时，只能写 src.m2.service.xxx，"
+            "不得写 src.m2.auth.xxx 这类不会创建的文件）；文件路径不存在则整个设计无效。",
+            "每个 endpoint 必须含 id、method、path、success_status（数字或数字数组）、"
+            "error_statuses（数字数组，无错误可留空数组）、request、response；"
+            "成功/错误状态码必须来自下方冻结契约，不得自造。",
             "可额外提供 design_notes 数组；每条说明对应的 AC、模块导出/输入输出、"
             "状态变化和错误处理。纯前端模块不得设计服务端 API。",
-        ])
+            "设计说明、示例 JSON 和字段样例中的日期时间不得写死为会过期的具体日期"
+            "（例如 2025-05-12）；需要示例时使用占位符或相对描述（如“相对当前日期的未来日期”），"
+            "具体日期由实现/测试按当前时间生成。",
+            "验收条款中已经明确的字段名、状态枚举值、错误码和状态码必须逐字沿用，"
+            "不得在设计中改名或引入别名（例如验收写 classroomId 就不能改成 id/room，"
+            "验收写 canceled 就不能写成 cancelled）；设计只能补充验收条款未指定的细节。",
+            "固定数据文件和种子记录中的学号、姓名、教室编号、初始数组必须与验收条款/"
+            "约束逐字一致，不得在示例、设计说明或后续测试中自行编造另一套示例值；"
+            "需要举例时沿用验收里的固定种子，不能把 2025001 改成另一个学号。",
+        ]
+        if not has_task:
+            system_lines.append(
+                "本次节点没有绑定任务或模块，属于全局架构设计：public_api 必须为空数组 []，"
+                "不要列出 src.app.*、src.m1.* 等实现入口；跨模块接口只在 endpoints、"
+                "entities 和 design_notes 中说明，不要写入 public_api。")
+        elif owned_py:
+            system_lines.append(
+                "本模块实现计划唯一允许的 Python 文件：%s；public_api 只能引用这些文件。"
+                % "、".join(owned_py))
+        system = "\n".join(system_lines)
         modules = spec.get("modules") or []
+        api_lines = []
+        api = ((context.get("contract") or {}).get("api_contract") or {})
+        for route in (api.get("routes") or []):
+            allowed = [str(item) for item in (route.get("allowed_methods") or [])]
+            disallowed = [str(item) for item in (route.get("disallowed_methods") or [])]
+            statuses = []
+            for method, op in sorted((route.get("methods") or {}).items()):
+                codes = [str(code) for code in (op.get("success_statuses") or [])]
+                if codes:
+                    statuses.append("%s→%s" % (method, "/".join(codes)))
+                errors = [str(code) for code in (op.get("error_statuses") or [])]
+                if errors:
+                    statuses.append("%s错误→%s" % (method, "/".join(errors)))
+            api_lines.append(
+                "%s 允许：%s%s%s" % (
+                    route.get("path"),
+                    ",".join(allowed) or "（仅禁止/未确认）",
+                    ("；禁止方法：" + ",".join(disallowed)) if disallowed else "",
+                    ("；成功/错误状态：" + "，".join(statuses)) if statuses else "",
+                ))
+        unknown = api.get("unknown_path_statuses") or []
+        unsupported = api.get("unsupported_method_statuses") or []
+        validation = api.get("validation_error_statuses") or []
+        if unknown or unsupported:
+            api_lines.append("全局：未知路径 %s，已知路径未声明方法 %s"
+                             % ("/".join(str(x) for x in unknown) or "未约定",
+                                "/".join(str(x) for x in unsupported) or "未约定"))
+        if validation:
+            api_lines.append("全局：请求参数校验错误状态 %s（写方法或带路径参数的操作）"
+                             % "/".join(str(x) for x in validation))
+        for model in (api.get("models") or []):
+            if not isinstance(model, dict):
+                continue
+            fields = [str(item) for item in (model.get("fields") or [])]
+            if not fields:
+                continue
+            label = str(model.get("name") or "模型").strip()
+            mode = str(model.get("mode") or "required")
+            api_lines.append(
+                "响应模型 %s %s {%s}" % (
+                    label,
+                    "的键集合必须恰为" if mode == "exact" else "必须包含字段",
+                    ",".join(fields),
+                ))
+        storage = (context.get("contract") or {}).get("storage_contract") or {}
+        for table in (storage.get("tables") or []):
+            if isinstance(table, dict) and table.get("name"):
+                api_lines.append("数据库表 %s 必须包含列 {%s}" % (
+                    table.get("name"),
+                    ",".join(str(item) for item in (table.get("columns") or [])),
+                ))
+        runtime = (contract.get("global") or {}).get("runtime") or {}
+        integration = contract.get("integration") or {}
+        runtime_parts = []
+        if integration.get("entry") or runtime.get("entry"):
+            runtime_parts.append("唯一入口 %s" % (integration.get("entry") or runtime.get("entry")))
+        if integration.get("start_command") or runtime.get("start_command"):
+            runtime_parts.append("启动命令 `%s`" % (integration.get("start_command")
+                                                      or runtime.get("start_command")))
+        if runtime.get("test_command"):
+            runtime_parts.append("测试命令 `%s`" % runtime.get("test_command"))
+        if integration.get("ready_probe"):
+            runtime_parts.append("就绪探针 `%s`" % integration.get("ready_probe"))
+        if integration.get("root_page"):
+            runtime_parts.append("根页面 `%s`" % integration.get("root_page"))
         user = "\n".join([
             "原始需求：" + (context.get("requirement") or "（无）"),
             "规格名称：" + (spec.get("name") or ""),
@@ -4495,13 +5031,29 @@ class DesignAgent(Agent):
                 for item in modules[:8]
             ),
             "本次任务：" + (task.get("title") or node.get("name") or ""),
+            "本模块实现计划文件（public_api 只能引用其中 .py）："
+            + ("、".join(owned_py) if owned_py else "（本任务无模块实现文件）"),
             "做什么：" + (task.get("what") or ""),
             "怎么做：" + (task.get("how") or node.get("description") or ""),
-            "验收条款：" + "；".join(str(item) for item in
-                                    (task.get("acceptance") or [])[:8]),
+            "验收条款：" + "；".join(
+                str(item) for item in (task.get("acceptance") or []))[:16000],
+            "运行与启动契约（唯一事实源，不得另造入口或启动命令）："
+            + ("；".join(runtime_parts) if runtime_parts else "未约定"),
             "设计子步骤：" + "；".join(
                 "%s：%s" % (item.get("title") or "", item.get("how") or "")
                 for item in (task.get("steps") or [])[:8]),
+            "上次设计被拒绝/返工原因（必须据此修正，不能重复同一冲突）：" + (
+                str(node.get("rework_context") or "").strip()[:2000] or "无"),
+            "API 契约（唯一事实源，设计不得与它冲突；exact 响应模型的键集合"
+            "必须在 entities 中有一个字段集合完全一致的实体，required 模型"
+            "只要求实体包含列出的必填字段；数据库表列也要由实体覆盖；"
+            "每个 endpoint 的 error_statuses 必须完整列出该操作契约要求的"
+            "错误状态码，且不得添加契约未列出的状态码）：" + (
+                "；".join(api_lines) if api_lines else "本任务未解析到 API 契约"),
+            "冻结契约全局规则（规格约束、跨模块会话/错误协议、固定种子数据要求；"
+            "与任何模块自行设计的格式冲突时以此为准，禁止另造会话头、错误响应外壳"
+            "或固定数据示例）：" + (
+                contract_mod.prompt_summary(contract) if contract else "无"),
             "上游摘要：" + "；".join(
                 "%s：%s" % (item.get("name"), (item.get("summary") or "")[:200])
                 for item in upstream[:4]
@@ -4542,6 +5094,27 @@ class DesignAgent(Agent):
             return AgentResult.failure(make_error("E-FORMAT", "缺少 endpoints 数组"))
         if not isinstance(output.get("entities"), list):
             return AgentResult.failure(make_error("E-FORMAT", "缺少 entities 数组"))
+        public_api = output.get("public_api")
+        if public_api is None:
+            public_api = []
+        if not isinstance(public_api, list):
+            return AgentResult.failure(make_error("E-FORMAT", "public_api 必须是数组"))
+        output["public_api"] = [
+            str(item).strip() for item in public_api if str(item).strip()
+        ]
+        if not has_task:
+            # 全局架构节点没有自己的实现文件，不能声明跨模块 public_api；
+            # 否则会拿空模块任务的 owned_paths 校验，导致永远 E-FORMAT。
+            output["public_api"] = []
+            output["artifact"] = "design-v1"
+            return AgentResult.success(output)
+        invalid_public_api = contract_mod.public_api_path_problems(
+            output["public_api"], owned_paths)
+        if invalid_public_api:
+            return AgentResult.failure(make_error(
+                "E-FORMAT",
+                "public_api 引用了本模块不会创建的 Python 文件：%s"
+                % "、".join(invalid_public_api[:8])))
         output["artifact"] = "design-v1"
         return AgentResult.success(output)
 
@@ -4731,7 +5304,17 @@ class Engine:
         # 每个子步骤上一次产出的哈希：用来识别“重试拿到逐字相同的答案”
         self._step_digests = {}
         # 当前运行所绑定的定义（运行时冻结，避免运行中编辑影响执行）
+        # 重启后优先恢复已保存的草稿，否则画布会退回内置模板、与工作流库里的
+        # 当前草稿不一致（项目契约确认等节点会凭空消失）。
         self.wf = _clone(WORKFLOW)
+        try:
+            wid = STORE.default_id()
+            stored = STORE.get(wid) if wid else None
+            draft_def = (stored or {}).get("draft", {}).get("definition")
+            if isinstance(draft_def, dict) and draft_def.get("nodes"):
+                self.wf = _clone(draft_def)
+        except Exception:
+            pass
         with self.lock:
             if not self._recover():
                 self._new_run()
@@ -4750,6 +5333,27 @@ class Engine:
                 })
         except Exception:
             pass
+
+    @staticmethod
+    def _workspace_rebase_pattern(old_ws):
+        """匹配旧工作区根路径，兼容正反斜杠、大小写差异，并避免误伤同前缀的其它目录。"""
+        parts = [re.escape(part) for part in re.split(r"[\\/]+", old_ws) if part]
+        if not parts:
+            return None
+        return re.compile(r"[\\/]+".join(parts) + r"(?![A-Za-z0-9._-])",
+                          re.IGNORECASE)
+
+    def _rebase_workspace_refs(self, value, pattern, new_ws):
+        """把运行记录里所有指向旧工作区的绝对路径替换成当前项目下的工作区路径。"""
+        if isinstance(value, str):
+            return pattern.sub(lambda _match: new_ws, value)
+        if isinstance(value, list):
+            for index, item in enumerate(value):
+                value[index] = self._rebase_workspace_refs(item, pattern, new_ws)
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                value[key] = self._rebase_workspace_refs(item, pattern, new_ws)
+        return value
 
     def _normalize_run(self, run):
         run.setdefault("run_id", "RUN-recovered")
@@ -4783,8 +5387,27 @@ class Engine:
         run.setdefault("demo_node", None)
         run.setdefault("agent", self.cfg.get("agent", "mock"))
         run.setdefault("mode", "llm" if SETTINGS.public()["active"] else "mock")
+        # 服务重启后旧 run 里的 mode 可能还是上一次未启用本机执行时的 mock。
+        # 当前进程已显式启用本机执行且配置了可用模型时，恢复的运行应真实执行，
+        # 否则评审/状态仍按 mock 处理，表现为“重启了还是没用”。
+        if LOCAL_CODE_EXECUTION_ENABLED and SETTINGS.public().get("any_active"):
+            run["mode"] = "llm"
+            if str(run.get("agent") or "").lower() == "mock":
+                run["agent"] = "llm"
         run.setdefault("workspace", "")
+        # 迁移到别的目录/机器后，旧绝对路径会失效：恢复时统一重定位到当前项目的
+        # data/workspaces/<run_id>，工作区随项目目录一起走，不依赖旧机器路径。
+        run_id = str(run.get("run_id") or "")
+        old_ws = str(run.get("workspace") or "")
+        if _valid_run_id(run_id):
+            new_ws = os.path.join(WORKSPACES_DIR, run_id)
+            if old_ws and old_ws != new_ws:
+                pattern = self._workspace_rebase_pattern(old_ws)
+                if pattern is not None:
+                    self._rebase_workspace_refs(run, pattern, new_ws)
+            run["workspace"] = new_ws
         run.setdefault("artifacts", [])
+        run.setdefault("recovered", False)
         run.setdefault("recovered", False)
         for node in run["nodes"].values():
             node.setdefault("duration", 0.0)
@@ -4897,6 +5520,7 @@ class Engine:
                 n["max_rollbacks"] = int(
                     3 if n.get("max_rollbacks") is None else n["max_rollbacks"])
                 n["rollback_count"] = 0
+                n["rollback_budget_floor"] = 0
                 n["test_stage"] = ""
                 n["test_files"] = []
                 n["test_report"] = None
@@ -4942,6 +5566,8 @@ class Engine:
             "workspace": "",
             "contract": None,
             "contract_errors": [],
+            # API 契约自相矛盾时，即使处于 soft 模式也拒绝启动。
+            "contract_blocking_errors": [],
             "artifacts": [],
             "recovered": False,
         }
@@ -4981,25 +5607,44 @@ class Engine:
         if CONTRACT_MODE == "off" or not tasks:
             self.run["contract"] = None
             self.run["contract_errors"] = []
+            self.run["contract_blocking_errors"] = []
             return
         try:
-            data = contract_mod.generate_contract(self.wf, freeze=True)
-            errors = contract_mod.validate_contract(data, self.wf)
+            frozen = self.wf.get("project_contract")
+            if isinstance(frozen, dict):
+                data = frozen
+                errors = []
+                declared = str(frozen.get("contract_hash") or "")
+                actual = contract_mod.contract_fingerprint(frozen)
+                if declared and declared != actual:
+                    errors.append("已冻结契约的内容与 contract_hash 不一致")
+            else:
+                data = contract_mod.generate_contract(self.wf, freeze=True)
+                errors = []
+            errors.extend(contract_mod.validate_contract(data, self.wf))
+            api_errors = contract_mod.api_contract_errors(data)
         except Exception as exc:
             data = None
             errors = ["契约生成异常：%s" % exc]
+            api_errors = []
         if errors:
             self.run["contract"] = None
             self.run["contract_errors"] = errors
+            self.run["contract_blocking_errors"] = api_errors
             self._emit("contract.invalid", None,
                        "契约校验未通过，回退旧规则：" + "；".join(errors[:3]))
             return
         self.run["contract"] = data
         self.run["contract_errors"] = []
-        self._emit("contract.ready", None,
-                   "项目契约已生成：%d 个任务 / %d 条验收"
-                   % (len(data.get("tasks") or []),
-                      len(data.get("acceptance") or [])))
+        self.run["contract_blocking_errors"] = api_errors
+        if api_errors:
+            self._emit("contract.invalid", None,
+                       "API 契约存在冲突/无效项：" + "；".join(api_errors[:3]))
+        else:
+            self._emit("contract.ready", None,
+                       "项目契约已生成：%d 个任务 / %d 条验收"
+                       % (len(data.get("tasks") or []),
+                          len(data.get("acceptance") or [])))
 
     def reset(self):
         with self.lock:
@@ -5048,6 +5693,14 @@ class Engine:
             if ai_review_policy is not None:
                 self.run["ai_review_policy"] = str(ai_review_policy or "auto")
             self._prepare_contract()
+            blocking = self.run.get("contract_blocking_errors") or []
+            if blocking:
+                message = ("API 契约存在冲突/无效项，即使 soft 模式也拒绝启动：" +
+                           "；".join(blocking[:6]))
+                self._emit("run.rejected", None, message)
+                self.run["status"] = "IDLE"
+                self.persist()
+                return False, message
             if self.run.get("contract_errors"):
                 if CONTRACT_MODE == "strict":
                     message = ("项目契约校验未通过，拒绝启动：" +
@@ -5224,6 +5877,12 @@ class Engine:
             if decision not in ("approve", "reject"):
                 return False, "未知审核操作：%s" % decision
 
+            if decision == "reject" and n.get("contract_gate"):
+                self._terminate_contract_confirmation(n, comment)
+                self.persist()
+                self.cond.notify_all()
+                return True, "ok"
+
             target = str(n.get("return_to") or "").strip()
             target_node = self.run["nodes"].get(target) if target else None
             if decision == "reject" and target:
@@ -5301,6 +5960,43 @@ class Engine:
             self.persist()
             self.cond.notify_all()
             return True, "ok"
+
+    def _terminate_contract_confirmation(self, n, comment=""):
+        """项目契约确认门被拒绝：终止本次运行，下游必须等修改后重新规划。"""
+        note = (comment or "项目契约未确认").strip()[:500]
+        reason = "项目契约未确认：%s；请调整规格或契约后重新规划再运行" % note
+        n["gate"]["human"] = "fail"
+        n["output"] = {"decision": "REJECTED", "approver": "值班工程师 · 张工",
+                       "comment": note, "signed_at": round(self.run["elapsed"], 2)}
+        n["message"] = reason
+        n["attempts"][-1]["result"] = "failed"
+        n["attempts"][-1]["error_code"] = "E-CONTRACT-CONFIRM"
+        n["logs"].append("✗ " + reason)
+        entry = {
+            "node_id": n["id"], "node_name": n.get("name"),
+            "decision": "REJECTED", "comment": note,
+            "approver": "值班工程师 · 张工", "at": round(self.run["elapsed"], 2),
+        }
+        self.run.setdefault("approval_history", []).append(entry)
+        n.setdefault("approval_history", []).append(dict(entry))
+        self._set_status(n, "FAILED", reason)
+        for other in self.run["nodes"].values():
+            if other["id"] == n["id"]:
+                continue
+            other["executing"] = False
+            other.pop("exec_token", None)
+            other.pop("exec_started", None)
+            if other["status"] not in ("SUCCESS", "SKIPPED", "FAILED", "CANCELLED"):
+                self._set_status(other, "CANCELLED", "项目契约未确认，流程终止")
+        for e in self.run["edges"]:
+            if e["source"] == n["id"]:
+                e["active"] = False
+        self.run["status"] = "FAILED"
+        self.run["finished_at"] = time.time()
+        self.run["failure_reason"] = reason + "，流程已终止"
+        self._emit("approval.terminated", n["id"], reason)
+        self._emit("run.finished", None, "运行失败结束：%s" % reason)
+        self._archive()
 
     def _terminate_by_gate(self, n, score, expression):
         """质量门判定 FALSE：硬门终止本次运行。
@@ -5441,6 +6137,8 @@ class Engine:
             node.pop("step_resume", None)
             node.pop("step_fail_step", None)
             node.pop("ai_report", None)      # 重跑后旧评审结论作废，不能拿旧报告放行
+            node["test_report"] = None       # 旧测试报告不能被重跑后的审核/汇总继续使用
+            node["test_report_path"] = ""
             node["duration"] = 0.0
             node["duration_base"] = 0.0
             node["phase_started_at"] = None
@@ -5492,13 +6190,40 @@ class Engine:
             return self._artifact_hash(n)
         return digest.hexdigest()[:16]
 
+    @staticmethod
+    def _scope_review_context(text, owned_files):
+        """去掉返工现场里指向其它任务文件的评审意见。
+
+        一个评审节点可能同时看设计、实现和 API 文件，但退回目标只有一个执行节点。
+        如果原样把“必须改 src/api/xxx.py”送给只能写 service.py 的节点，模型会反复
+        越权并 blocked；这些意见应由文件所有者处理。
+        """
+        owned = {str(path).replace("\\", "/").lstrip("./") for path in (owned_files or [])}
+        if not owned or not str(text or "").strip():
+            return str(text or "")
+        path_re = re.compile(r"[A-Za-z0-9_./\\-]+\.(?:py|md|json|js|html|sh)")
+        kept = []
+        for line in str(text).splitlines():
+            clauses = []
+            for clause in re.split(r"(?<=[；;。])", line):
+                paths = {token.replace("\\", "/").lstrip("./")
+                         for token in path_re.findall(clause)}
+                if paths - owned:
+                    continue
+                clauses.append(clause)
+            if clauses:
+                kept.append("".join(clauses).strip())
+        return "\n".join(kept).strip()
+
     def _retry_evidence(self, n, feedback=""):
         """把上一轮的真实失败现场摘成一段文本，随重跑一起送进 prompt。
 
         没有这段，重跑等于把逐字相同的 prompt 再发一次，模型只能给出同样的错误答案。
         """
         lines = []
-        message = str(n.get("message") or "").strip()
+        task = self._task_of(n) or {}
+        owned_files = task.get("files") or []
+        message = self._scope_review_context(str(n.get("message") or "").strip(), owned_files)
         if message:
             lines.append("失败结论：%s" % message[:400])
         gate = n.get("gate") or {}
@@ -5552,13 +6277,13 @@ class Engine:
                          % str(n["test_feedback"])[:600])
         # 返工轮可能只会报“没有修改任何目标文件”这类流程性错误；原始失败现场
         # 必须继续保留，否则模型下一次只能看到包装错误，不知道到底要修什么。
-        preserved = str(n.get("rework_context") or "").strip()
+        preserved = self._scope_review_context(str(n.get("rework_context") or "").strip(), owned_files)
         if preserved and not any(preserved in line for line in lines):
             lines.append("上一轮返工失败现场（保留，仍须修复）：\n%s"
                          % preserved[:1600])
         history_context = ""
         for record in reversed((n.get("rework_history") or [])[-3:]):
-            candidate = str(record.get("context") or "").strip()
+            candidate = self._scope_review_context(str(record.get("context") or "").strip(), owned_files)
             if candidate and candidate not in preserved:
                 history_context = candidate
                 break
@@ -5566,17 +6291,21 @@ class Engine:
             lines.append("原始测试失败现场（保留，仍须修复）：\n%s"
                          % history_context[:1600])
         for line in (n.get("logs") or [])[-10:]:
-            text = str(line or "").strip()
+            text = self._scope_review_context(str(line or "").strip(), owned_files)
+            if not text:
+                continue
             if text.startswith("✗") or text.startswith("↻") and "失败" in text:
                 lines.append(text[:300])
-        if feedback.strip():
-            lines.append("人工本次要求（优先级最高，必须逐条落实）：%s"
-                         % feedback.strip()[:1200])
         seen, picked = set(), []
         for line in lines:
             if line not in seen:
                 seen.add(line)
                 picked.append(line)
+        if feedback.strip():
+            # 人工要求必须放在最前面：后面拼上测试失败的完整现场后总长度会截断到
+            # 4000 字，如果附在末尾会被整段裁掉，重跑时模型根本看不到操作者的指示。
+            picked.insert(0, "人工本次要求（优先级最高，必须逐条落实）：%s"
+                          % feedback.strip()[:1200])
         return "\n".join(picked)[:4000]
 
     @staticmethod
@@ -5594,6 +6323,12 @@ class Engine:
     def _manual_rollback_to_code(self, n, feedback, evidence):
         """把人工要求回到编码环节的测试节点，真正退回其 rollback_to 上游并重跑。"""
         target_id = str(n.get("rollback_to") or "").strip()
+        # 人工要求回到编码环节时，失败现场可能只显示测试文件/断言，不显示实现路径。
+        # 与自动回退使用同一套按失败测试符号定位 owning task 的逻辑，避免总是
+        # 退回默认 rollback_to（例如 M5 测试失败却回退到只能改 API 的节点）。
+        owner = self._rollback_target_for_failure(n, evidence)
+        if owner and owner.get("id"):
+            target_id = str(owner["id"])
         target = self.run["nodes"].get(target_id)
         if not target:
             return False, "该节点没有配置可回退的编码节点"
@@ -5637,9 +6372,13 @@ class Engine:
                             "by": "人工", "at": round(self.run.get("elapsed") or 0, 2)}
         target["rework_context"] = ("人工要求从 %s 回到编码环节重试。\n%s"
                                     % (n.get("name") or n["id"], evidence)).strip()[:4000]
+        self._propagate_failure_context(
+            target, scope, target["rework_context"], "manual_rollback", n["id"], rounds)
         target["message"] = "人工要求回到编码环节，等待重新编码"
         target.pop("format_failure_signature", None)
         target.pop("format_failure_count", None)
+        target.pop("contract_failure_signature", None)
+        target.pop("contract_failure_count", None)
         target.setdefault("logs", []).append("↩ 人工要求回到编码环节，第 %d 轮" % rounds)
         self._set_status(target, "READY", target["message"])
         n["rework"] = {"note": note,
@@ -5648,9 +6387,9 @@ class Engine:
                        "from_name": target.get("name"), "by": "人工",
                        "at": round(self.run.get("elapsed") or 0, 2)}
         n["retry_unchanged"] = 0
-        n["rollback_count"] = 0
-        n["failure_owner_history"] = []
-        n.setdefault("logs", []).append("↩ 人工要求回到编码环节：重置 %s 及其下游" % target_id)
+        # 熔断计数按失败签名累计，人工回退只重置执行阶段，不能清零历史；
+        # 否则同一测试接口错误可以被反复“回退→重试”绕过熔断（N11 曾达 15 次）。
+        n.setdefault("logs", []).append("↩ 人工要求回到编码环节：重置 %s 及其下游（失败历史保留）" % target_id)
         self.run["stats"]["rollbacks"] = int(self.run["stats"].get("rollbacks") or 0) + 1
         self._invalidate_preview(str(target.get("task_id") or ""))
         self._invalidate_preview(str(n.get("task_id") or ""))
@@ -5706,6 +6445,8 @@ class Engine:
             # 人工重试可能刚换过模型/参数；格式熔断必须从这里重新计数。
             n.pop("format_failure_signature", None)
             n.pop("format_failure_count", None)
+            n.pop("contract_failure_signature", None)
+            n.pop("contract_failure_count", None)
             signature = self._workspace_signature(n)
             changed = bool(signature) and signature != n.get("retry_signature")
             n["retry_signature"] = signature
@@ -5717,8 +6458,14 @@ class Engine:
             if n["status"] == "WAITING_HUMAN":
                 # 人工挂起是操作者明确介入的节点：允许重试，并把这轮人工介入视为新的开始，
                 # 不能拿之前累计的“无变化”计数把按钮永久锁死（N34 就曾被 14 次旧计数挡住）。
+                # 回退轮数同理：人工带着反馈重新开始时，若仍沿用已耗尽的回退预算，
+                # 节点只会再次白跑一次测试后立刻“回退轮数耗尽”，人工重试等于无效。
+                # 历史 rollback_history 仍保留作审计，但给这轮人工介入新的自动回退预算。
                 n["retry_unchanged"] = 0
                 n["frozen_entrypoint_repairs"] = 0
+                # 回退计数是累计审计历史，不能清空；人工介入后只把预算起点前移，
+                # 让节点获得新的 max_rollbacks 自动预算。
+                n["rollback_budget_floor"] = int(n.get("rollback_count") or 0)
             # 重跑会让下游基于旧产物的结果失效：整段下游一起重置，
             # 否则会出现“上游改了、下游还挂着旧结论”的假成功。
             scope = self._descendants(node_id) - {node_id}
@@ -5732,12 +6479,8 @@ class Engine:
                 n["test_phase"] = "generate"
                 n["test_stage"] = ""
                 n["test_gen_retries"] = 0
-                # 人工已经介入并选择“修正后重试”，视为开启一轮新的受控尝试。
-                # 历史列表继续保留用于审计；只有在工作区真的变了（说明这次确实做了修改）
-                # 时才复位熔断，防止“什么都没改、一直点重试”把熔断器刷掉。
-                if changed:
-                    n["rollback_count"] = 0
-                    n["failure_owner_history"] = []
+                # 人工已经介入并选择“修正后重试”，但失败熔断按签名累计，
+                # 不能因为工作区变化或人工重试就清零；同一接口错误再次出现应立即熔断。
             rounds = int((n.get("rework") or {}).get("round") or 1) + 1
             n["rework"] = {"note": feedback, "round": rounds, "kind": "manual_retry",
                            "by": "人工", "at": round(self.run.get("elapsed") or 0, 2)}
@@ -5759,6 +6502,97 @@ class Engine:
             self.persist()
             self.cond.notify_all()
             return True, "ok"
+
+    def _testgen_source_for(self, n):
+        """Find the frozen-test generator node that owns this node's tests."""
+        files = {str(item).replace("\\", "/") for item in (n.get("test_files") or [])}
+        module = str(n.get("module") or "").strip().lower()
+        for other in (self.run.get("nodes") or {}).values():
+            if other is n:
+                continue
+            other_task = self._task_of(other) or {}
+            if not (other_task.get("testgen_only")
+                    and other_task.get("test_frozen")):
+                continue
+            if other.get("status") not in (
+                    "SUCCESS", "WAITING_HUMAN", "BLOCKED", "FAILED"):
+                continue
+            other_files = {str(item).replace("\\", "/")
+                           for item in (other.get("test_files") or [])}
+            if files and other_files and files & other_files:
+                return other
+            if module and str(other.get("module") or "").strip().lower() == module:
+                return other
+        return None
+
+    def regenerate_frozen_tests(self, node_id):
+        """实现完成后作废旧冻结测试并重新生成。
+
+        只重置测试冻结节点、其测试/评审/审核下游，不动已经成功的实现节点。
+        旧测试文件与 frozen_tests.json 登记项会先删除，重新生成并再次冻结后
+        才恢复“不可静默修改”的约束。
+        """
+        with self.lock:
+            if self.run.get("status") in ("SUCCESS", "FAILED", "CANCELLED"):
+                return False, "本次运行已经结束，不能重新生成冻结测试"
+            n = self.run["nodes"].get(node_id)
+            if not n:
+                return False, "节点不存在"
+            task = self._task_of(n)
+            is_testgen = bool(task.get("testgen_only")
+                              or "验收测试冻结" in str(n.get("name") or ""))
+            if (not is_testgen or n.get("kind") != "verification"
+                    or n.get("test_phase") != "frozen"
+                    or n.get("status") not in ("SUCCESS", "WAITING_HUMAN", "BLOCKED", "FAILED")):
+                return False, "只有已冻结的验收测试节点可以重新生成"
+            module_id = str(task.get("module_id") or "").strip()
+            impl_task_ids = {
+                t.get("id") for t in (self.run.get("tasks") or [])
+                if t.get("kind") == "implementation"
+                and str(t.get("module_id") or "").strip() == module_id
+            }
+            if impl_task_ids and not self._module_implementation_succeeded(n, task):
+                return False, "该模块实现尚未全部成功，不能按当前实现重新生成冻结测试"
+            workspace = self.run.get("workspace") or ""
+            removed = test_unit.discard_task_frozen_tests(workspace, task)
+            scope = self._descendants(node_id)
+            reset_ids = {node_id}
+            for did in scope:
+                node = self.run["nodes"].get(did)
+                if not node or did == node_id:
+                    continue
+                if node.get("kind") in ("verification", "review") or node.get("type") == "approval":
+                    reset_ids.add(did)
+            self._reset_after_return(reset_ids, node_id, "", "重新生成验收测试")
+            n["post_impl_refresh"] = True
+            n["test_phase"] = "generate"
+            n["test_files"] = []
+            n["frozen_tests"] = []
+            n["test_stage"] = ""
+            n["test_report"] = None
+            n["test_report_path"] = ""
+            n["test_feedback"] = ""
+            n["test_gen_retries"] = 0
+            n["frozen_entrypoint_repairs"] = 0
+            n["test_review"] = {
+                "status": "pending",
+                "comment": "旧冻结测试已作废，按当前实现重新生成",
+                "at": round(self.run.get("elapsed") or 0, 2),
+            }
+            for did in reset_ids:
+                node = self.run["nodes"].get(did)
+                if node and did != node_id:
+                    node["test_report"] = None
+                    node["test_report_path"] = ""
+            self._set_status(n, "READY", "重新生成验收测试")
+            if self.run["status"] in ("WAITING_HUMAN", "WAITING_REVIEW", "PAUSED"):
+                self.run["status"] = "RUNNING"
+                self._ensure_loop()
+            self._emit("node.regenerate_tests", node_id,
+                       "作废旧测试 %d 个，等待按实现重新生成" % len(removed))
+            self.persist()
+            self.cond.notify_all()
+            return True, "已作废 %d 个旧测试并重新生成" % len(removed)
 
     def skip_node(self, node_id):
         with self.lock:
@@ -5884,6 +6718,33 @@ class Engine:
             return False
         return any(d["status"] != "SUCCESS" for d in deps)
 
+    def _pending_testgen_for_test(self, n):
+        """冻结测试执行节点必须等待同模块的验收测试重新冻结完成。
+
+        regenerate_frozen_tests 会先把冻结节点置为 READY，同时重置下游测试；
+        测试节点原来只依赖实现节点，会在新测试落盘前抢跑，读到空的冻结登记并
+        误报“测试未冻结”。这里把它挡在同模块 testgen_only 节点未成功之前。
+        """
+        task = self._task_of(n) or {}
+        if (n.get("kind") != "verification" or task.get("testgen_only")
+                or not task.get("test_frozen")):
+            return []
+        module_id = str(task.get("module_id") or "").strip()
+        if not module_id:
+            return []
+        pending = []
+        for other in self.run["nodes"].values():
+            if other is n:
+                continue
+            other_task = self._task_of(other) or {}
+            if (other.get("kind") != "verification"
+                    or not other_task.get("testgen_only")
+                    or str(other_task.get("module_id") or "").strip() != module_id):
+                continue
+            if other.get("status") not in ("SUCCESS", "SKIPPED"):
+                pending.append(other)
+        return pending
+
     def _compute_ready(self):
         for n in sorted(self.run["nodes"].values(), key=lambda x: x["id"]):
             # 已阻断的节点：上游恢复后重新参与调度，否则永久卡死
@@ -5927,6 +6788,12 @@ class Engine:
                                  for d in waiting)))
                 continue
             if not all(d["status"] in ("SUCCESS", "SKIPPED") for d in deps):
+                continue
+            pending_testgen = self._pending_testgen_for_test(n)
+            if pending_testgen:
+                n["message"] = ("等待上游 %s 验收测试冻结"
+                                % "、".join("%s %s" % (d["id"], d.get("name") or "")
+                                           for d in pending_testgen))
                 continue
             if n.get("join") == "any":
                 if any(d["status"] == "SUCCESS" for d in deps):
@@ -6041,6 +6908,18 @@ class Engine:
         n["executing"] = False
         n.pop("exec_token", None)
         n.pop("exec_started", None)
+        # 测试/集成节点开始新一轮前，根目录的 test_report.json 是上一轮/上一个节点的
+        # 产物。Agent 会直接 read_file 它，如果不清掉就会把旧失败或旧通过当成自己的
+        # 结果；节点真正的历史报告仍保存在 .autflow/reports/<node>.json，不会被删。
+        if n.get("kind") in ("verification", "integration"):
+            ws_dir = str(self.run.get("workspace") or "")
+            if ws_dir:
+                try:
+                    stale = os.path.join(ws_dir, test_unit.REPORT_NAME)
+                    if os.path.isfile(stale):
+                        os.remove(stale)
+                except OSError:
+                    pass
         if n.get("kind") == "verification":
             task = self._task_of(n) or {}
             if task.get("test_frozen") and not task.get("testgen_only"):
@@ -6191,11 +7070,42 @@ class Engine:
             return "tool"
         return "llm"
 
+    def _module_implementation_succeeded(self, n, task):
+        """该任务所属模块的实现节点全部成功了吗？
+
+        `post_impl_refresh` 的含义是“实现已经存在，按真实导出重写旧冻结测试”。
+        它不能因为一次重新生成测试而被永久置真：模块实现还没完成时，测试
+        生成器必须继续看到设计 public_api，否则预实现测试会被“当前实现未导出”
+        挡死，形成死循环。
+        """
+        module_id = str(task.get("module_id") or "").strip()
+        if not module_id:
+            return False
+        impl_task_ids = {
+            t.get("id") for t in (self.run.get("tasks") or [])
+            if t.get("kind") == "implementation"
+            and str(t.get("module_id") or "").strip() == module_id
+        }
+        if not impl_task_ids:
+            return False
+        statuses = {}
+        for item in (self.run.get("nodes") or {}).values():
+            tid = item.get("task_id")
+            if tid in impl_task_ids:
+                statuses[tid] = item.get("status")
+        return all(statuses.get(tid) == "SUCCESS" for tid in impl_task_ids)
+
     def _task_of(self, n):
         tid = n.get("task_id")
         for t in (self.run.get("tasks") or []):
             if t.get("id") == tid:
-                return _clone(t)
+                task = _clone(t)
+                if n.get("post_impl_refresh") and self._module_implementation_succeeded(n, task):
+                    task["post_impl_refresh"] = True
+                    # 旧契约里的公开入口可能来自过时的风格假设；实现已存在时，
+                    # 让测试生成器直接读实际导出接口，而不是继续被错误清单锁死。
+                    task["public_api"] = []
+                return task
         return {}
 
     def _upstream_summaries(self, n):
@@ -6821,10 +7731,11 @@ class Engine:
             if contract_task is not None or node.get("kind") == "verification":
                 ctx["task"] = contract_mod.scoped_task(
                     ctx.get("task") or {}, contract_data, contract_task_all)
-        if contract_task is not None:
+        if contract_data:
             ctx = dict(ctx)
             ctx["contract"] = contract_data
-            ctx["contract_task"] = contract_task
+            if contract_task is not None:
+                ctx["contract_task"] = contract_task
         ws = tool_agent.Workspace(ws_dir).ensure()
         try:
             agent_settings = (SETTINGS.spec(ctx.get("ai_id"))
@@ -6968,6 +7879,13 @@ class Engine:
                     err.get("reason") or "结构化测试报告未通过"),
             )
         task = ctx.get("task") or {}
+        if str(task.get("module_id") or "").strip():
+            required_api = test_unit.task_public_api_prompt_entries(ws.root, task)
+            if required_api:
+                task = dict(task)
+                task["_required_public_api"] = required_api
+                ctx = dict(ctx)
+                ctx["task"] = task
         task_files = [str(path).replace("\\", "/").strip()
                       for path in (task.get("files") or []) if str(path).strip()]
         # 任务声明了落点时，ToolAgent 只能写这些文件；集成任务同样受声明
@@ -7044,6 +7962,18 @@ class Engine:
         if not result.ok:
             return result
         output = dict(result.output or {})
+        contract = ctx.get("contract") or self.run.get("contract") or {}
+        api_contract = contract.get("api_contract") or {}
+        if api_contract.get("routes") or api_contract.get("models"):
+            conflicts = contract_mod.design_contract_conflicts(
+                output, contract,
+                module_id=task.get("module_id") or node.get("module"))
+            if conflicts:
+                output["contract_conflicts"] = conflicts
+                reason = "设计与冻结验收契约冲突：" + "；".join(conflicts[:6])
+                self._agent_log(node.get("id"), "✗ " + reason)
+                return AgentResult.failure(
+                    make_error("DESIGN_CONTRACT_CONFLICT", reason), output)
         files = [str(path).replace("\\", "/").strip()
                  for path in (task.get("files") or []) if str(path).strip()]
         if files:
@@ -7077,6 +8007,31 @@ class Engine:
             output["summary"] = "已生成 %d 份模块设计文档" % len(written)
             self._agent_log(node.get("id"), "✓ 结构化设计文档已写入：%s"
                             % "、".join(written))
+            module_id = str(task.get("module_id") or node.get("module") or "").strip().lower()
+            if module_id:
+                manifest_path = _workspace_path(
+                    workspace, ".autflow/interface-manifest.json")
+                manifest = {"version": 1, "modules": {}}
+                if manifest_path and os.path.isfile(manifest_path):
+                    try:
+                        loaded = json.loads(_read_text(manifest_path) or "{}")
+                        if isinstance(loaded, dict) and isinstance(loaded.get("modules"), dict):
+                            manifest = loaded
+                            manifest.setdefault("modules", {})
+                    except (ValueError, TypeError):
+                        manifest = {"version": 1, "modules": {}}
+                manifest["version"] = 1
+                manifest["modules"][module_id] = {
+                    "title": task.get("title") or node.get("name") or module_id,
+                    "files": written,
+                    "public_api": [str(item).strip() for item in (output.get("public_api") or [])
+                                   if str(item).strip()],
+                    "endpoints": output.get("endpoints") or [],
+                }
+                if not manifest_path or not _write_text(
+                        manifest_path, json.dumps(manifest, ensure_ascii=False, indent=2)):
+                    return AgentResult.failure(make_error(
+                        "E-AGENT", "模块接口清单写入失败：%s" % module_id), output)
         return AgentResult.success(output)
 
     def _code_symbol_index(self, ws_dir):
@@ -7369,6 +8324,11 @@ class Engine:
             stall_key = (self.run.get("run_id") or "", node["id"], i)
             previous_digest = self._step_digests.get(stall_key)
             if previous_digest and digest == previous_digest:
+                current_text = _read_text(target) or ""
+                if snippet == current_text:
+                    self._agent_log(node["id"], "· 本步骤生成内容与当前文件一致，无需改动，继续")
+                    self._step_digests[stall_key] = digest
+                    continue
                 self._agent_log(node["id"], "· 本步骤输出与上次逐字相同，改为整文件重写")
                 try:
                     snippet = _generate_step_code(
@@ -7384,6 +8344,13 @@ class Engine:
                 except Exception as exc:
                     snippet, error = "", str(exc)[:200]
                 snippet = _auto_import(snippet, rel, index) if snippet else ""
+                if snippet and not error:
+                    error = _syntax_error(rel, snippet)
+                if error or not snippet:
+                    failed.append({"index": i, "path": rel, "error": error or "重写没有产出"})
+                    self._agent_log(node["id"], "✗ %s：%s" % (
+                        step.get("title") or rel, error or "重写没有产出"))
+                    continue
                 digest = hashlib.sha1(snippet.encode("utf-8")).hexdigest() if snippet else ""
                 base = ""      # 整文件重写：不追加到旧内容后面
                 if not snippet or digest == previous_digest:
@@ -7437,6 +8404,17 @@ class Engine:
         })
     def _run_agent(self, node_id, token, ctx):
         """线程池工作线程：只执行，不改引擎状态，结果丢进队列。"""
+        contract_data = ctx.get("contract") or self.run.get("contract") or {}
+        ctask = (contract_mod.task_for_node(
+            contract_data, ctx["node"], ctx.get("task")) if contract_data else None)
+        if ctask:
+            # 合同是任务的权威来源；软模式下也不能让旧运行里的 task.files /
+            # task.acceptance 继续覆盖已冻结契约，否则种子任务会继续写根目录别名。
+            ctx = dict(ctx)
+            ctx["contract"] = contract_data
+            ctx["contract_task"] = ctask
+            ctx["task"] = contract_mod.scoped_task(
+                ctx.get("task") or {}, contract_data, ctask)
         try:
             if ctx.get("fault"):
                 result = AgentResult.failure(ctx["fault"])
@@ -7456,6 +8434,80 @@ class Engine:
             if not isinstance(result, AgentResult):
                 result = AgentResult.failure(
                     make_error("E-AGENT", "执行器返回了非法结果类型"))
+            if (isinstance(result, AgentResult) and result.ok
+                    and str(ctx["node"].get("out_schema") or "") == "prd-v1"):
+                conflicts = contract_mod.prd_contract_conflicts(
+                    result.output or {}, ctx.get("contract"))
+                if conflicts:
+                    reason = ("PRD/验收与冻结契约冲突：" +
+                              "；".join(conflicts[:6]))
+                    result = AgentResult.failure(
+                        make_error("PRD_CONTRACT_CONFLICT", reason),
+                        dict(result.output or {}))
+            if (isinstance(result, AgentResult) and result.ok
+                    and self._node_kind(ctx["node"]) in (
+                        "implementation", "api", "data", "assembly", "contract")):
+                ws_dir = (ctx.get("workspace") or self.run.get("workspace") or "")
+                task = ctx.get("task") or self._task_of(ctx["node"]) or {}
+                if ws_dir and str(task.get("module_id") or "").strip():
+                    missing_api = test_unit.design_public_api_problems(ws_dir, task)
+                    undeclared_calls = test_unit.implementation_public_api_call_problems(
+                        ws_dir, task)
+                    if missing_api or undeclared_calls:
+                        parts = []
+                        if missing_api:
+                            parts.append("实现未落地设计 public_api："
+                                         + "；".join(missing_api[:8]))
+                        if undeclared_calls:
+                            parts.append("接口层调用了设计未声明的入口："
+                                         + "；".join(undeclared_calls[:8]))
+                        reason = ("；".join(parts) +
+                                  "。请补齐这些导出的函数/类/异常/常量，并让接口层只调用"
+                                  "设计公开入口后重新完成；"
+                                  "不要通过删改设计或测试来绕过。")
+                        result = AgentResult.failure(
+                            make_error("E-FORMAT", reason),
+                            dict(result.output or {}))
+                smoke_task = ctx.get("task") or self._task_of(ctx["node"]) or {}
+                if (isinstance(result, AgentResult) and result.ok and ws_dir
+                        and str(smoke_task.get("part") or "") == "integrate"):
+                    smoke = test_unit.startup_smoke_problems(
+                        ws_dir, smoke_task,
+                        self.run.get("contract") or ctx.get("contract") or {})
+                    if smoke:
+                        reason = ("启动冒烟未通过：%s。请按契约补齐可导入的应用入口、"
+                                  "启动命令与启动脚本后重新完成；不要删除入口或改写契约绕过。"
+                                  % "；".join(smoke[:6]))
+                        result = AgentResult.failure(
+                            make_error("E-FORMAT", reason),
+                            dict(result.output or {}))
+                if (isinstance(result, AgentResult) and result.ok and ws_dir
+                        and str(smoke_task.get("part") or "") == "integrate"):
+                    frontend = contract_mod.frontend_contract_problems(
+                        ws_dir, self.run.get("contract") or ctx.get("contract") or {})
+                    if frontend:
+                        reason = ("静态前端未满足契约必填字段：%s。请在 static 前端的表单和"
+                                  "请求体中补齐这些字段，字段名与契约验收一致；不要通过改契约"
+                                  "或降低验收绕过。" % "；".join(frontend[:6]))
+                        result = AgentResult.failure(
+                            make_error("E-FORMAT", reason),
+                            dict(result.output or {}))
+            if (isinstance(result, AgentResult) and result.ok
+                    and self._node_kind(ctx["node"]) in (
+                        "implementation", "api", "data", "assembly", "contract",
+                        "foundation")):
+                ws_dir = (ctx.get("workspace") or self.run.get("workspace") or "")
+                seed_task = ctx.get("task") or self._task_of(ctx["node"]) or {}
+                if ws_dir and str(seed_task.get("part") or "") == "seed":
+                    seed_problems = contract_mod.seed_data_problems(
+                        ws_dir, self.run.get("contract") or ctx.get("contract") or {})
+                    if seed_problems:
+                        reason = ("固定数据不符合规格契约：%s。请按规格固定数据重新生成 "
+                                  "data 目录下的 JSON 文件，不要修改契约或减少验收。"
+                                  % "；".join(seed_problems[:8]))
+                        result = AgentResult.failure(
+                            make_error("E-FORMAT", reason),
+                            dict(result.output or {}))
         except Exception as exc:                    # 执行器异常不应拖垮调度线程
             result = AgentResult.failure(
                 make_error("E-AGENT", "执行器异常：%s" % exc))
@@ -7758,6 +8810,9 @@ class Engine:
                 n["test_files"] = [item["path"] for item in frozen["files"]]
                 n["frozen_tests"] = frozen["files"]
                 n["test_phase"] = "frozen"
+                # 冻结节点只负责生成测试，不能残留上一轮真实执行的失败报告。
+                n["test_report"] = None
+                n["test_report_path"] = ""
                 n["test_review"] = {
                     "status": "frozen",
                     "comment": "验收测试已按规格冻结，后续实现不得改测试",
@@ -7773,6 +8828,8 @@ class Engine:
 
             n["test_phase"] = "review"
             n["test_stage"] = output.get("test_stage") or ""
+            n["test_report"] = None
+            n["test_report_path"] = ""
             n["test_files"] = list(output.get("test_files") or [])
             n["uncovered_acceptance"] = list(output.get("uncovered_acceptance") or [])
             n["test_review"] = {"status": "pending", "comment": "", "at": None}
@@ -7858,6 +8915,9 @@ class Engine:
                 self._mark_run_step(n, "failed", "没有产出结构化测试报告")
                 return self._handle_test_failure(n, AgentResult.failure(error))
             self._store_test_result(n, output)
+            # 冻结测试任务直接进入执行阶段，不会经过“生成阶段”那次 output 写入；
+            # 这里补记执行结果，否则节点 SUCCESS 却 output=None，下游评审读到空。
+            n["output"] = output
             report = output.get("test_report") or n.get("test_report") or {}
             execution = report.get("execution") or {}
             if (output.get("mock") or execution.get("kind") == "mock"
@@ -7955,6 +9015,11 @@ class Engine:
                                  else "完成并通过质量门")
 
         error = result.error or make_error("E-AGENT", "执行器返回未知错误")
+        # 集成节点（N44）以前落入通用 `_fail`，绕过 `_handle_test_failure`
+        # 的集成测试修复/报告落盘/AC 归因逻辑；测试失败必须先走专用入口。
+        if (n.get("kind") == "integration"
+                and error.get("code") == "E-TEST-FAIL"):
+            return self._handle_test_failure(n, result)
         failed_output = result.output or {}
         if isinstance(failed_output, dict) and failed_output.get("step_failed"):
             n["steps_state"] = failed_output.get("steps") or n.get("steps_state") or []
@@ -8119,6 +9184,162 @@ class Engine:
                     paths.append(str(path).replace("\\", "/"))
         return paths
 
+    def _rollback_owner_from_test_symbols(self, n, tail):
+        """按失败测试函数实际引用的模块，定位对应的实现任务。
+
+        pytest 的断言/返回值错误往往只显示测试文件行号（例如测试调用
+        ``m5_service.checkin`` 后在测试里取字段失败），traceback 里不会出现
+        实现文件路径。此时仅按文件路径匹配会落到 test 节点的默认 rollback_to
+        （通常是 API 实现节点），反复修改并不拥有该 service 的节点。这里从
+        失败测试函数的 import 别名与调用族解析它引用的真实模块文件，再与
+        祖先实现节点声明的文件比对，把返工送回真正负责该模块的节点。
+        """
+        ws = self.run.get("workspace") or ""
+        if not ws:
+            return None
+        failed = re.findall(
+            r"(?m)^(?:FAILED|ERROR)\s+([^\s:]+\.py)::([\w\-]+)",
+            str(tail or ""))
+        if not failed:
+            return None
+        files = []
+        for rel, _name in failed:
+            if rel not in files:
+                files.append(rel)
+        names = {name for _rel, name in failed}
+        candidates = [node for node in self._ancestor_nodes(n)
+                      if node.get("kind") in ("implementation", "foundation")]
+        if not candidates:
+            return None
+
+        def dotted(node):
+            if isinstance(node, ast.Name):
+                return [node.id]
+            if isinstance(node, ast.Attribute):
+                base = dotted(node.value)
+                return base + [node.attr] if base else None
+            return None
+
+        def resolve_module(module):
+            parts = [part for part in str(module or "").split(".") if part]
+            for end in range(len(parts), 0, -1):
+                base = "/".join(parts[:end])
+                for rel_path in (base + ".py", base + "/__init__.py"):
+                    if os.path.isfile(os.path.join(ws, *rel_path.split("/"))):
+                        return rel_path
+            return None
+
+        referenced = set()
+        for rel in files:
+            path = os.path.join(ws, *rel.replace("\\", "/").split("/"))
+            try:
+                with open(path, encoding="utf-8") as stream:
+                    tree = ast.parse(stream.read(), filename=rel)
+            except (OSError, SyntaxError, UnicodeError):
+                continue
+            aliases = {}
+            for item in ast.walk(tree):
+                if isinstance(item, ast.ImportFrom):
+                    for alias in item.names:
+                        if alias.name == "*":
+                            continue
+                        aliases[alias.asname or alias.name] = (
+                            (item.module + "." if item.module else "")
+                            + alias.name)
+                elif isinstance(item, ast.Import):
+                    for alias in item.names:
+                        if alias.asname:
+                            aliases[alias.asname] = alias.name
+                        else:
+                            top = alias.name.split(".")[0]
+                            aliases[top] = top
+            funcs = {item.name: item for item in tree.body
+                     if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))}
+            selected = [funcs[name] for name in names if name in funcs]
+            if not selected:
+                selected = [func for name, func in funcs.items()
+                            if name.startswith("test")]
+            for func in selected:
+                for item in ast.walk(func):
+                    parts = dotted(item)
+                    if not parts or parts[0] not in aliases:
+                        continue
+                    module = aliases[parts[0]]
+                    if len(parts) > 1:
+                        module = module + "." + ".".join(parts[1:])
+                    resolved = resolve_module(module)
+                    if resolved:
+                        referenced.add(resolved.lower())
+        if not referenced:
+            return None
+        best, best_score = None, 0
+        for candidate in candidates:
+            owned = {item.lower().lstrip("./")
+                     for item in self._node_owned_paths(candidate)}
+            score = len(referenced & owned)
+            if score > best_score:
+                best, best_score = candidate, score
+        return best
+
+    def _rollback_owner_from_failed_acceptances(self, n, tail):
+        """按失败测试名中的 AC 编号查找真正实现该类验收的模块节点。
+
+        集成节点只拥有 tests/test_integration.py，断言失败（尤其是走 HTTP 的
+        行为错误）在 traceback 中不会出现实现文件路径，也无法用测试导入符号
+        定位模块。验收条款本身已经记录了 implemented_by_task_id，测试名
+        又通常带 AC 编号（如 test_ac_m4_01_...），因此优先用这条确定性的
+        规格→任务映射选择回退模块，而不是退回到装配节点反复重写外壳。
+        """
+        ws = self.run.get("workspace") or ""
+        if not ws:
+            return None
+        failed = re.findall(
+            r"(?m)^(?:FAILED|ERROR)\s+([^\s:]+\.py)::([\w\-]+)",
+            str(tail or ""))
+        if not failed:
+            return None
+        ac_ids = set()
+        for _rel, name in failed:
+            for match in re.finditer(
+                    r"(?i)(?:^|_)ac_([a-z0-9]+)_(\d+)", name):
+                ac_ids.add("AC-%s-%02d" % (match.group(1).upper(),
+                                           int(match.group(2))))
+        if not ac_ids:
+            return None
+        try:
+            contract_data = contract_mod.load_contract(ws)
+        except Exception:
+            contract_data = None
+        if not isinstance(contract_data, dict):
+            return None
+        tasks_by_id = {str(task.get("task_id") or task.get("id") or ""): task
+                       for task in (contract_data.get("tasks") or [])
+                       if isinstance(task, dict)}
+        acceptance_by_id = {str(item.get("acceptance_id") or "").upper(): item
+                            for item in (contract_data.get("acceptance") or [])
+                            if isinstance(item, dict)}
+        counts = {}
+        for ac_id in ac_ids:
+            item = acceptance_by_id.get(ac_id) or {}
+            task_id = str(item.get("implemented_by_task_id") or "")
+            if not task_id:
+                continue
+            counts[task_id] = counts.get(task_id, 0) + 1
+        if not counts:
+            return None
+        ancestors = [node for node in self._ancestor_nodes(n)
+                     if node.get("kind") in ("implementation", "foundation")]
+        if not ancestors:
+            return None
+        for task_id in sorted(counts, key=lambda key: (-counts[key], key)):
+            for node in ancestors:
+                if str(node.get("task_id") or "") != task_id:
+                    continue
+                task = tasks_by_id.get(task_id) or {}
+                if str(task.get("module_id") or ""):
+                    return node
+        return None
+
     def _rollback_target_for_failure(self, n, tail):
         """按失败现场出现的文件路径回退到真正负责它的实现/骨架节点。
 
@@ -8140,6 +9361,12 @@ class Engine:
                             item.endswith("/" + low) or item == low
                             for item in mentioned):
                         return node
+        symbol_owner = self._rollback_owner_from_test_symbols(n, tail)
+        if symbol_owner is not None:
+            return symbol_owner
+        acceptance_owner = self._rollback_owner_from_failed_acceptances(n, tail)
+        if acceptance_owner is not None:
+            return acceptance_owner
         mapped = nodes.get(n.get("rollback_to"))
         if mapped and mapped.get("kind") in ("implementation", "foundation"):
             return mapped
@@ -8147,6 +9374,39 @@ class Engine:
             if node.get("kind") == "implementation":
                 return node
         return candidates[0] if candidates else None
+
+    def _propagate_failure_context(self, target, affected, context_text,
+                                   kind, source_id, round_no=0):
+        """把失败现场同步给同一模块的所有实现节点。
+
+        回退通常重置整个下游链路，但只有回退目标自己拿到失败上下文时，
+        同模块的 API 适配层/服务层虽然会重跑，却看不到真正失败的断言；
+        重新生成的结果往往还是同一份，流程继续来回拉扯。这里按任务的
+        module_id 做一次窄范围传播，只影响被重置的同模块实现节点。
+        """
+        module_id = str((self._task_of(target) or {}).get("module_id") or "")
+        if not module_id or not context_text:
+            return []
+        delivered = []
+        for node_id in sorted(affected):
+            item = self.run["nodes"].get(node_id)
+            if not item or item is target:
+                continue
+            if item.get("kind") not in ("implementation", "foundation"):
+                continue
+            task = self._task_of(item) or {}
+            if str(task.get("module_id") or "") != module_id:
+                continue
+            item["rework_context"] = context_text
+            item["rework"] = {
+                "note": context_text[:200],
+                "round": round_no,
+                "kind": kind,
+                "by": source_id,
+                "at": round(self.run.get("elapsed") or 0.0, 2),
+            }
+            delivered.append(node_id)
+        return delivered
 
     def _reset_rollback_nodes(self, target_id, test_node):
         """把回退目标及其全部下游重置为 PENDING，保留上游已完成结果。
@@ -8191,6 +9451,90 @@ class Engine:
                                  if a.get("node") not in affected]
         return affected
 
+    def _store_failed_test_output(self, n, output, error, run_id, attempt_no):
+        """测试失败时先保存报告再回退/熔断。
+
+        集成节点的测试命令由 ToolAgent 直接执行，失败 output 往往只有
+        output_tail/通过数，没有 test_report；而回退会清空节点 output。
+        不先在这里落盘，节点、人工重试和回退目标都只剩“退出码 1”。
+        """
+        if not isinstance(output, dict):
+            return
+        report = output.get("test_report")
+        if not isinstance(report, dict) or not report:
+            tail = str(output.get("output_tail") or output.get("output") or "")
+            if not tail:
+                return
+            parsed = tool_agent.parse_test_output(tail)
+            passed = int(output.get("passed") or parsed.get("passed") or 0)
+            total = int(output.get("total") or parsed.get("total") or 0)
+            cases = []
+            seen = set()
+            for line in tail.splitlines():
+                match = re.match(
+                    r"^(FAILED|ERROR)\s+(\S+)(?:\s+-\s+.*)?$", line.strip())
+                if not match:
+                    continue
+                case_id = match.group(2)
+                if case_id in seen:
+                    continue
+                seen.add(case_id)
+                cases.append({
+                    "case_id": case_id,
+                    "file": case_id.split("::", 1)[0],
+                    "status": "failed" if match.group(1) == "FAILED" else "error",
+                })
+            if not total and cases:
+                total = len(cases)
+            failed = max(0, total - passed)
+            if total and not failed and cases:
+                failed = len(cases)
+            report = {
+                "artifact": "test-v1",
+                "run_id": run_id,
+                "node_id": n.get("id"),
+                "attempt": attempt_no,
+                "summary": {"passed": passed, "failed": failed,
+                            "skipped": 0, "collect_errors": 0},
+                "cases": cases,
+                "coverage": [],
+                "uncovered_acceptance": [],
+                "manual_pending": [],
+                "command": str(output.get("command") or ""),
+                "output_tail": tail[-8000:],
+                "runtime_verified": True,
+                "execution": {"kind": "real", "runner": "pytest",
+                              "real_tests": True, "runtime_verified": True,
+                              "mock": False, "demo": False,
+                              "executed_cases": total},
+                "error_code": str(error.get("code") or "FAILED_TEST"),
+                "failure_signature": test_unit.normalize_signature(
+                    tail, error.get("reason") or "测试未通过"),
+            }
+            output["test_report"] = report
+            try:
+                path = test_unit.write_report(
+                    str(self.run.get("workspace") or ""), report, node=n)
+                output["test_report_path"] = path
+            except Exception:
+                pass
+        self._store_test_result(n, output)
+
+    def _persist_node_report(self, n, report):
+        """把本轮最终报告同步到节点字段并写盘。
+
+        失败归因/测试自愈会继续修改 failure_owner、test_repairable 等字段，
+        只更新 output 里的副本会让节点和报告文件停在旧归属。
+        """
+        if not isinstance(report, dict) or not report:
+            return
+        n["test_report"] = report
+        try:
+            n["test_report_path"] = test_unit.write_report(
+                str(self.run.get("workspace") or ""), report, node=n)
+        except Exception:
+            pass
+
     def _handle_test_failure(self, n, result):
         error = result.error or make_error("FAILED_TEST", "测试单元执行失败")
         output = result.output or {}
@@ -8207,11 +9551,113 @@ class Engine:
         if isinstance(output, dict) and isinstance(output.get("steps"), list):
             if output.get("steps"):
                 n["steps_state"] = output["steps"]
-        # 演示/场景注入的 E-TEST-FAIL 代表验收未通过，应复用声明式
-        # rollback_to 回退；不能像普通测试执行错误一样送 TestGenAgent 重写。
-        if self._controlled_rollback(n, error, output):
+        # 集成测试节点自己刚写出的测试文件不是冻结验收契约。若失败是测试自己的
+        # 接口假设/导入/语法错误，先让集成节点带失败现场重写测试，不能直接回退
+        # 实现——否则 implementation 会被迫迎合测试臆造的方法，且 N44 永远没有
+        # 机会修正自己的夹具。真正的实现缺陷仍走下面的 decision/rollback。
+        integration_test_repair = False
+        if n.get("kind") == "integration" and error.get("code") == "E-TEST-FAIL":
+            early_report = output.get("test_report") if isinstance(output, dict) else None
+            if not isinstance(early_report, dict):
+                early_report = {}
+            early_owner = str(early_report.get("failure_owner") or "")
+            if early_owner != "implementation":
+                early_parts = [test_unit.failure_context(output, self.run.get("workspace"))]
+                early_parts.append(str((output or {}).get("output_tail") or ""))
+                early_tail = "\n".join(part for part in early_parts if part)
+                early_diag = test_unit.diagnose_failure(
+                    error.get("code"), early_tail,
+                    error.get("reason") or "", early_report)
+                collection_or_fixture_error = bool(
+                    re.search(r"(?m)^ERROR\s+tests/", early_tail))
+                if (early_owner == "test" or collection_or_fixture_error
+                        or str(early_diag.get("class") or "") in (
+                            "INTERFACE_MISMATCH", "IMPORT_CONTRACT", "SYNTAX_ERROR",
+                            "NO_TESTS", "TRUNCATED_OUTPUT")):
+                    integration_test_repair = True
+        # 演示/场景注入的 E-TEST-FAIL 代表验收未通过，应回退到失败文件真正的
+        # 负责节点，而不是一律回退到声明装配节点；不能像普通测试执行错误一样
+        # 送 TestGenAgent 重写。
+        rollback_tail = (test_unit.failure_context(output, self.run.get("workspace"))
+                         or str(error.get("reason") or "测试未通过"))
+        # failure_context 有时只有断言片段，没有 pytest 的 FAILED 摘要；把本轮
+        # 报告中的失败用例名补进去，失败回退才能按 test_ac_mX_NN 精确找到模块。
+        rollback_report = (output.get("test_report")
+                           if isinstance(output, dict) and isinstance(
+                               output.get("test_report"), dict) else {})
+        failed_names = []
+        _task = self._task_of(n) or {}
+        default_test_file = ""
+        for _path in (_task.get("files") or []):
+            text = str(_path or "").replace("\\", "/")
+            if text.endswith(".py"):
+                default_test_file = text
+                break
+        if not default_test_file and str(n.get("kind") or "") == "integration":
+            default_test_file = "tests/test_integration.py"
+        for case in (rollback_report.get("cases") or []):
+            if not isinstance(case, dict):
+                continue
+            if str(case.get("status") or "").lower() not in ("failed", "error"):
+                continue
+            case_id = str(case.get("case_id") or case.get("name") or "")
+            file_name = str(case.get("file") or "").replace("\\", "/")
+            if not file_name:
+                file_name = default_test_file
+            if case_id and "::" not in case_id and file_name:
+                failed_names.append("FAILED %s::%s" % (file_name, case_id))
+        if failed_names:
+            extra_names = [line for line in failed_names
+                           if line not in rollback_tail]
+            if extra_names:
+                rollback_tail = (rollback_tail + "\n"
+                                 + "\n".join(extra_names)).strip()
+        # 集成测试自身的基础设施/夹具错误（service fixture 与固定端口重复启动、
+        # Windows 直接调 bash）不是实现缺陷。先让集成节点带失败现场修复测试，
+        # 否则会错误回退 M5/M6 实现，陷入“实现反复迎合错误测试”的循环。
+        if (not integration_test_repair
+                and str(n.get("kind") or "") == "integration"
+                and str(error.get("code") or "") == "E-TEST-FAIL"):
+            infra_problems = test_unit.integration_test_infrastructure_problems(
+                self.run.get("workspace"), failed_names)
+            if infra_problems:
+                integration_test_repair = True
+                infra_note = ("集成测试基础设施问题（需由集成测试节点先修复，"
+                              "不要把实现回退给模块）：\n"
+                              + "\n".join("- " + item for item in infra_problems))
+                if isinstance(output, dict):
+                    output["output_tail"] = (
+                        str(output.get("output_tail") or "") + "\n"
+                        + infra_note).strip()
+                if isinstance(output, dict) and isinstance(
+                        output.get("test_report"), dict):
+                    output["test_report"]["failure_owner"] = "test"
+                    output["test_report"]["test_repairable"] = True
+                    output["test_report"]["test_repair_reason"] = (
+                        "integration_test_infrastructure")
+                rollback_tail = (rollback_tail + "\n" + infra_note).strip()
+                n.setdefault("logs", []).append("· " + infra_note)
+        # 集成测试还可能包含验收条款之外的补充测试（如种子数据自检）。
+        # 它们失败时没有任何 AC 可以映射到实现任务，旧逻辑会兜底回退到
+        # 装配节点，导致“测试/测试数据写错、装配反复重写”的死循环。
+        # 如果一个失败用例都映射不到实现验收，先让集成节点带着完整失败
+        # 现场修自己的测试；真正有 AC 归属的实现缺陷仍走回退。
+        if (not integration_test_repair and str(n.get("kind") or "") == "integration"
+                and str(error.get("code") or "") == "E-TEST-FAIL"):
+            failed_test_names = re.findall(
+                r"(?m)^(?:FAILED|ERROR)\s+\S+\.py::([\w\-]+)", rollback_tail)
+            has_acceptance_name = any(
+                re.search(r"(?i)(?:^|_)ac_[a-z0-9]+_\d+", name)
+                for name in failed_test_names)
+            if failed_test_names and not has_acceptance_name:
+                integration_test_repair = True
+        rollback_target = self._rollback_target_for_failure(n, rollback_tail)
+        # 回退/测试自愈都会清空 n.output；先把失败报告与统计挂到节点并落盘，
+        # 否则“测试失败但没有报告”会让重试证据、人工诊断和下游审核全是空的。
+        self._store_failed_test_output(n, output, error, run_id, attempt_no)
+        if not integration_test_repair and self._controlled_rollback(
+                n, error, output, rollback_target):
             return
-        self._store_test_result(n, output)
         code = error.get("code") or "FAILED_TEST"
         reason = error.get("reason") or "测试单元执行失败"
         # 带上工作区：失败现场会附带失败测试源码片段，实现节点返工时
@@ -8238,6 +9684,22 @@ class Engine:
                 old_report, run_id, str(n.get("id") or ""), attempt_no) else {})
         if not isinstance(report, dict):
             report = {}
+        if integration_test_repair:
+            report = dict(report)
+            report.setdefault("artifact", "test-v1")
+            report.setdefault("run_id", run_id)
+            report.setdefault("node_id", n.get("id"))
+            report.setdefault("attempt", attempt_no)
+            report["failure_owner"] = "test"
+            report["test_repairable"] = True
+            report["test_repair_reason"] = "integration_test_interface"
+            sig_text = (test_unit.failure_context(output, self.run.get("workspace"))
+                        or (output or {}).get("output_tail") or "")
+            report["failure_signature"] = str(
+                report.get("failure_signature")
+                or test_unit.normalize_signature(sig_text, error.get("reason") or ""))
+            if isinstance(output, dict):
+                output["test_report"] = report
         owner = "test" if testgen_failure else str(report.get("failure_owner") or "")
         category = (contract_mod.classify_failure(report, code)
                     if contract_data else "")
@@ -8246,6 +9708,28 @@ class Engine:
                 owner = "test"
             elif category == "IMPLEMENTATION_ERROR":
                 owner = "implementation"
+        _task = self._task_of(n) or {}
+        if contract_data and owner == "test":
+            # 冻结测试断言 HTTP 成功状态码时，traceback 往往只有测试帧；
+            # 若期望值正是本模块路由在契约里声明的成功状态，而实现返回了
+            # 另一个 2xx，应按契约归因实现，而不是把正确测试判成测试错误。
+            status_evidence = contract_mod.contract_status_attribution(
+                report, _task, contract_data)
+            if status_evidence:
+                owner = "implementation"
+                report = dict(report)
+                report["failure_owner"] = "implementation"
+                report["owner_uncertain"] = False
+                report["attribution"] = "contract_status"
+                report["contract_status_assertion"] = status_evidence
+                if isinstance(output, dict):
+                    output["test_report"] = report
+                n["logs"].append(
+                    "· 契约状态断言归因：%s %s 期望 %s，实现返回 %s"
+                    % ("/".join(status_evidence.get("methods") or []),
+                       status_evidence.get("path"),
+                       status_evidence.get("expected_status"),
+                       status_evidence.get("actual_status")))
         retry_policy = ((ctask or {}).get("retry_policy") or {}) if contract_data else {}
         auto_limit = retry_policy.get("max_auto_retries")
         auto_limit = int(auto_limit) if auto_limit is not None else None
@@ -8254,11 +9738,42 @@ class Engine:
         signature = test_unit.normalize_signature(
             report.get("failure_signature") or tail or reason, reason)
         diag = test_unit.diagnose_failure(code, tail, reason, report)
-        _task = self._task_of(n) or {}
         # 冻结测试是只读契约。只有实现前、尚未冻结的测试生成任务还能按真实
         # 接口重写；冻结后的任务无论入口猜错还是测试自身有错，都不自动重写。
         frozen_locked = bool(_task.get("test_frozen")
                              and not _task.get("testgen_only"))
+        # Frozen tests remain read-only during ordinary assertion failures, but
+        # an import of a handler that the module never exposed is a test
+        # generation error. Invalidate that frozen test node once and regenerate
+        # from the implementation's real API, without rewriting implementation.
+        if (frozen_locked and owner == "test"
+                and test_unit.is_entrypoint_failure_repairable(
+                    code, signature, "\n".join([tail, reason]))):
+            source = self._testgen_source_for(n)
+            if source is not None:
+                repairs = int(source.get("frozen_entrypoint_repairs") or 0)
+                if repairs < 1:
+                    source_id = str(source.get("id") or "")
+                    ok, why = self.regenerate_frozen_tests(source_id)
+                    if ok:
+                        source = self.run["nodes"].get(source_id) or source
+                        source["frozen_entrypoint_repairs"] = repairs + 1
+                        source.setdefault("logs", []).append(
+                            "↻ 冻结测试与实现接口不匹配，已按当前实现重新生成（自动 %d/1）"
+                            % (repairs + 1))
+                        n["failure_route"] = {
+                            "action": "regenerate_tests",
+                            "reason": "frozen_interface_mismatch",
+                            "owner": "test",
+                            "category": category,
+                            "signature": signature,
+                            "message": "冻结测试与实现接口不匹配，按真实实现重新生成测试",
+                            "at": round(self.run.get("elapsed") or 0, 2),
+                        }
+                        self._emit("test.regenerated", source_id,
+                                   "冻结测试与实现接口不匹配，已自动作废并按实现重新生成")
+                        self.persist()
+                        return
         # 冻结验收测试如果是“猜错了公开入口/启动脚本”（例如测试假设模块暴露
         # app/client/create_app，而真实实现暴露 handler 或 create_api），属于
         # 测试生成错误，只在测试尚未冻结时按真实接口重写并重新冻结；不能
@@ -8307,13 +9822,18 @@ class Engine:
         # 冻结测试不再有任何自动重写路径；保留函数参数以兼容旧调用方。
         frozen_repairable = False
         entrypoint_repair = False
-        rollback_target = self._rollback_target_for_failure(n, tail)
+        rollback_target = self._rollback_target_for_failure(n, rollback_tail or tail)
         rollback_limit = int(test_unit.DEFAULT_MAX_ROLLBACKS
                              if n.get("max_rollbacks") is None
                              else n.get("max_rollbacks"))
         if auto_limit is not None:
             rollback_limit = min(rollback_limit, auto_limit)
         test_limit = auto_limit if auto_limit is not None else 2
+        self._persist_node_report(n, report)
+        # 人工重试不抹掉累计回退历史，只把预算起点前移；策略判断使用本轮
+        # 人工介入之后的回退次数。
+        budget_floor = int(n.get("rollback_budget_floor") or 0)
+        rollback_used = max(0, int(n.get("rollback_count") or 0) - budget_floor)
         decision = failure_policy.decide_test_failure(
             error_code=code,
             category=category,
@@ -8329,7 +9849,7 @@ class Engine:
             same_limit=same_limit,
             test_retries=int(n.get("test_gen_retries") or 0),
             test_limit=test_limit,
-            rollbacks=int(n.get("rollback_count") or 0),
+            rollbacks=rollback_used,
             rollback_limit=rollback_limit,
             rollback_target=str((rollback_target or {}).get("id") or ""),
             frozen_repairs=int(n.get("frozen_entrypoint_repairs") or 0),
@@ -8361,7 +9881,7 @@ class Engine:
             if decision.get("test_retries") is not None:
                 n["test_gen_retries"] = int(decision["test_retries"])
             if decision.get("rollbacks") is not None:
-                n["rollback_count"] = int(decision["rollbacks"])
+                n["rollback_count"] = budget_floor + int(decision["rollbacks"])
             n.pop("frozen_repair_pending", None)
             self._set_status(n, "WAITING_HUMAN",
                              message if reason_code != "environment"
@@ -8409,7 +9929,7 @@ class Engine:
             return
 
         rollbacks = int(decision.get("rollbacks") or 0)
-        n["rollback_count"] = rollbacks
+        n["rollback_count"] = budget_floor + rollbacks
         record = {
             "count": rollbacks,
             "error_code": code,
@@ -8583,12 +10103,18 @@ class Engine:
         except Exception:
             return 2
 
-    def _review_has_critical(self, report):
+    def _review_has_blocking(self, report):
+        """评审存在 critical / high 时不能按 warn 直接自动放行。
+
+        high 是明确的具体缺陷（例如接口返回结构与设计不符、输入校验抛异常），
+        只凭总分过线就放行会把已知的集成故障带到下游；让它在自动返工轮次里
+        按任务文件拆给对应实现节点修复，到上限后仍按原策略带风险放行。
+        """
         report = report or {}
         static = report.get("static") or {}
         if int(static.get("syntax_errors") or 0):
             return True
-        return any(str(item.get("severity") or "").lower() == "critical"
+        return any(str(item.get("severity") or "").lower() in ("critical", "high")
                    for item in (report.get("findings") or [])
                    if isinstance(item, dict))
 
@@ -8621,13 +10147,13 @@ class Engine:
         except Exception:
             min_score, accept_unresolved = 70, True
         score = int(report.get("score") or 0)
-        critical = self._review_has_critical(report)
-        if verdict == "warn" and score >= min_score and not critical:
+        blocking = self._review_has_blocking(report)
+        if verdict == "warn" and score >= min_score and not blocking:
             ok, _ = self.approve_review(
                 n["id"], comment="AI 评审 warn（%d 分）达到自动通过阈值，自动放行" % score,
                 by="自动审核")
             if ok:
-                n["logs"].append("→ AI 评审 warn（%d 分）达到阈值且无 critical，自动放行" % score)
+                n["logs"].append("→ AI 评审 warn（%d 分）达到阈值且无 critical/high，自动放行" % score)
             return ok
         rounds = int(n.get("auto_review_rounds") or 0)
         limit = self._auto_review_rounds()
@@ -8643,6 +10169,11 @@ class Engine:
                     % (verdict, score, target, rounds + 1, limit))
                 return ok
             n["auto_review_rounds"] = rounds
+        if blocking:
+            n["logs"].append(
+                "⚠ AI 评审 %s（%d 分）存在 critical/high 缺陷，本轮不自动带风险放行，"
+                "等待人工处理" % (verdict, score))
+            return False
         if accept_unresolved:
             n["auto_review_risk_accepted"] = True
             n["logs"].append(
@@ -8669,12 +10200,15 @@ class Engine:
         n.pop("retry_signature", None)
         n.pop("format_failure_signature", None)
         n.pop("format_failure_count", None)
+        n.pop("contract_failure_signature", None)
+        n.pop("contract_failure_count", None)
         n["rework"] = {}
         n["diagnosis"] = {}
         n["failure_route"] = {}
         n["failure_owner_history"] = []
         n["test_gen_retries"] = 0
         n["rollback_count"] = 0
+        n["rollback_budget_floor"] = 0
         n["frozen_entrypoint_repairs"] = 0
         n["retry_count"] = 0
         n["retry_unchanged"] = 0
@@ -9056,14 +10590,64 @@ class Engine:
     def _default_return_target(self, n):
         """退回时默认回到哪个节点。
 
-        实现节点退回自己；评审节点退回到**被评审的实现节点**里落盘文件最多的那个，
-        这样"评审不通过"会真的带着意见回到代码上重写，而不是把评审再跑一遍。
+        实现节点退回自己；评审节点优先退回**评审意见实际点名的文件所有者**，
+        找不到文件名时才退回被评审实现节点里落盘文件最多的那个。这样
+        "API 文件的问题"会回到 API 任务，而不是把只拥有 service.py 的功能任务
+        顶在前面、让执行器因越权改文件而卡死。
         """
         if not self._is_code_review_node(n):
             return n["id"]
         report = n.get("ai_report") or (n.get("output") or {})
         reviewed = ((report.get("reviewed") or {}).get("nodes")
                     or (n.get("output") or {}).get("reviewed", {}).get("nodes") or [])
+        reviewed = [nid for nid in reviewed if nid in self.run["nodes"]]
+        if not reviewed:
+            for dep in (n.get("deps") or []):
+                if dep in self.run["nodes"]:
+                    return dep
+            return n["id"]
+
+        def paths_of(node_id):
+            src = self.run["nodes"].get(node_id) or {}
+            paths = []
+            for item in (src.get("files") or []):
+                if isinstance(item, dict) and item.get("path"):
+                    paths.append(str(item["path"]))
+            for item in ((self._task_of(src) or {}).get("files") or []):
+                if item:
+                    paths.append(str(item))
+            return {p.replace("\\", "/").lstrip("./") for p in paths}
+
+        def matches(claim, known):
+            claim = str(claim or "").replace("\\", "/").lstrip("./")
+            if not claim:
+                return False
+            for path in known:
+                if claim == path or claim.endswith("/" + path) or path.endswith("/" + claim):
+                    return True
+            return False
+
+        weights = {"critical": 4, "high": 2, "medium": 1, "low": 0}
+        claims = []
+        for finding in (report.get("findings") or []):
+            if isinstance(finding, dict) and finding.get("file"):
+                claims.append((str(finding["file"]),
+                               weights.get(str(finding.get("severity") or "").lower(), 1)))
+        # 兼容旧报告/摘要：findings 缺失时，从 blocking 文本里恢复路径。
+        if not claims:
+            for text in (report.get("blocking") or []):
+                for path in re.findall(
+                        r"(?:src|docs|tests|config|scripts|app)/[A-Za-z0-9_./-]+\.(?:py|md|json|js|html|sh)",
+                        str(text or "")):
+                    claims.append((path, 1))
+        scores = {nid: 0 for nid in reviewed}
+        for claim, weight in claims:
+            for nid in reviewed:
+                if matches(claim, paths_of(nid)):
+                    scores[nid] = scores.get(nid, 0) + weight
+        best = max(reviewed, key=lambda nid: (scores.get(nid, 0), -reviewed.index(nid)))
+        if scores.get(best, 0) > 0:
+            return best
         best, best_count = "", -1
         for nid in reviewed:
             src = self.run["nodes"].get(nid)
@@ -9076,10 +10660,58 @@ class Engine:
                 best, best_count = nid, count
         if best:
             return best
-        for dep in (n.get("deps") or []):
-            if dep in self.run["nodes"]:
-                return dep
-        return n["id"]
+        return reviewed[0]
+
+    def _review_task_rework_note(self, review_node, node):
+        """从评审报告抽取只属于该任务落点文件的整改项。
+
+        一个模块的评审会同时点名功能实现、接口实现甚至装配文件；此前只把整段
+        评审意见塞给“默认目标”一个节点，执行器受 allowed_write 限制无法改其它
+        文件，只能失败转人工，其它实现节点也拿不到自己的整改项。这里按文件归属
+        拆分给每个受影响的实现节点。
+        """
+        if node.get("kind") not in ("implementation", "coding"):
+            return ""
+        report = review_node.get("ai_report") or (review_node.get("output") or {})
+        findings = [f for f in (report.get("findings") or [])
+                    if isinstance(f, dict) and f.get("file")]
+        if not findings:
+            return ""
+        task = self._task_of(node) or {}
+        owned = set()
+        for item in list(task.get("files") or []) + list(task.get("allowed_write") or []):
+            if item:
+                owned.add(str(item).replace("\\", "/").lstrip("./"))
+        for item in (node.get("files") or []):
+            if isinstance(item, dict) and item.get("path"):
+                owned.add(str(item["path"]).replace("\\", "/").lstrip("./"))
+
+        def matches(claim):
+            claim = str(claim or "").replace("\\", "/").lstrip("./")
+            if not claim:
+                return False
+            return any(claim == path or claim.endswith("/" + path)
+                       or path.endswith("/" + claim) for path in owned)
+
+        related = [f for f in findings if matches(f.get("file"))]
+        if not related:
+            return ""
+        lines = []
+        for f in related[:8]:
+            head = "%s %s" % (str(f.get("severity") or "finding").upper(),
+                              f.get("file"))
+            if f.get("line"):
+                head += ":%s" % f.get("line")
+            title = str(f.get("title") or "").strip()
+            detail = str(f.get("detail") or "").strip()
+            suggestion = str(f.get("suggestion") or "").strip()
+            line = "- %s：%s" % (head, title)
+            if detail:
+                line += "；" + detail[:220]
+            if suggestion:
+                line += "；建议：" + suggestion[:220]
+            lines.append(line)
+        return "评审指出本任务文件需修改：\n" + "\n".join(lines)
 
     # ---------------- 逐功能人工审核 ----------------
     REVIEW_STATUSES = ("pending", "approved", "returned", "superseded")
@@ -9568,10 +11200,34 @@ class Engine:
             n["return_count"] = int(n.get("return_count") or 0) + 1
             rounds = n["return_count"]
             note = (reason or "退回修改").strip()[:500]
+            # 过期返工说明先清掉，避免把上一轮其它任务的意见带给本轮无关节点
+            for nid in scope:
+                scoped = self.run["nodes"].get(nid)
+                if scoped is not None:
+                    scoped.pop("rework", None)
             target_node["rework"] = {"note": note, "round": rounds,
                                      "from": node_id,
                                      "from_name": n.get("name"),
                                      "at": round(self.run["elapsed"], 2)}
+            if self._is_code_review_node(n):
+                # 模块评审可能同时点名功能实现、接口实现等多个任务。默认目标只
+                # 负责自己的文件；把每个受影响的实现节点各自缺的整改项也写进它的
+                # rework，避免下游重跑时拿着空上下文或越权改别人的文件。
+                target_note = self._review_task_rework_note(n, target_node)
+                if target_note:
+                    target_node["rework"]["note"] = target_note[:1500]
+                for nid in scope:
+                    scoped = self.run["nodes"].get(nid)
+                    if not scoped or nid == target:
+                        continue
+                    scoped_note = self._review_task_rework_note(n, scoped)
+                    if not scoped_note:
+                        continue
+                    scoped["rework"] = {"note": scoped_note[:1500],
+                                        "round": rounds,
+                                        "from": node_id,
+                                        "from_name": n.get("name"),
+                                        "at": round(self.run["elapsed"], 2)}
             n.setdefault("review_history", []).append(entry)
             self.run.setdefault("review_history", []).append(dict(entry))
             self.run["stats"]["approval_returns"] = int(
@@ -9728,19 +11384,46 @@ class Engine:
             stack.extend(outgoing.get(node_id, []))
         return seen
 
-    def _controlled_rollback(self, n, error, failure_output=None):
-        """测试确认失败后回到指定编码节点；达到上限时转人工。
+    def _controlled_rollback(self, n, error, failure_output=None, rollback_target=None):
+        """测试确认失败后回到真正负责失败文件的编码节点；达到上限时转人工。
 
         调用方持有引擎锁，因此重置、取消旧执行令牌和恢复调度是一个原子步骤。
+        rollback_target 是按失败现场解析出的实现节点；未提供时兼容旧行为，
+        退回节点声明的 rollback_to。
         """
         if error.get("code") != "E-TEST-FAIL" or not n.get("rollback_to"):
             return False
-        target_id = n.get("rollback_to")
+        declared = n.get("rollback_to")
+        target_id = str((rollback_target or {}).get("id") or declared)
         target = self.run["nodes"].get(target_id)
         if not target:
+            target_id = declared
+            target = self.run["nodes"].get(target_id)
+        if not target:
             return False
+        # 同模块的服务层与 API 层往往要一起修。失败的 AC 可能挂在 API 任务上，
+        # 但根因在它上游的 service；只重置 API 会让它因文件权限再次转人工。
+        # 回退到同一模块最早（最上游）的实现任务，整条模块链会一起重置并拿到
+        # 同一份失败现场，代码修复不必依赖人工拆任务。
+        if target.get("kind") in ("implementation", "foundation"):
+            task = self._task_of(target) or {}
+            module_id = str(task.get("module_id") or "")
+            if module_id:
+                same_module = [
+                    node for node in self._ancestor_nodes(n)
+                    if node.get("kind") in ("implementation", "foundation")
+                    and str((self._task_of(node) or {}).get("module_id") or "")
+                    == module_id
+                ]
+                if same_module:
+                    target = list(reversed(same_module))[0]
+                    target_id = target["id"]
+        context_text = (test_unit.failure_context(failure_output, self.run.get("workspace"))
+                        if failure_output else "")
+        context_text = context_text or str(error.get("reason") or "测试未通过")
 
-        used = int(n.get("rollback_count") or 0)
+        budget_floor = int(n.get("rollback_budget_floor") or 0)
+        used = max(0, int(n.get("rollback_count") or 0) - budget_floor)
         maximum = max(0, int(n.get("max_rollbacks", 2) or 0))
         report = _clone(failure_output or {
             "artifact": n.get("out_schema") or "test-v1",
@@ -9772,7 +11455,7 @@ class Engine:
             return True
 
         round_no = used + 1
-        n["rollback_count"] = round_no
+        n["rollback_count"] = int(n.get("rollback_count") or 0) + 1
         affected = self._rollback_scope(target_id)
         affected.add(n["id"])
         record["reset_nodes"] = sorted(affected)
@@ -9813,11 +11496,24 @@ class Engine:
                 edge["active"] = True
         self.run["artifacts"] = [a for a in (self.run.get("artifacts") or [])
                                  if a.get("node") not in affected]
-        self.run["stats"]["rollbacks"] += 1
+        stats = self.run.setdefault("stats", {})
+        stats["rollbacks"] = int(stats.get("rollbacks") or 0) + 1
         n["logs"].append("↩ 测试未通过，回退到 %s，第 %d/%d 轮" %
                          (target_id, round_no, maximum))
         target["logs"].append("↩ 收到 %s 的失败报告，开始第 %d 轮修正" %
                               (n["id"], round_no))
+        # 回退目标必须拿到真实失败现场；否则编码节点只被告知“测试失败了”，
+        # 只能在同上下文里重新生成，原错误会原样复现。
+        target["rework_context"] = context_text
+        target["rework"] = {
+            "note": context_text[:200],
+            "round": round_no,
+            "kind": "controlled_rollback",
+            "by": n["id"],
+            "at": round(self.run.get("elapsed") or 0.0, 2),
+        }
+        self._propagate_failure_context(
+            target, affected, context_text, "controlled_rollback", n["id"], round_no)
         self.run["status"] = "RUNNING"
         self._emit("rollback.started", n["id"],
                    "测试未通过，回退到编码节点 %s，第 %d/%d 轮" %
@@ -9830,6 +11526,37 @@ class Engine:
         reason = error.get("reason", "")
         n["message"] = "%s：%s" % (label, reason)
         self._set_status(n, "FAILED", n["message"])
+
+        if code in ("DESIGN_CONTRACT_CONFLICT", "PRD_CONTRACT_CONFLICT"):
+            # 契约冲突只允许有限返工；同一冲突再次出现说明模型没有按反馈修正，
+            # 或规格本身有冲突，不再自动推进下游，转人工调整规格/契约。
+            normalized = re.sub(r"\s+", " ", str(reason or "")).strip()
+            signature = (code + "|" + normalized)[:320]
+            same_count = int(n.get("contract_failure_count") or 0) + 1
+            if n.get("contract_failure_signature") != signature:
+                same_count = 1
+            n["contract_failure_signature"] = signature
+            n["contract_failure_count"] = same_count
+            max_retries = int(n.get("max_retries", 2) or 0)
+            if same_count >= 2 or int(n.get("retry_count") or 0) >= max_retries:
+                conflict_label = ("PRD 与冻结契约冲突" if code == "PRD_CONTRACT_CONFLICT"
+                                  else "设计与冻结契约冲突")
+                n["failure_route"] = {
+                    "action": "human",
+                    "reason": "same_signature" if same_count >= 2 else "retry_exhausted",
+                    "owner": "agent", "category": "AGENT_ERROR",
+                    "signature": signature, "same_count": same_count,
+                    "message": "契约冲突未收敛，转人工处理",
+                    "at": round(self.run.get("elapsed") or 0, 2),
+                }
+                self._set_status(
+                    n, "WAITING_HUMAN",
+                    "%s未收敛（%d 次）：%s；请人工调整规格或契约后重跑"
+                    % (conflict_label, same_count, normalized[:180]))
+                self.run["status"] = "WAITING_HUMAN"
+                self._emit("human.escalated", n["id"],
+                           "同一契约冲突重复出现，已停止自动重试并转人工")
+                return
 
         if code == "E-FORMAT":
             # 同一格式错误连续出现时，重试只是把同一段脏输出再送一遍。
@@ -9864,7 +11591,18 @@ class Engine:
                            "同一格式错误连续出现，已停止自动重试并转人工")
                 return
 
-        if self._controlled_rollback(n, error, failure_output):
+        # `_fail` 是另一条失败入口（例如集成节点 finish 返回 E-TEST-FAIL），
+        # 它以前直接调用回退，导致 N44 的失败报告没有落盘；先保存本轮报告再回退。
+        if isinstance(failure_output, dict) and (
+                error.get("code") in ("E-TEST-FAIL", "FAILED_TEST", "FAILED_ASSERTION")
+                or failure_output.get("output_tail")):
+            self._store_failed_test_output(
+                n, failure_output, error,
+                str(self.run.get("run_id") or ""), len(n.get("attempts") or []))
+        rollback_tail = (test_unit.failure_context(failure_output, self.run.get("workspace"))
+                         or str(error.get("reason") or ""))
+        rollback_target = self._rollback_target_for_failure(n, rollback_tail)
+        if self._controlled_rollback(n, error, failure_output, rollback_target):
             return
 
         decision = failure_policy.decide_agent_failure(
@@ -10350,7 +12088,8 @@ class Handler(BaseHTTPRequestHandler):
         full = _workspace_path(ws_dir, entry)
         if not full or not os.path.isfile(full):
             return self._json({"ok": False, "message": "入口文件不存在：" + entry}, 400)
-        cmd, problem = _deliverable_service_cmd(entry)
+        cmd, problem = _deliverable_service_cmd(
+            entry, test_unit.venv_python(ws_dir) or None)
         if not cmd:
             return self._json({"ok": False, "message": problem or "不支持的入口"}, 400)
         raw_args = body.get("args")
@@ -10376,6 +12115,9 @@ class Handler(BaseHTTPRequestHandler):
         env["PYTHONUTF8"] = "1"
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         env["PORT"] = str(port)
+        env["APP_PORT"] = str(port)
+        env["HOST"] = "127.0.0.1"
+        env["APP_HOST"] = "127.0.0.1"
         fd, log_path = tempfile.mkstemp(prefix="autflow-serve-", suffix=".log")
         os.close(fd)
         log_file = open(log_path, "ab")
@@ -10486,10 +12228,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": False, "message": "入口文件不存在：" + entry}, 400)
         ext = os.path.splitext(full)[1].lower()
         if ext == ".py":
-            if entry in ("app/server.py", "app/main.py", "app/__init__.py"):
-                cmd = [sys.executable, "-m", entry[:-3].replace("/", ".")]
-            else:
-                cmd = [sys.executable, entry]
+            cmd, problem = _python_entry_command(entry)
+            if not cmd:
+                return self._json({"ok": False, "message": problem or "不支持的试运行入口"}, 400)
         elif ext in (".js", ".mjs", ".cjs"):
             node = shutil.which("node")
             if not node:
@@ -10617,6 +12358,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._run_service_status(parts[2])
         if len(parts) == 4 and parts[0] == "api" and parts[1] == "nodes" and parts[3] == "test-review":
             return self._test_review_payload(parts[2])
+        if len(parts) == 4 and parts[0] == "api" and parts[1] == "nodes" and parts[3] == "contract":
+            query = parse_qs(urlparse(self.path).query)
+            payload, status = contract_gate_payload(
+                parts[2], (query.get("run_id") or [""])[0])
+            return self._json(payload, status)
         if len(parts) == 3 and parts[0] == "api" and parts[1] == "runs":
             item = ARCHIVE.get(parts[2])
             if not item:
@@ -10737,7 +12483,25 @@ class Handler(BaseHTTPRequestHandler):
                            "warnings": warnings, "stats": stats})
 
     # ---------- 设计规格 ----------
+    def _unchecked_frozen_spec(self, body):
+        """普通规格保存接口不得绕过契约校验直接把需求标成冻结。"""
+        meta = body.get("requirements") if isinstance(body, dict) else None
+        if not isinstance(meta, dict) or meta.get("status") != "frozen":
+            return None
+        problems = contract_mod.spec_contract_problems(body)
+        if not problems:
+            return None
+        return self._json({
+            "ok": False,
+            "message": "需求文档的契约校验未通过，不能冻结",
+            "errors": problems,
+            "code": "E-CONTRACT",
+        }, 409)
+
     def _create_spec(self, body):
+        blocked = self._unchecked_frozen_spec(body)
+        if blocked:
+            return blocked
         try:
             spec = SPECS.create(body)
         except SpecError as exc:
@@ -10745,6 +12509,9 @@ class Handler(BaseHTTPRequestHandler):
         return self._json({"ok": True, "message": "规格已创建", "spec": spec})
 
     def _save_spec(self, spec_id, body):
+        blocked = self._unchecked_frozen_spec(body)
+        if blocked:
+            return blocked
         try:
             spec, err = SPECS.update(spec_id, body)
         except SpecError as exc:
@@ -10806,6 +12573,23 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": False, "message": "规格不存在"}, 404)
         if ENGINE.run["status"] not in ("IDLE", "SUCCESS", "FAILED", "CANCELLED"):
             return self._json({"ok": False, "message": "运行进行中，暂不能重建草稿"}, 409)
+        req_meta = spec.get("requirements") or {}
+        if req_meta and req_meta.get("status") != "frozen":
+            return self._json({
+                "ok": False,
+                "message": "规格当前不是已冻结状态（%s），请先重新讨论并冻结"
+                           % (req_meta.get("status") or "未冻结"),
+                "code": "E-SPEC-NOT-FROZEN",
+            }, 409)
+        spec_problems = contract_mod.spec_contract_problems(spec)
+        if spec_problems:
+            return self._json({
+                "ok": False,
+                "message": "规格契约校验未通过，不能编排",
+                "errors": spec_problems,
+                "code": "E-CONTRACT",
+            }, 409)
+
         wid = STORE.default_id()
         wf = STORE.get(wid) if wid else None
         if not wf:
@@ -10817,6 +12601,13 @@ class Handler(BaseHTTPRequestHandler):
                                                body.get("template") or "default")
         except TemplateError as exc:
             return self._json({"ok": False, "message": str(exc)}, 400)
+        if meta.get("contract_errors"):
+            return self._json({
+                "ok": False,
+                "message": "生成的契约校验未通过，不能保存草稿",
+                "errors": meta.get("contract_errors") or [],
+                "code": "E-CONTRACT",
+            }, 409)
         ok, errors, warnings, stats = validate_workflow(definition)
         if not ok:
             # 编排器自检失败：不写入仓库，把问题原样抛回
@@ -10937,10 +12728,29 @@ class Handler(BaseHTTPRequestHandler):
 
         template = body.get("template") or session.get("template") or "default"
         tasks = session["tasks"]
+        req_meta = spec.get("requirements") or {}
+        if req_meta and req_meta.get("status") != "frozen":
+            return self._json({
+                "ok": False,
+                "message": "规格当前不是已冻结状态（%s），请先重新讨论并冻结"
+                           % (req_meta.get("status") or "未冻结"),
+                "code": "E-SPEC-NOT-FROZEN",
+            }, 409)
+        spec_problems = contract_mod.spec_contract_problems(spec)
+        if spec_problems:
+            return self._json({"ok": False,
+                               "message": "规格契约校验未通过，不能编排",
+                               "errors": spec_problems,
+                               "code": "E-CONTRACT"}, 409)
         try:
             definition, meta = plan_from_tasks(spec, tasks, template)
         except TemplateError as exc:
             return self._json({"ok": False, "message": str(exc)}, 400)
+        if meta.get("contract_errors"):
+            return self._json({"ok": False,
+                               "message": "生成的契约校验未通过，不能保存草稿",
+                               "errors": meta.get("contract_errors") or [],
+                               "code": "E-CONTRACT"}, 409)
         ok, errors, warnings, stats = validate_workflow(definition)
         if not ok:
             return self._json({"ok": False, "message": "讨论产出的任务编排成的图未通过校验",
@@ -10991,6 +12801,20 @@ class Handler(BaseHTTPRequestHandler):
                    "modules": doc.get("modules") or [],
                    "constraints": doc.get("constraints") or [],
                    "requirements": meta}
+        problems = contract_mod.spec_contract_problems(payload)
+        if problems:
+            with PLANNER.lock:
+                session["contract_problems"] = list(problems)
+                session["status"] = "needs_decision"
+                session["stage"] = ("冻结前契约校验未通过 · %d 个冲突，"
+                                    "请让 AI 按冲突修订" % len(problems))
+            return self._json({
+                "ok": False,
+                "message": "需求文档的契约校验未通过，不能冻结",
+                "errors": problems,
+                "code": "E-CONTRACT",
+                "session_id": sid,
+            }, 409)
         if old:
             spec, err = SPECS.update(spec_id, payload)
             if err:
@@ -11020,6 +12844,7 @@ class Handler(BaseHTTPRequestHandler):
         if ENGINE.run["status"] not in ("IDLE", "SUCCESS", "FAILED", "CANCELLED"):
             return self._json({"ok": False,
                                "message": "运行进行中，画布正在跟随运行状态，稍后再预览"}, 409)
+        spec_problems = contract_mod.spec_contract_problems(spec)
         result = PM_AGENT.decompose(spec)
         tasks = result["tasks"]
         try:
@@ -11027,16 +12852,26 @@ class Handler(BaseHTTPRequestHandler):
                                                body.get("template") or "default")
         except TemplateError as exc:
             return self._json({"ok": False, "message": str(exc)}, 400)
+        preview_contract = list(spec_problems)
+        for problem in meta.get("contract_errors") or []:
+            if problem not in preview_contract:
+                preview_contract.append(problem)
         ok, errors, warnings, stats = validate_workflow(definition)
         if not ok:
             return self._json({"ok": False, "message": "预演出的图未通过校验",
                                "errors": errors}, 500)
         definition = dict(definition, preview=True, spec_id=spec["id"],
                           spec_revision=spec.get("revision"))
+        preview_message = ("预演：%d 条任务 → %d 个节点 / %d 条边（未保存）"
+                           % (len(tasks), stats["nodes"], stats["edges"]))
+        if preview_contract:
+            preview_message += ("；契约校验未通过 %d 项，正式编排会被阻止"
+                                % len(preview_contract))
         return self._json({
             "ok": True, "preview": True,
-            "message": "预演：%d 条任务 → %d 个节点 / %d 条边（未保存）"
-                       % (len(tasks), stats["nodes"], stats["edges"]),
+            "message": preview_message,
+            "contract_ok": not preview_contract,
+            "contract_problems": preview_contract,
             "spec": {"id": spec["id"], "name": spec["name"],
                      "revision": spec.get("revision"), "content_hash": spec.get("content_hash")},
             "definition": definition, "tasks": tasks, "trace": result["trace"],
@@ -11486,6 +13321,8 @@ class Handler(BaseHTTPRequestHandler):
             elif action == "retry":
                 ok, msg = ENGINE.retry_node(node_id, body.get("feedback", ""),
                                             bool(body.get("rollback")))
+            elif action == "regenerate_tests":
+                ok, msg = ENGINE.regenerate_frozen_tests(node_id)
             elif action == "skip":
                 ok, msg = ENGINE.skip_node(node_id)
             elif action == "confirm":

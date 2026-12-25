@@ -72,9 +72,16 @@ class FailurePolicyTest(unittest.TestCase):
         self.assertEqual(result["reason"], "owner_uncertain")
         self.assertTrue(result["restore_approved"])
 
-    def test_frozen_assertion_rolls_back_to_implementation(self):
+    def test_frozen_assertion_with_test_owner_goes_human(self):
         result = decide(owner="test", frozen_locked=True,
                         frozen_repairable=False, error_code="FAILED_TEST")
+        self.assertEqual(result["action"], "human")
+        self.assertEqual(result["reason"], "frozen_unattributable")
+        self.assertEqual(result["owner"], "test")
+
+    def test_frozen_assertion_with_implementation_owner_still_rolls_back(self):
+        result = decide(owner="implementation", frozen_locked=True,
+                        error_code="FAILED_ASSERTION")
         self.assertEqual(result["action"], "implementation_rollback")
         self.assertEqual(result["owner"], "implementation")
         self.assertEqual(result["rollbacks"], 1)

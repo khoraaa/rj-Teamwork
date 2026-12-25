@@ -192,6 +192,10 @@ async function main() {
       if (entry.level === 'error') runtimeErrors.push(entry.text || 'log error');
     });
 
+    // 本用例断言画布节点与定义一一对应，显式关闭应用默认的合并视图。
+    await cdp.call('Page.addScriptToEvaluateOnNewDocument', {
+      source: "try { localStorage.setItem('autflow.compact', '0'); } catch (e) {}",
+    });
     await cdp.call('Page.navigate', { url: BASE + '/' });
     await waitFor("document.readyState === 'complete' && typeof app !== 'undefined'"
       + ' && !!app.editor && app.built === true', 30000, '编辑器与画布加载完成');

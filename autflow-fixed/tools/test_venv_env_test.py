@@ -154,6 +154,28 @@ class ExecuteSemanticsTest(unittest.TestCase):
         self.assertEqual(result["status"], "FAILED_TEST")
         self.assertNotEqual(result["status"], "FAILED_ENV")
 
+    def test_source_syntax_error_in_preflight_blames_implementation(self):
+        with open(os.path.join(self.ws, "src", "m1", "broken.py"), "w",
+                  encoding="utf-8") as stream:
+            stream.write("def broken(:\n    pass\n")
+        result = test_unit.execute_test_unit(
+            self.ws, self.stage, self.node, self.task)
+        self.assertEqual(result["status"], "FAILED_IMPORT")
+        self.assertIn("业务源码语法错误", result["error"]["reason"])
+        self.assertEqual(result["report"].get("failure_owner"), "implementation")
+        self.assertEqual(result["output"].get("failure_owner"), "implementation")
+
+    def test_test_syntax_error_in_preflight_stays_test_failure(self):
+        with open(os.path.join(self.stage, "tests", "test_m1.py"), "w",
+                  encoding="utf-8") as stream:
+            stream.write("def test_ac1_ok(:\n    pass\n")
+        result = test_unit.execute_test_unit(
+            self.ws, self.stage, self.node, self.task)
+        self.assertEqual(result["status"], "FAILED_TEST")
+        self.assertIn("测试代码语法错误", result["error"]["reason"])
+        self.assertEqual(result["report"].get("failure_owner"), "test")
+        self.assertEqual(result["output"].get("failure_owner"), "test")
+
     def test_pip_failure_is_env_with_pip_error(self):
         test_unit.environment_preflight = lambda *a, **k: {
             "missing_packages": ["fastapi"],
@@ -191,6 +213,51 @@ class ExecuteSemanticsTest(unittest.TestCase):
         self.assertEqual(result["status"], "SUCCESS", result.get("error"))
         self.assertEqual(seen["argv"][0], sys.executable)
         self.assertEqual(seen["argv"][1:3], ["-m", "pytest"])
+
+
+class TempDirAndOptionalImportTest(unittest.TestCase):
+    """pip 失败残留和可选导入不能污染测试环境判定。"""
+
+    def setUp(self):
+        self.ws = tempfile.mkdtemp(prefix="autflow-preflight-")
+        self.addCleanup(shutil.rmtree, self.ws, True)
+
+    def _write(self, rel, text):
+        path = os.path.join(self.ws, *rel.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as stream:
+            stream.write(text)
+
+    def test_preflight_skips_pip_temp_dirs_and_optional_imports(self):
+        self._write("pip-install-old/db/__init__.py", "print 'python2'\n")
+        self._write("pip-build-old/broken.py", "print 'python2'\n")
+        self._write("src/healthcheck.py",
+                    "try:\n"
+                    "    import db as _db\n"
+                    "except Exception:\n"
+                    "    _db = None\n")
+        self._write("app.py", "import autflow_missing_dep_for_test_zzz\n")
+        result = test_unit.environment_preflight(self.ws)
+        self.assertEqual(result["parse_errors"], [])
+        self.assertIn("autflow_missing_dep_for_test_zzz", result["missing_packages"])
+        self.assertNotIn("db", result["missing_packages"])
+        by_module = {item["module"]: item for item in result["imports"]}
+        self.assertTrue(by_module["db"]["optional"])
+
+    def test_workspace_copy_skips_pip_temp_dirs(self):
+        self._write("pip-install-old/db/__init__.py", "print 'python2'\n")
+        self._write("src/app.py", "VALUE = 1\n")
+        dest = os.path.join(self.ws, "..", os.path.basename(self.ws) + "-copy")
+        self.addCleanup(shutil.rmtree, dest, True)
+        test_unit._copy_workspace(self.ws, dest)
+        self.assertTrue(os.path.isfile(os.path.join(dest, "src", "app.py")))
+        self.assertFalse(os.path.exists(os.path.join(dest, "pip-install-old")))
+
+    def test_process_temp_is_outside_workspace(self):
+        env = test_unit._proc_env()
+        for key in ("TEMP", "TMP", "TMPDIR"):
+            value = os.path.abspath(env[key])
+            self.assertFalse(value == self.ws or value.startswith(self.ws + os.sep))
 
 
 class PipLockTest(unittest.TestCase):

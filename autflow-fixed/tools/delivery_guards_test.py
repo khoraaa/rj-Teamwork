@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -212,14 +213,14 @@ class FrozenFailureTest(unittest.TestCase):
         self.assertIn("冻结测试失败", self.node["message"])
         self.assertEqual(self.impl["status"], "SUCCESS")
 
-    def test_frozen_assertion_mismatch_rolls_back_even_if_owner_says_test(self):
+    def test_frozen_assertion_with_test_owner_goes_to_human(self):
         self._build(True, owner="test")
         self.engine._handle_test_failure(self.node, self._failure())
-        self.assertEqual(self.node["status"], "PENDING")
-        self.assertEqual(self.impl["status"], "READY")
+        self.assertEqual(self.node["status"], "WAITING_HUMAN")
+        self.assertEqual(self.impl["status"], "SUCCESS")
         self.assertEqual(self.node["test_phase"], "approved")
         self.assertEqual(self.node["test_stage"], "stage-from-freeze")
-        self.assertIn("等待实现修复", self.node["message"])
+        self.assertIn("冻结测试失败", self.node["message"])
 
     def test_uncertain_frozen_failure_keeps_approved_stage(self):
         self._build(True, owner="", uncertain=True)
@@ -278,7 +279,7 @@ class FrozenTestFilesTest(unittest.TestCase):
         self.assertEqual(len(changed), 1)
         self.assertIn("被修改", changed[0]["reason"])
 
-    def test_prepare_stage_reads_candidate_not_live_workspace(self):
+    def test_prepare_stage_uses_candidate_code_and_live_frozen_tests(self):
         test_unit.freeze_test_files(self.ws, self.stage, self.node)
         _write(os.path.join(self.ws, "tests", "test_m1.py"),
                "def test_ac1():\n    assert False\n")
@@ -286,11 +287,44 @@ class FrozenTestFilesTest(unittest.TestCase):
         self.candidate_stage = test_unit.prepare_frozen_test_stage(
             self.ws, self.node, self.task, source_root=self.candidate)
         self.addCleanup(shutil.rmtree, self.candidate_stage, True)
+        # 候选快照可能早于重新冻结，测试必须覆盖为活工作区里的冻结版本；
+        # 待测源码仍来自候选快照。
         self.assertEqual(_read(os.path.join(self.candidate_stage,
                                              "tests", "test_m1.py")),
-                         "def test_ac1():\n    assert True\n")
+                         "def test_ac1():\n    assert False\n")
         self.assertEqual(_read(os.path.join(self.candidate_stage, "app.py")),
                          "VALUE = 1\n")
+
+    def test_refreezing_removes_superseded_task_test_file(self):
+        """同一任务重新冻结后，旧的派生测试不能继续留在 registry 里。"""
+        ws = tempfile.mkdtemp(prefix="freeze-replace-ws-")
+        self.addCleanup(shutil.rmtree, ws, True)
+        old_stage = test_unit.stage_dir(ws, "N8", 1)
+        _write(os.path.join(old_stage, "tests", "test_m1.py"),
+               "def test_ac1():\n    assert True\n")
+        test_unit._write_manifest(
+            old_stage, ["tests/test_m1.py"],
+            {"id": "T4", "files": ["tests/test_m1.py"]},
+            {"id": "N8", "task_id": "T4"})
+        test_unit.freeze_test_files(ws, old_stage, {"id": "N8", "task_id": "T4"})
+        old_file = os.path.join(ws, "tests", "test_m1.py")
+        self.assertTrue(os.path.isfile(old_file))
+
+        new_stage = test_unit.stage_dir(ws, "N8", 2)
+        _write(os.path.join(new_stage, "tests", "test_m1_ac1.py"),
+               "def test_ac1():\n    assert True\n")
+        test_unit._write_manifest(
+            new_stage, ["tests/test_m1_ac1.py"],
+            {"id": "T4", "files": ["tests/test_m1.py"]},
+            {"id": "N8", "task_id": "T4"})
+        test_unit.freeze_test_files(ws, new_stage, {"id": "N8", "task_id": "T4"})
+
+        registry = test_unit._load_frozen_registry(ws)
+        self.assertNotIn("tests/test_m1.py", registry["files"])
+        self.assertIn("tests/test_m1_ac1.py", registry["files"])
+        self.assertFalse(os.path.isfile(old_file))
+        self.assertTrue(os.path.isfile(
+            os.path.join(ws, "tests", "test_m1_ac1.py")))
 
     def test_declared_single_test_matches_per_ac_frozen_files(self):
         """任务声明 tests/test_m4.py，冻结时却是 test_m4_ac1/ac2.py。"""
@@ -491,6 +525,11 @@ class TestModuleScopeAndFrozenRepair(unittest.TestCase):
             ("FAILED_TEST", "ImportError: cannot import name 'create_app' from 'src.api.m4'"),
             ("FAILED_TEST", "Failed: 服务进程提前退出，退出码=0",
              "未找到一键启动脚本 start.sh"),
+            ("FAILED_TEST", "TypeError: handle_login() got an unexpected keyword argument 'root'"),
+            ("FAILED_IMPORT", "ModuleNotFoundError: No module named 'src.m5.checkin'"),
+            ("FAILED_TEST", "ValueError: too many values to unpack (expected 2)"),
+            ("FAILED_TEST", "python test call interface mismatch",
+             "tests/test_m4.py:5 create_reservation() 传入了真实签名没有的关键字参数：bad"),
         ]
         for item in samples:
             code, sig = item[0], item[1]
@@ -539,6 +578,59 @@ class TestModuleScopeAndFrozenRepair(unittest.TestCase):
         self.assertEqual(node["test_phase"], "approved")
         self.assertFalse(node.get("frozen_repair_pending"))
         self.assertEqual(impl["status"], "SUCCESS")
+
+    def test_frozen_entrypoint_failure_regenerates_from_same_module_tests(self):
+        engine = server.Engine()
+        node = {
+            "id": "N24", "kind": "verification", "task_id": "T20",
+            "status": "RUNNING", "logs": [], "deps": ["N23"],
+            "attempts": [{"result": "running"}],
+            "test_phase": "approved", "test_stage": "stage-frozen",
+            "test_files": ["tests/test_m4.py"], "module": "m4",
+        }
+        impl = {
+            "id": "N23", "kind": "implementation", "task_id": "T19",
+            "status": "SUCCESS", "logs": [], "deps": [], "attempts": [],
+        }
+        source = {
+            "id": "N20", "kind": "verification", "task_id": "T18",
+            "status": "SUCCESS", "logs": [], "deps": [], "attempts": [],
+            "testgen_only": True, "test_frozen": True, "test_phase": "frozen",
+            "test_files": ["tests/test_m4.py"], "module": "m4",
+        }
+        engine.run = {
+            "run_id": "RUN-ENTRY-REGEN", "status": "RUNNING", "elapsed": 1.0,
+            "nodes": {"N24": node, "N23": impl, "N20": source},
+            "events": [], "workflow": {}, "edges": [],
+            "tasks": [
+                {"id": "T20", "kind": "verification",
+                 "files": ["tests/test_m4.py"], "test_frozen": True},
+                {"id": "T19", "kind": "implementation",
+                 "files": ["src/api/m4.py"]},
+                {"id": "T18", "kind": "verification", "testgen_only": True,
+                 "test_frozen": True, "files": ["tests/test_m4.py"]},
+            ],
+            "stats": {"retries": 0},
+        }
+        failure = "ImportError: cannot import name 'create_app' from 'src.api.m4'"
+        report = {
+            "failure_owner": "test",
+            "failure_signature": "failed on setup with ImportError: cannot import name 'create_app' from 'src.api.m4'",
+            "output_tail": failure,
+        }
+        with mock.patch.object(engine, "regenerate_frozen_tests",
+                               return_value=(True, "ok")) as regenerate, \
+                mock.patch.object(engine, "persist", return_value=None):
+            engine._handle_test_failure(
+                node, server.AgentResult.failure(
+                    server.make_error("FAILED_TEST", failure),
+                    output={"test_report": report, "output_tail": failure}))
+        regenerate.assert_called_once_with("N20")
+        self.assertEqual(source["frozen_entrypoint_repairs"], 1)
+        self.assertEqual(node["failure_route"]["action"],
+                         "regenerate_tests")
+        self.assertEqual(node["failure_route"]["reason"],
+                         "frozen_interface_mismatch")
 
     def test_frozen_phase_is_forced_approved_on_start(self):
         engine = server.Engine()
@@ -647,6 +739,47 @@ class TestModuleScopeAndFrozenRepair(unittest.TestCase):
         self.assertEqual(node["test_phase"], "approved")
         self.assertFalse(node.get("frozen_repair_pending"))
         self.assertEqual(impl["status"], "SUCCESS")
+
+
+class WorkspaceListingTest(unittest.TestCase):
+    def test_list_hides_internal_autflow_files_and_keeps_project_sources(self):
+        root = tempfile.mkdtemp(prefix="ws-list-")
+        self.addCleanup(shutil.rmtree, root, True)
+        _write(os.path.join(root, "src", "app.py"), "print('ok')\n")
+        for index in range(450):
+            _write(os.path.join(root, ".autflow", "reports", "N%d.json" % index), "{}")
+        listed = tool_agent.Workspace(root).list("", depth=2)
+        paths = [item["path"] for item in listed]
+        self.assertIn("src/app.py", paths)
+        self.assertFalse(any(path.startswith(".autflow/") for path in paths))
+
+
+class DeliverableEntryTest(unittest.TestCase):
+    def test_package_app_and_start_script_are_recognized_as_service(self):
+        root = tempfile.mkdtemp(prefix="deliverable-entry-")
+        self.addCleanup(shutil.rmtree, root, True)
+        _write(os.path.join(root, "src", "app.py"), "import http.server\n")
+        _write(os.path.join(root, "src", "server.py"),
+               "from http.server import ThreadingHTTPServer\n")
+        _write(os.path.join(root, "start.sh"), "#!/bin/sh\npython -m src.app\n")
+        _write(os.path.join(root, "static", "index.html"), "<html></html>\n")
+        files = server._deliverable_rel_paths(root)
+        layout = server._deliverable_layout(root, files)
+        self.assertEqual(layout["kind"], "python")
+        self.assertEqual(layout["python_entry"], "src/app.py")
+        self.assertEqual(layout["entry"], "src/app.py")
+        self.assertEqual(layout["start_script"], "start.sh")
+        self.assertTrue(layout["service_preview"])
+        self.assertIn("./start.sh", layout["commands"])
+        self.assertIn("python -m src.app", layout["commands"])
+        cmd, problem = server._deliverable_service_cmd("src/app.py")
+        self.assertEqual(problem, "")
+        self.assertEqual(cmd[1:], ["-m", "src.app"])
+        venv_cmd, venv_problem = server._deliverable_service_cmd(
+            "src/app.py", "/fake/project/.venv/bin/python")
+        self.assertEqual(venv_problem, "")
+        self.assertEqual(venv_cmd[0], "/fake/project/.venv/bin/python")
+        self.assertEqual(venv_cmd[1:], ["-m", "src.app"])
 
 
 if __name__ == "__main__":

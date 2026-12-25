@@ -1,4 +1,4 @@
-﻿"""D · 真实模型链路验收：模型配置、规格文档导入、带工具的执行器（真写文件 / 真跑测试）。
+"""D · 真实模型链路验收：模型配置、规格文档导入、带工具的执行器（真写文件 / 真跑测试）。
 
 这里**不连外网**：起一个假的 OpenAI 兼容端点，让它在会话里真的下发
 `write_file` / `run_command` / `finish` 工具调用，于是：
@@ -289,6 +289,9 @@ def module_checks():
                        ("# pass 5\n# fail 1", (5, 6)),
                        ("ℹ tests 1\nℹ pass 1\nℹ fail 0", (1, 1)),
                        ("ℹ tests 2\nℹ pass 1\nℹ fail 1", (1, 2)),
+                       ("48 passed, 19 errors in 1.53s", (48, 67)),
+                       ("19 errors in 1.53s", (0, 19)),
+                       ("1 failed, 3 passed, 2 errors in 0.4s", (3, 6)),
                        ("Ran 4 tests in 0.02s\n\nOK", (4, 4)),
                        ("Ran 5 tests in 0.1s\n\nFAILED (failures=2)", (3, 5))):
         got = tool_agent.parse_test_output(text)
@@ -366,8 +369,11 @@ def spec_import_checks():
     check(len(with_files) >= len(tasks) // 2, "多数任务写明了落地文件（%d/%d）"
           % (len(with_files), len(tasks)))
     check(all(t.get("what") and t.get("how") for t in tasks), "每条任务都有「做什么」和「怎么做」")
-    check(all(isinstance(t.get("steps"), list) and t["steps"] for t in tasks),
-          "每条任务都拆出了子步骤")
+    check(all(isinstance(t.get("steps"), list) for t in tasks),
+          "每条任务都带 steps 字段")
+    check(any(t.get("steps") for t in tasks), "设计/测试等任务拆出子步骤")
+    check(all(not (t.get("steps") or []) for t in tasks if t.get("phase") == "编码"),
+          "编码任务按完整文件交付，不拆子步骤")
     check(any(t.get("phase") == "编码" and t.get("kind") == "implementation" for t in tasks),
           "编码阶段有 implementation 任务")
     check(any(t.get("role") in ("测试", "评审") for t in tasks), "存在测试/评审角色的任务")

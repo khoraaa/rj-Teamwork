@@ -6,6 +6,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -794,6 +795,26 @@ class TestUnitAcceptance(unittest.TestCase):
         self.assertEqual(test_unit.failure_owner(detail, self.workspace),
                          "implementation")
 
+    def test_missing_whitelist_fixture_is_test_owner(self):
+        detail = (
+            "AssertionError: assert 202 == 200\n"
+            "status, payload = login_student({'studentId': '2021001'})\n"
+            "tests\\test_m2_ac1.py:55: AssertionError\n"
+            "payload={'code': 'NOT_IN_WHITELIST'}"
+        )
+        self.assertEqual(test_unit.failure_owner(detail, self.workspace),
+                         "test")
+
+    def test_fake_session_header_is_test_owner(self):
+        detail = (
+            "AssertionError: assert 401 == 200\n"
+            "headers={'X-Session-Id': 'session-m6-ac1'}\n"
+            "tests\\test_m6_ac1.py:146: AssertionError\n"
+            "{'code': 'UNAUTHORIZED', 'message': '请先登录'}"
+        )
+        self.assertEqual(test_unit.failure_owner(detail, self.workspace),
+                         "test")
+
     def test_collection_error_in_imported_app_module_blames_implementation(self):
         app_dir = os.path.join(self.workspace, "app", "apply")
         os.makedirs(app_dir, exist_ok=True)
@@ -840,6 +861,23 @@ class TestUnitAcceptance(unittest.TestCase):
         )
         self.assertEqual(test_unit.failure_owner(detail, self.workspace),
                          "implementation")
+
+    def test_test_execution_runs_all_cases_after_first_failure(self):
+        task = task_with("断言失败", "断言通过")
+        code = (
+            "from src.service import add\n\n"
+            "def test_ac1_fails():\n"
+            "    assert add(1, 2) == 4\n\n"
+            "def test_ac2_passes():\n"
+            "    assert add(1, 2) == 3\n"
+        )
+        stage, node, task = self.stage(code, task=task)
+        result = test_unit.execute_test_unit(
+            self.workspace, stage, node, task, timeout=10)
+        summary = result["report"]["summary"]
+        self.assertEqual(summary["failed"], 1)
+        self.assertEqual(summary["passed"], 1)
+        self.assertEqual(len(result["report"]["cases"]), 2)
 
     def test_test_execution_uses_isolated_copy(self):
         code = (
@@ -919,6 +957,19 @@ class TestUnitAcceptance(unittest.TestCase):
         self.assertIn("不得臆造", prompt)
         self.assertIn("datetime.fromisoformat", prompt)
         self.assertIn("NO_SHOW_RELEASED 必须带 released_at", prompt)
+        self.assertIn("测试必须自包含", prompt)
+        self.assertIn("禁止手写 session-xxx", prompt)
+        self.assertIn("不要把界面展示标签（如 '1-2'）当参数", prompt)
+        self.assertIn("不得为了构造登录态/会话而 import 其他模块", prompt)
+        self.assertIn("dataclasses.is_dataclass/asdict", prompt)
+        self.assertIn("带 to_dict() 的普通类", prompt)
+        self.assertIn("classroomId 优先于 id", prompt)
+        self.assertIn("canceled 优先于 cancelled", prompt)
+        self.assertIn("2025-05-12", prompt)
+        self.assertIn("dataclass 模型会被误判", prompt)
+        self.assertIn("禁止实例化或调用实现内部的 Repository", prompt)
+        self.assertIn("app.url_map", prompt)
+        self.assertIn("不得因为枚举不到内部路由表", prompt)
 
     def test_missing_acceptance_case_is_reported(self):
         stage, node, task = self.stage(
@@ -1928,6 +1979,36 @@ class EngineTestUnitIntegration(unittest.TestCase):
         store.save(payload)
         self.assertFalse(os.path.exists(stale))
 
+    def test_recovered_workspace_rebases_to_current_project_data_dir(self):
+        old_ws = r"C:\Users\old\project\data\workspaces\RUN-moved"
+        new_ws = os.path.join(self.data_dir.name, "workspaces", "RUN-moved")
+        run = {
+            "run_id": "RUN-moved",
+            "status": "WAITING_REVIEW",
+            "workspace": old_ws,
+            "nodes": {
+                "N1": {
+                    "logs": ["报告：" + old_ws + r"\.autflow\reports\N1.json"],
+                    "test_report_path": old_ws + "/.autflow/reports/N1.json",
+                    "source": {"root_abs": old_ws.upper()},
+                },
+                "N2": {"path": old_ws + "2\\other.txt"},
+            },
+        }
+        previous = server.WORKSPACES_DIR
+        try:
+            server.WORKSPACES_DIR = os.path.join(self.data_dir.name, "workspaces")
+            normalized = server.ENGINE._normalize_run(run)
+        finally:
+            server.WORKSPACES_DIR = previous
+
+        self.assertEqual(normalized["workspace"], new_ws)
+        node = normalized["nodes"]["N1"]
+        self.assertEqual(node["test_report_path"], new_ws + "/.autflow/reports/N1.json")
+        self.assertEqual(node["source"]["root_abs"], new_ws)
+        self.assertEqual(node["logs"][0], "报告：" + new_ws + r"\.autflow\reports\N1.json")
+        self.assertIn(old_ws + "2", normalized["nodes"]["N2"]["path"])
+
     def test_same_format_error_escalates_to_human_on_second_attempt(self):
         engine = server.ENGINE
         node = {"id": "N-format", "kind": "coding", "status": "RUNNING",
@@ -2046,6 +2127,306 @@ class EngineTestUnitIntegration(unittest.TestCase):
             event.get("type") for event in server.ENGINE.run["events"]
         ])
 
+    def test_rollback_persists_failed_integration_test_report(self):
+        impl, test = self.make_nodes()
+        test.update({
+            "kind": "integration", "task_id": "T40", "rollback_to": "I1",
+            "files": [{"path": "tests/test_integration.py"}],
+            "max_rollbacks": 2,
+        })
+        result = self.failure("E-TEST-FAIL", "测试失败：pytest 退出码 1")
+        result.output = {
+            "artifact": "test-v1", "passed": 40, "total": 49,
+            "command": "pytest -q",
+            "output_tail": (
+                "FAILED tests/test_integration.py::test_ac_m4_01 - assert 404 == 200\n"
+                "9 failed, 40 passed"),
+        }
+        with server.ENGINE.lock:
+            server.ENGINE._handle_test_failure(test, result)
+        self.assertEqual(test["status"], "PENDING")
+        report = test.get("test_report") or {}
+        self.assertTrue(report)
+        self.assertEqual(report["summary"]["passed"], 40)
+        self.assertEqual(report["summary"]["failed"], 9)
+        self.assertEqual(
+            [case["case_id"] for case in report["cases"]],
+            ["tests/test_integration.py::test_ac_m4_01"])
+        self.assertTrue(os.path.isfile(test.get("test_report_path") or ""))
+        self.assertEqual(
+            test["rollback_history"][-1]["report"]["test_report"]["cases"][0]
+            ["case_id"], "tests/test_integration.py::test_ac_m4_01")
+
+    def test_fail_path_persists_failed_integration_report(self):
+        """`_fail` 也必须先落盘失败报告，否则 N44 报告为空、回退无证据。"""
+        impl, test = self.make_nodes()
+        test.update({
+            "kind": "integration", "task_id": "T40", "rollback_to": "I1",
+            "files": [{"path": "tests/test_integration.py"}],
+            "max_rollbacks": 2,
+        })
+        result = self.failure("E-TEST-FAIL", "测试失败：pytest 退出码 1")
+        result.output = {
+            "artifact": "test-v1", "passed": 16, "total": 34,
+            "command": "pytest -q",
+            "output_tail": (
+                "FAILED tests/test_integration.py::test_ac_m5_03 - assert 200 == 409\n"
+                "18 failed, 16 passed"),
+        }
+        with server.ENGINE.lock:
+            server.ENGINE._fail(test, result.error, result.output)
+        self.assertEqual(test["status"], "PENDING")
+        report = test.get("test_report") or {}
+        self.assertEqual(report["summary"]["passed"], 16)
+        self.assertEqual(report["summary"]["failed"], 18)
+        self.assertEqual(
+            [case["case_id"] for case in report["cases"]],
+            ["tests/test_integration.py::test_ac_m5_03"])
+        self.assertTrue(os.path.isfile(test.get("test_report_path") or ""))
+        self.assertEqual(
+            test["rollback_history"][-1]["report"]["test_report"]["cases"][0]
+            ["case_id"], "tests/test_integration.py::test_ac_m5_03")
+
+    def test_non_acceptance_integration_failure_repairs_test_not_assembly(self):
+        impl, test = self.make_nodes()
+        test.update({
+            "kind": "integration", "task_id": "T40", "rollback_to": "I1",
+            "files": [{"path": "tests/test_integration.py"}],
+            "max_rollbacks": 2,
+        })
+        result = self.failure("E-TEST-FAIL", "测试失败：pytest 退出码 1")
+        result.output = {
+            "artifact": "test-v1", "passed": 5, "total": 6,
+            "command": "pytest -q",
+            "output_tail": (
+                "FAILED tests/test_integration.py::test_seed_data_matches_fixed_requirements - assert False is True\n"
+                "1 failed, 5 passed"),
+        }
+        server.ENGINE.run["events"] = []
+        with server.ENGINE.lock:
+            server.ENGINE._handle_test_failure(test, result)
+        self.assertEqual(test["status"], "PENDING")
+        self.assertEqual(impl["status"], "SUCCESS")
+        self.assertEqual(test.get("rollback_count", 0), 0)
+        self.assertEqual(test.get("test_phase"), "generate")
+        self.assertEqual(
+            (test.get("test_report") or {}).get("failure_owner"), "test")
+
+    def test_integration_interface_error_rewrites_test_before_implementation_rollback(self):
+        impl, test = self.make_nodes()
+        test.update({"kind": "integration", "task_id": "T40",
+                     "rollback_to": "I1", "max_rollbacks": 2})
+        result = self.failure("E-TEST-FAIL", "测试失败")
+        result.output = {
+            "artifact": "test-v1", "passed": 40, "total": 49,
+            "output_tail": (
+                "FAILED tests/test_m6.py::test_health - NameError\n"
+                "ERROR tests/test_integration.py::test_login - Attr...\n"
+                "9 failed, 40 passed, 18 errors"),
+            "acceptance_results": [],
+        }
+        server.ENGINE.run["events"] = []
+        with server.ENGINE.lock:
+            server.ENGINE._handle_test_failure(test, result)
+        self.assertEqual(test["status"], "PENDING")
+        self.assertEqual(impl["status"], "SUCCESS")
+        self.assertEqual(test.get("rollback_count", 0), 0)
+        self.assertEqual(test.get("test_gen_retries"), 1)
+        self.assertEqual(test.get("failure_route", {}).get("action"), "test_rewrite")
+        self.assertEqual(test.get("failure_route", {}).get("owner"), "test")
+        self.assertEqual(test.get("test_phase"), "generate")
+        report = test.get("test_report") or {}
+        self.assertEqual(report.get("failure_owner"), "test")
+        self.assertTrue(os.path.isfile(test.get("test_report_path") or ""))
+        self.assertNotIn("rollback.started", [
+            event.get("type") for event in server.ENGINE.run["events"]
+        ])
+
+    def test_controlled_rollback_uses_file_owner_and_forwards_failure_context(self):
+        owner = {
+            "id": "N39", "type": "agent", "kind": "implementation", "role": "coder",
+            "status": "SUCCESS", "attempts": [{"attempt": 1}], "deps": [], "logs": [],
+            "output": {"files": [{"path": "src/m6/service.py"}]}, "gate": {},
+            "task_id": "T35", "executing": False,
+        }
+        assembly = {
+            "id": "N43", "type": "agent", "kind": "implementation", "role": "coder",
+            "status": "SUCCESS", "attempts": [{"attempt": 1}], "deps": ["N39"], "logs": [],
+            "output": {"files": [{"path": "src/app.py"}]}, "gate": {},
+            "task_id": "T39", "executing": False,
+        }
+        test = {
+            "id": "N44", "type": "agent", "kind": "integration", "role": "tester",
+            "status": "RUNNING", "attempts": [{"attempt": 1, "result": "running"}],
+            "deps": ["N43"], "logs": [], "output": {}, "gate": {},
+            "rollback_to": "N43", "max_rollbacks": 3, "rollback_count": 0,
+            "rework_history": [], "task_id": "T40", "executing": False,
+        }
+        server.ENGINE.run["nodes"] = {"N39": owner, "N43": assembly, "N44": test}
+        server.ENGINE.run["edges"] = [
+            {"source": "N39", "target": "N43", "active": True},
+            {"source": "N43", "target": "N44", "active": True},
+        ]
+        result = self.failure("E-TEST-FAIL", "测试失败")
+        result.output = {
+            "artifact": "test-v1", "passed": 49, "total": 67,
+            "test_report": {"failure_owner": "implementation",
+                            "failure_signature": "E-TEST-FAIL"},
+            "output_tail": (
+                "E   NameError: name 'BaseHTTPRequestHandler' is not defined\n"
+                "src\\m6\\service.py:275: NameError\n18 failed, 49 passed"),
+        }
+        with server.ENGINE.lock:
+            server.ENGINE._handle_test_failure(test, result)
+        self.assertEqual(test["rollback_history"][-1]["target"], "N39")
+        self.assertEqual(test["rollback_count"], 1)
+        self.assertEqual(owner["status"], "PENDING")
+        self.assertEqual(assembly["status"], "PENDING")
+        self.assertIn("BaseHTTPRequestHandler", owner.get("rework_context", ""))
+
+    def test_rollback_target_uses_failing_test_symbols_when_no_impl_path_in_traceback(self):
+        ws = self.data_dir.name
+        for rel in ("tests/test_m5_ac1.py", "src/m5/service.py",
+                    "src/m5/models.py", "src/api/m5.py"):
+            path = os.path.join(ws, *rel.split("/"))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            if not os.path.exists(path):
+                with open(path, "w", encoding="utf-8") as stream:
+                    stream.write("# test fixture\n")
+        tests_dir = os.path.join(ws, "tests")
+        os.makedirs(tests_dir, exist_ok=True)
+        with open(os.path.join(tests_dir, "test_m5_ac1.py"), "w",
+                  encoding="utf-8") as stream:
+            stream.write(
+                "from src.m5 import service as m5_service\n"
+                "from src.m5 import models as m5_models\n"
+                "from src.api import m5 as api_m5\n"
+                "\n"
+                "def test_service_checkin():\n"
+                "    assert m5_service.checkin('R-1', '2025001', '123456')['id']\n"
+                "\n"
+                "def test_api_checkin():\n"
+                "    assert api_m5.handle_request('GET', '/x') is not None\n"
+            )
+        service = {
+            "id": "N33", "kind": "implementation", "status": "SUCCESS",
+            "deps": [], "task_id": "T29", "executing": False,
+            "output": {"files": [{"path": "src/m5/service.py"},
+                                 {"path": "src/m5/models.py"}]},
+            "logs": [], "gate": {},
+        }
+        api = {
+            "id": "N34", "kind": "implementation", "status": "SUCCESS",
+            "deps": [], "task_id": "T30", "executing": False,
+            "output": {"files": [{"path": "src/api/m5.py"}]},
+            "logs": [], "gate": {},
+        }
+        test = {
+            "id": "N35", "kind": "verification", "status": "RUNNING",
+            "deps": ["N33", "N34"], "rollback_to": "N34",
+            "test_files": ["tests/test_m5_ac1.py"], "logs": [], "gate": {},
+            "attempts": [{"attempt": 1, "result": "running"}],
+        }
+        run = server.ENGINE.run
+        old = {k: run.get(k) for k in ("nodes", "edges", "workspace")}
+        run["nodes"] = {"N33": service, "N34": api, "N35": test}
+        run["edges"] = [
+            {"source": "N33", "target": "N35", "active": True},
+            {"source": "N34", "target": "N35", "active": True},
+        ]
+        run["workspace"] = ws
+        try:
+            tail = ("FAILED tests/test_m5_ac1.py::test_service_checkin - "
+                    "KeyError: 'id'\n")
+            target = server.ENGINE._rollback_target_for_failure(test, tail)
+            self.assertEqual((target or {}).get("id"), "N33")
+        finally:
+            for key, value in old.items():
+                if value is None:
+                    run.pop(key, None)
+                else:
+                    run[key] = value
+
+    def test_integration_failure_routes_to_acceptance_owner_and_propagates_context(self):
+        ws = self.data_dir.name
+        meta = os.path.join(ws, ".autflow")
+        os.makedirs(meta, exist_ok=True)
+        contract_data = {
+            "tasks": [
+                {"task_id": "T23", "module_id": "M4", "allowed_write": ["src/m4/service.py"]},
+                {"task_id": "T24", "module_id": "M4", "allowed_write": ["src/api/m4.py"]},
+                {"task_id": "T39", "module_id": "APP", "allowed_write": ["src/app.py"]},
+            ],
+            "acceptance": [
+                {"acceptance_id": "AC-M4-01", "implemented_by_task_id": "T23"},
+            ],
+        }
+        with open(os.path.join(meta, "contract.json"), "w", encoding="utf-8") as stream:
+            json.dump(contract_data, stream, ensure_ascii=False)
+        service = {
+            "id": "N27", "kind": "implementation", "status": "SUCCESS",
+            "deps": [], "task_id": "T23", "executing": False,
+            "output": {"files": [{"path": "src/m4/service.py"}]}, "logs": [], "gate": {},
+        }
+        api = {
+            "id": "N28", "kind": "implementation", "status": "SUCCESS",
+            "deps": ["N27"], "task_id": "T24", "executing": False,
+            "output": {"files": [{"path": "src/api/m4.py"}]}, "logs": [], "gate": {},
+        }
+        assembly = {
+            "id": "N43", "kind": "implementation", "status": "SUCCESS",
+            "deps": ["N28"], "task_id": "T39", "executing": False,
+            "output": {"files": [{"path": "src/app.py"}]}, "logs": [], "gate": {},
+        }
+        test = {
+            "id": "N44", "kind": "integration", "status": "RUNNING",
+            "deps": ["N43"], "rollback_to": "N43", "max_rollbacks": 3,
+            "rollback_count": 0, "task_id": "T40", "attempts": [{"attempt": 1, "result": "running"}],
+            "logs": [], "gate": {}, "executing": False, "output": {},
+        }
+        run = server.ENGINE.run
+        old = {k: run.get(k) for k in ("nodes", "edges", "tasks", "workspace")}
+        run["nodes"] = {"N27": service, "N28": api, "N43": assembly, "N44": test}
+        run["edges"] = [
+            {"source": "N27", "target": "N28", "active": True},
+            {"source": "N28", "target": "N43", "active": True},
+            {"source": "N43", "target": "N44", "active": True},
+        ]
+        run["tasks"] = [
+            {"id": "T23", "module_id": "M4"},
+            {"id": "T24", "module_id": "M4"},
+            {"id": "T39", "module_id": "APP"},
+            {"id": "T40", "module_id": None},
+        ]
+        run["workspace"] = ws
+        tail = ("FAILED tests/test_integration.py::test_ac_m4_01_mine_only_own_"
+                "and_cancel_releases_slot - AssertionError: assert 404 == 200\n"
+                "1 failed, 59 passed")
+        try:
+            target = server.ENGINE._rollback_target_for_failure(test, tail)
+            self.assertEqual((target or {}).get("id"), "N27")
+            failure_output = {
+                "artifact": "test-v1", "summary": "测试失败",
+                "output_tail": tail,
+                "cases": [{"name": "test_ac_m4_01_mine_only_own_and_cancel_releases_slot",
+                           "passed": False, "message": "assert 404 == 200"}],
+            }
+            with server.ENGINE.lock:
+                ok = server.ENGINE._controlled_rollback(
+                    test, {"code": "E-TEST-FAIL", "reason": "测试失败"},
+                    failure_output, target)
+            self.assertTrue(ok)
+            self.assertEqual(service["status"], "PENDING")
+            self.assertEqual(api["status"], "PENDING")
+            self.assertIn("test_ac_m4_01", service.get("rework_context", ""))
+            self.assertIn("test_ac_m4_01", api.get("rework_context", ""))
+        finally:
+            for key, value in old.items():
+                if value is None:
+                    run.pop(key, None)
+                else:
+                    run[key] = value
+
     def test_max_rollbacks_allows_that_many_repairs_before_circuit(self):
         impl, test = self.make_nodes()
         test.update({"max_rollbacks": 2, "rollback_count": 1})
@@ -2085,8 +2466,11 @@ class EngineTestUnitIntegration(unittest.TestCase):
                 ok, reason = server.ENGINE.retry_node("T1")
         self.assertTrue(ok, reason)
         self.assertEqual(test["test_gen_retries"], 0)
-        self.assertEqual(test["rollback_count"], 0)
-        self.assertEqual(test["failure_owner_history"], [])
+        # 人工重试只给一次新的执行预算，不能清空失败熔断历史。
+        self.assertEqual(test["rollback_count"], 5)
+        self.assertEqual(test["rollback_budget_floor"], 5)
+        self.assertEqual(test["failure_owner_history"],
+                         [{"owner": "test", "signature": "old failure"}])
         self.assertEqual(test["test_phase"], "generate")
         self.assertEqual(test["status"], "READY")
 
@@ -2186,6 +2570,51 @@ class EngineTestUnitIntegration(unittest.TestCase):
             server.SETTINGS.data["max_tokens"] = previous_tokens
         self.assertTrue(result.ok, result.error)
         self.assertEqual(client.budgets[:2], [8192, 16384])
+
+    def test_global_design_node_ignores_cross_module_public_api(self):
+        class FakeClient:
+            def chat(self, messages, **kwargs):
+                self.messages = messages
+                return {
+                    "content": json.dumps({
+                        "artifact": "design-v1",
+                        "endpoints": [
+                            {"method": "POST", "path": "/api/session"}
+                        ],
+                        "entities": [{"name": "Student"}],
+                        "public_api": [
+                            "src.app.create_app",
+                            "src.m1.service.handle_request",
+                        ],
+                    }),
+                    "tool_calls": [],
+                    "finish": "stop",
+                    "usage": {"in": 1, "out": 1},
+                }
+
+        client = FakeClient()
+        contract = {
+            "modules": [{
+                "module_id": "M1",
+                "owned_paths": ["src/m1/service.py"],
+            }],
+            "tasks": [],
+        }
+        result = server.DesignAgent(client).run(
+            {
+                "id": "N4",
+                "name": "架构与接口设计",
+                "out_schema": "design-v1",
+            },
+            {"task": {}, "spec": {}, "contract": contract},
+        )
+        self.assertTrue(result.ok, result.error)
+        self.assertEqual(result.output["public_api"], [])
+        self.assertEqual(result.output["endpoints"][0]["path"], "/api/session")
+        prompt = "\n".join(
+            str(item.get("content") or "") for item in client.messages
+        )
+        self.assertIn("public_api 必须为空数组", prompt)
 
     def test_test_unit_duration_accumulates_across_review_and_runner(self):
         node = {
@@ -2310,6 +2739,25 @@ class TestGeneratedTestImportAttribution(unittest.TestCase):
             "业务模块自身的坏 import 必须仍归实现：%r" % (scan,))
         self.assertEqual([], scan["test"])
 
+    def test_import_of_defined_name_not_listed_in_all_is_not_missing(self):
+        self._write("src/pkg/__init__.py", "")
+        self._write("src/pkg/models.py",
+                    "__all__ = ['Thing']\n\n"
+                    "class Thing:\n    pass\n\n"
+                    "def seed():\n    return []\n")
+        self._write("src/pkg/service.py",
+                    "from .models import Thing, seed\n\n\n"
+                    "def serve():\n    return Thing(), seed()\n")
+        self._write("tests/test_x.py",
+                    "from src.pkg.service import serve\n\n\n"
+                    "def test_serve():\n    assert serve is not None\n")
+        scan = test_unit._missing_python_source_imports(
+            self.workspace, ["tests/test_x.py"])
+        self.assertEqual([], scan["test"], scan)
+        self.assertEqual([], scan["implementation"], scan)
+        self.assertIn("seed", test_unit._python_module_exports(
+            os.path.join(self.workspace, "src", "pkg", "models.py")))
+
     def test_test_prompt_lists_real_api_surface(self):
         """测试生成 prompt 必须给出真实类/构造器签名，避免模型臆造
         BorrowService()/add_book 这类不存在的接口。"""
@@ -2432,6 +2880,29 @@ class TestGeneratedTestCtorArguments(unittest.TestCase):
         self.assertEqual([], test_unit._python_test_api_problems(
             self.workspace, ["tests/test_m3.py"]))
 
+    def test_same_class_name_in_another_module_is_not_used_as_fallback(self):
+        """同名类不能跨模块套签名：m4 的 dataclass Reservation 没有显式
+        __init__，不能被误用 m3 Reservation 的必填参数判成构造缺参。"""
+        self._write("src/__init__.py", "")
+        self._write("src/m3/__init__.py", "")
+        self._write("src/m3/models.py",
+                    "class Reservation:\n"
+                    "    def __init__(self, purpose, headcount, contact):\n"
+                    "        self.purpose = purpose\n")
+        self._write("src/m4/__init__.py", "")
+        self._write("src/m4/models.py",
+                    "from dataclasses import dataclass\n\n\n"
+                    "@dataclass\n"
+                    "class Reservation:\n"
+                    "    id: str\n"
+                    "    studentId: str\n")
+        self._write("tests/test_m4.py",
+                    "from src.m4.models import Reservation\n\n\n"
+                    "def test_ac1_build():\n"
+                    "    Reservation(id='R1', studentId='2025001')\n")
+        self.assertEqual([], test_unit._python_test_api_problems(
+            self.workspace, ["tests/test_m4.py"]))
+
     def test_ctor_without_required_args_pass(self):
         self._write("src/m3/__init__.py", "")
         self._write("src/m3/service.py",
@@ -2475,6 +2946,301 @@ class TestGeneratedTestCtorArguments(unittest.TestCase):
         self.assertEqual("FAILED_TEST", result["error"]["code"])
         self.assertIn("缺少必需参数", result["error"]["reason"])
         self.assertIn("readers、rules、items", result["error"]["reason"])
+
+
+class TestGeneratedTestCallInterfaces(unittest.TestCase):
+    """RUN-20261223-BAB6：测试直接调用公开函数时，参数名/必填参数和返回值
+    解包形状都要按真实实现提前校验，不能等 pytest 报 TypeError 再猜归属。"""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="autflow-call-iface-")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.workspace = os.path.join(self.root, "workspace")
+        os.makedirs(self.workspace, exist_ok=True)
+
+    def _write(self, rel, text):
+        path = os.path.join(self.workspace, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        return path
+
+    def _service(self):
+        self._write("src/m4/__init__.py", "")
+        self._write(
+            "src/m4/service.py",
+            "def create_reservation(payload, session, *, root=None, student_id=None):\n"
+            "    return 201, {'status': 'reserved'}\n\n"
+            "def handle_request(method, path, payload, session=None) "
+            "-> Tuple[int, Dict[str, Any], Dict[str, str]]:\n"
+            "    return 200, {}, 'x'\n")
+
+    def test_unknown_keyword_argument_is_reported(self):
+        self._service()
+        self._write("tests/test_m4.py",
+                    "from src.m4 import service\n\n\n"
+                    "def test_ac1():\n"
+                    "    service.create_reservation({}, {}, bad=1)\n")
+        problems = test_unit._python_test_call_problems(
+            self.workspace, ["tests/test_m4.py"])
+        self.assertTrue(any("真实签名没有的关键字参数：bad" in item
+                            for item in problems), problems)
+        self.assertIn("src/m4/service.py", problems[0])
+
+    def test_missing_required_argument_is_reported(self):
+        self._service()
+        self._write("tests/test_m4.py",
+                    "from src.m4 import service\n\n\n"
+                    "def test_ac1():\n"
+                    "    service.create_reservation({})\n")
+        problems = test_unit._python_test_call_problems(
+            self.workspace, ["tests/test_m4.py"])
+        self.assertTrue(any("缺少必需参数：session" in item
+                            for item in problems), problems)
+
+    def test_getattr_unknown_public_entry_is_reported(self):
+        self._service()
+        self._write("tests/test_m4.py",
+                    "from src.m4 import service\n\n\n"
+                    "def test_ac1():\n"
+                    "    handler = getattr(service, 'list_my_reservations', None)\n"
+                    "    assert handler is not None\n")
+        problems = test_unit._python_test_call_problems(
+            self.workspace, ["tests/test_m4.py"])
+        self.assertTrue(any("getattr(service, 'list_my_reservations')" in item
+                            for item in problems), problems)
+        self.assertIn("src/m4/service.py", problems[0])
+
+    def test_return_tuple_unpack_shape_is_reported(self):
+        self._service()
+        self._write("tests/test_m4.py",
+                    "from src.m4 import service\n\n\n"
+                    "def test_ac1():\n"
+                    "    status, body = service.handle_request('GET', '/api/x', {})\n")
+        problems = test_unit._python_test_call_problems(
+            self.workspace, ["tests/test_m4.py"])
+        self.assertTrue(any("返回值被解包为 2 个值，但真实返回 3 元组" in item
+                            for item in problems), problems)
+
+    def test_real_signature_and_unpack_pass(self):
+        self._service()
+        self._write("tests/test_m4.py",
+                    "from src.m4 import service\n\n\n"
+                    "def test_ac1():\n"
+                    "    status, body, headers = service.handle_request('GET', '/api/x', {})\n"
+                    "    service.create_reservation({}, {}, root=None, student_id='S1')\n")
+        self.assertEqual([], test_unit._python_test_call_problems(
+            self.workspace, ["tests/test_m4.py"]))
+
+    def test_calls_inside_pytest_raises_are_not_flagged(self):
+        self._service()
+        self._write("tests/test_m4.py",
+                    "import pytest\nfrom src.m4 import service\n\n\n"
+                    "def test_ac1():\n"
+                    "    with pytest.raises(TypeError):\n"
+                    "        service.create_reservation({}, {}, bad=1)\n")
+        self.assertEqual([], test_unit._python_test_call_problems(
+            self.workspace, ["tests/test_m4.py"]))
+
+    def test_temp_data_with_api_handler_without_chdir_is_reported(self):
+        self._write("src/api/__init__.py", "")
+        self._write("src/api/m5.py",
+                    "def handle_request(method, path, **kwargs):\n"
+                    "    return 200, {}\n")
+        self._write("tests/test_m5.py",
+                    "from src.api.m5 import handle_request\n\n\n"
+                    "def test_ac1(tmp_path):\n"
+                    "    data_dir = tmp_path / 'data'\n"
+                    "    data_dir.mkdir()\n"
+                    "    status, body = handle_request('POST', '/api/x', now=None)\n"
+                    "    assert status == 200\n")
+        problems = test_unit._python_test_call_problems(
+            self.workspace, ["tests/test_m5.py"])
+        self.assertTrue(any("未传 data_dir" in item for item in problems), problems)
+        self.assertIn("tests/test_m5.py", problems[0])
+
+    def test_api_handler_with_monkeypatch_chdir_alone_is_still_reported(self):
+        self._write("src/api/__init__.py", "")
+        self._write("src/api/m5.py",
+                    "def handle_request(method, path, **kwargs):\n"
+                    "    return 200, {}\n")
+        self._write("tests/test_m5.py",
+                    "from src.api.m5 import handle_request\n\n\n"
+                    "def test_chdir(tmp_path, monkeypatch):\n"
+                    "    monkeypatch.chdir(tmp_path)\n"
+                    "    status, body = handle_request('POST', '/api/x')\n"
+                    "    assert status == 200\n")
+        problems = test_unit._python_test_call_problems(
+            self.workspace, ["tests/test_m5.py"])
+        self.assertTrue(any("仅 monkeypatch.chdir" in item for item in problems), problems)
+
+    def test_data_dir_fixture_with_api_handler_is_reported(self):
+        self._write("src/api/__init__.py", "")
+        self._write("src/api/m5.py",
+                    "def handle_request(method, path, **kwargs):\n"
+                    "    return 200, {}\n")
+        self._write("tests/test_m5.py",
+                    "from src.api.m5 import handle_request\n\n\n"
+                    "def test_ac1(data_dir):\n"
+                    "    status, body = handle_request('POST', '/api/x')\n"
+                    "    assert status == 200\n")
+        problems = test_unit._python_test_call_problems(
+            self.workspace, ["tests/test_m5.py"])
+        self.assertTrue(any("未传 data_dir" in item for item in problems), problems)
+
+    def test_api_handler_with_data_dir_is_allowed(self):
+        self._write("src/api/__init__.py", "")
+        self._write("src/api/m5.py",
+                    "def handle_request(method, path, **kwargs):\n"
+                    "    return 200, {}\n")
+        self._write("tests/test_m5.py",
+                    "from src.api.m5 import handle_request\n\n\n"
+                    "def test_data_dir(tmp_path):\n"
+                    "    status, body = handle_request('POST', '/api/x', data_dir=str(tmp_path))\n"
+                    "    assert status == 200\n")
+        self.assertEqual([], test_unit._python_test_call_problems(
+            self.workspace, ["tests/test_m5.py"]))
+
+    def test_dict_returning_handler_cannot_be_tuple_unpacked(self):
+        self._write("src/api/__init__.py", "")
+        self._write("src/api/m5.py",
+                    "def handle_request(method, path, **kwargs) -> dict:\n"
+                    "    return {'http_status': 200, 'body': {}}\n")
+        self._write("tests/test_m5.py",
+                    "from src.api.m5 import handle_request\n\n\n"
+                    "def test_ac1(data_dir):\n"
+                    "    status, body = handle_request('POST', '/api/x', data_dir=str(data_dir))\n"
+                    "    assert status == 200\n")
+        problems = test_unit._python_test_call_problems(
+            self.workspace, ["tests/test_m5.py"])
+        self.assertTrue(any("返回值是 dict" in item and "解包" in item for item in problems), problems)
+
+    def test_fixture_function_name_used_as_path_is_reported(self):
+        self._write("tests/test_m3.py",
+                    "from pathlib import Path\n\n\n"
+                    "def data_dir(tmp_path):\n"
+                    "    root = Path(data_dir)\n"
+                    "    root.mkdir()\n"
+                    "    return root\n\n\n"
+                    "def test_ac1(data_dir):\n"
+                    "    assert data_dir.exists()\n")
+        problems = test_unit._python_test_call_problems(
+            self.workspace, ["tests/test_m3.py"])
+        self.assertTrue(any("把函数名当成路径" in item for item in problems), problems)
+        self.assertTrue(any("Path(data_dir)" in item for item in problems), problems)
+
+    def test_fixture_function_using_own_argument_is_allowed(self):
+        self._write("tests/test_m3.py",
+                    "from pathlib import Path\n\n\n"
+                    "def data_dir(tmp_path):\n"
+                    "    root = Path(tmp_path)\n"
+                    "    root.mkdir()\n"
+                    "    return root\n\n\n"
+                    "def test_ac1(data_dir):\n"
+                    "    assert data_dir.exists()\n")
+        self.assertEqual([], test_unit._python_test_call_problems(
+            self.workspace, ["tests/test_m3.py"]))
+
+
+    def test_shared_module_service_fixture_with_writes_is_reported(self):
+        source = (
+            "import pytest\n"
+            "class Service:\n"
+            "    def __init__(self, root):\n"
+            "        self.root = root\n"
+            "@pytest.fixture(scope='module')\n"
+            "def service(tmp_path_factory):\n"
+            "    return Service(tmp_path_factory.mktemp('svc'))\n"
+            "def test_ac_m4_01_cancel(client, service):\n"
+            "    response = client.post('/api/reservations')\n"
+            "    assert response.status_code == 201\n")
+        problems = test_unit.python_test_file_structure_problems(
+            source, "tests/test_integration.py")
+        self.assertTrue(any("共享服务/存储" in item and "function scope" in item
+                            for item in problems), problems)
+
+    def test_shared_class_service_fixture_with_writes_is_reported(self):
+        source = (
+            "import pytest\n"
+            "class Service:\n"
+            "    def __init__(self, root):\n"
+            "        self.root = root\n"
+            "@pytest.fixture(scope='class')\n"
+            "def service(tmp_path_factory):\n"
+            "    return Service(tmp_path_factory.mktemp('svc'))\n"
+            "def test_ac_m4_01_cancel(client, service):\n"
+            "    response = client.post('/api/reservations')\n"
+            "    assert response.status_code == 201\n")
+        problems = test_unit.python_test_file_structure_problems(
+            source, "tests/test_integration.py")
+        self.assertTrue(any("共享服务/存储" in item and "function scope" in item
+                            for item in problems), problems)
+
+    def test_function_scoped_service_fixture_is_allowed(self):
+        source = (
+            "import pytest\n"
+            "class Service:\n"
+            "    def __init__(self, root):\n"
+            "        self.root = root\n"
+            "@pytest.fixture\n"
+            "def service(tmp_path):\n"
+            "    return Service(tmp_path)\n"
+            "def test_ac_m4_01_cancel(client, service):\n"
+            "    response = client.post('/api/reservations')\n"
+            "    assert response.status_code == 201\n")
+        self.assertEqual([], test_unit.python_test_file_structure_problems(
+            source, "tests/test_integration.py"))
+
+    def test_module_level_shared_service_with_writes_is_reported(self):
+        source = (
+            "class Service:\n"
+            "    def __init__(self, root):\n"
+            "        self.root = root\n"
+            "service = Service('data')\n"
+            "def test_ac_m4_01_cancel(client):\n"
+            "    response = client.post('/api/reservations')\n"
+            "    assert response.status_code == 201\n")
+        problems = test_unit.python_test_file_structure_problems(
+            source, "tests/test_integration.py")
+        self.assertTrue(any("service (module-level)" in item for item in problems),
+                        problems)
+
+    def test_pytest_path_attribute_is_reported(self):
+        source = (
+            "import pytest\n"
+            "def test_ac_m5_01_checkin(tmp_path):\n"
+            "    (pytest.Path(str(tmp_path)) / 'reservations.json').write_text('[]')\n")
+        problems = test_unit.python_test_file_structure_problems(
+            source, "tests/test_m5_ac1.py")
+        self.assertTrue(any("pytest.Path" in item for item in problems), problems)
+
+
+class TestStaleReportCleanup(unittest.TestCase):
+    def test_integration_start_removes_previous_root_report(self):
+        root = tempfile.mkdtemp(prefix="autflow-stale-report-")
+        self.addCleanup(shutil.rmtree, root, True)
+        ws = os.path.join(root, "workspace")
+        os.makedirs(ws, exist_ok=True)
+        stale = os.path.join(ws, "test_report.json")
+        with open(stale, "w", encoding="utf-8") as stream:
+            stream.write('{"summary": {"passed": 10}, "stale": true}')
+        node = {
+            "id": "N44", "type": "agent", "kind": "integration", "role": "tester",
+            "task_id": "T40", "name": "集成测试", "status": "READY",
+            "logs": [], "deps": [], "attempts": [], "duration": 0.0,
+            "timeout": 60, "test_timeout": 60, "message": "",
+        }
+        import server as server_module
+        engine = server_module.Engine()
+        engine.run = {
+            "run_id": "RUN-STALE", "status": "RUNNING", "elapsed": 1.0,
+            "workspace": ws, "nodes": {"N44": node}, "events": [],
+            "workflow": {}, "edges": [], "tasks": [],
+            "stats": {"retries": 0, "dispatched": 0, "human_waits": 0},
+        }
+        engine._start_node(node)
+        self.assertFalse(os.path.exists(stale))
+        self.assertEqual("RUNNING", node["status"])
 
 
 class TestFailureContextExcerpt(unittest.TestCase):
@@ -2609,6 +3375,13 @@ class TestFailureDiagnosis(unittest.TestCase):
             "FAILED_TEST", "Cannot find module '../src/modules/m1.js'")
         self.assertEqual("IMPORT_CONTRACT", diag["class"])
 
+    def test_scope_failure_signature_is_not_coverage_gap(self):
+        diag = test_unit.diagnose_failure(
+            "FAILED_TEST", "",
+            report={"failure_signature": "contract test scope violation",
+                    "uncovered_acceptance": ["AC-1", "AC-2"]})
+        self.assertEqual("IMPORT_CONTRACT", diag["class"])
+
     def test_uncovered_acceptance_is_coverage_gap(self):
         diag = test_unit.diagnose_failure(
             "FAILED_COVERAGE", "有未验证的验收条款：AC-4",
@@ -2623,6 +3396,23 @@ class TestFailureDiagnosis(unittest.TestCase):
     def test_timeout_and_env_are_classified(self):
         self.assertEqual("TIMEOUT", test_unit.diagnose_failure("FAILED_TIMEOUT", "")["class"])
         self.assertEqual("ENVIRONMENT", test_unit.diagnose_failure("FAILED_ENV", "")["class"])
+
+    def test_interface_typeerror_beats_failed_case_assertion(self):
+        report = {"failed": 1, "cases": [{
+            "status": "failed",
+            "detail": "TypeError: handle_login() got an unexpected keyword argument 'root'",
+            "traceback": "tests/test_m2_ac1.py:121: TypeError: handle_login() "
+                         "got an unexpected keyword argument 'root'",
+        }]}
+        diag = test_unit.diagnose_failure("FAILED_TEST", "", report=report)
+        self.assertEqual("INTERFACE_MISMATCH", diag["class"])
+        self.assertIn("unexpected keyword argument", diag["evidence"])
+
+    def test_return_unpack_shape_is_interface_mismatch(self):
+        diag = test_unit.diagnose_failure(
+            "FAILED_TEST",
+            "tests/test_m7.py:542: ValueError: too many values to unpack (expected 2)")
+        self.assertEqual("INTERFACE_MISMATCH", diag["class"])
 
     def test_failed_case_beats_coverage_gap(self):
         """有用例跑挂时先报告断言问题，不能拿"有条款未覆盖"盖住真实失败。"""
@@ -2875,6 +3665,32 @@ class TestAutoApproveSelftest(unittest.TestCase):
         self.assertEqual([("return", "N1", "自动审核")], calls)
         self.assertEqual(1, node["auto_review_rounds"])
 
+    def test_review_warn_with_high_finding_is_returned_not_auto_approved(self):
+        import server
+        engine = self._engine()
+        engine.run.update({"review_policy": "off", "elapsed": 0,
+                           "nodes": {}, "events": [], "seq": 0})
+        node = {"id": "R3", "kind": "review", "ai_review": True,
+                "status": "WAITING_REVIEW", "logs": [],
+                "ai_report": {"verdict": "warn", "score": 85,
+                              "findings": [{"severity": "high",
+                                            "file": "src/api/m6.py",
+                                            "title": "return shape mismatch"}]},
+                "auto_review_rounds": 0}
+        engine.run["nodes"]["R3"] = node
+        engine._default_return_target = lambda n: "N40"
+        calls = []
+        engine.return_review = lambda node_id, target, reason, by: (
+            calls.append(("return", target, by)) or (True, "ok"))
+        engine.approve_review = lambda *a, **k: self.fail("high 问题不应自动放行")
+        with mock.patch.object(server, "SETTINGS") as settings:
+            settings.data = {"review_auto_approve": True,
+                             "review_auto_max_rounds": 1,
+                             "review_auto_min_score": 70,
+                             "review_auto_accept_unresolved": False}
+            self.assertTrue(engine._auto_resolve_review(node))
+        self.assertEqual([("return", "N40", "自动审核")], calls)
+
     def test_review_auto_resolve_accepts_unresolved_with_risk(self):
         import server
         engine = self._engine()
@@ -2897,6 +3713,30 @@ class TestAutoApproveSelftest(unittest.TestCase):
         self.assertTrue(node["auto_review_risk_accepted"])
         self.assertIn("风险放行", calls[0][0])
         self.assertEqual("自动审核（风险放行）", calls[0][1])
+
+    def test_review_fail_with_blocking_finding_is_not_risk_accepted(self):
+        import server
+        engine = self._engine()
+        engine.run.update({"review_policy": "auto", "elapsed": 0,
+                           "nodes": {}, "events": [], "seq": 0})
+        node = {"id": "R4", "kind": "review", "ai_review": True,
+                "status": "WAITING_REVIEW", "logs": [],
+                "ai_report": {"verdict": "fail", "score": 40,
+                              "findings": [{"severity": "high",
+                                            "file": "src/m5/service.py",
+                                            "title": "签到窗口校验缺少下界"}]},
+                "auto_review_rounds": 0}
+        engine.run["nodes"]["R4"] = node
+        engine._default_return_target = lambda n: "N1"
+        engine.approve_review = lambda *a, **k: self.fail("high 问题不应风险放行")
+        engine.return_review = lambda *a, **k: self.fail("达到上限后不应继续退回")
+        with mock.patch.object(server, "SETTINGS") as settings:
+            settings.data = {"review_auto_approve": True,
+                             "review_auto_max_rounds": 0,
+                             "review_auto_min_score": 70,
+                             "review_auto_accept_unresolved": True}
+            self.assertFalse(engine._auto_resolve_review(node))
+        self.assertFalse(node.get("auto_review_risk_accepted"))
 
     def test_review_per_feature_does_not_auto_return_fail(self):
         import server
@@ -3038,6 +3878,29 @@ class TestReviewDegradation(unittest.TestCase):
         self.assertFalse(nodes["N3"]["runtime_verified"])
         self.assertEqual("BLOCKED", nodes["N4"]["status"])
 
+    def test_frozen_test_waits_for_same_module_testgen_regeneration(self):
+        impl = self._node("N19", "SUCCESS")
+        testgen = self._node("N18", "READY")
+        testgen["kind"] = "verification"
+        test = self._node("N20", "PENDING", ["N19"])
+        test["kind"] = "verification"
+        tasks = {
+            "N18": {"testgen_only": True, "module_id": "M3", "test_frozen": True},
+            "N19": {},
+            "N20": {"test_frozen": True, "module_id": "M3"},
+        }
+        nodes = {"N18": testgen, "N19": impl, "N20": test}
+        engine = self._engine(nodes)
+        engine._branch_excluded = lambda n: False
+        engine._set_status = lambda n, status, msg=None: n.update(
+            status=status, message=msg or "")
+        engine._task_of = lambda n: tasks.get(n["id"], {})
+        engine._compute_ready()
+        self.assertEqual("PENDING", test["status"])
+        testgen["status"] = "SUCCESS"
+        engine._compute_ready()
+        self.assertEqual("READY", test["status"])
+
     def test_ai_review_without_code_still_returns_degraded_report(self):
         import server
         nodes = {"N2": self._node("N2", "FAILED")}
@@ -3093,6 +3956,34 @@ class TestReviewDegradation(unittest.TestCase):
         self.assertTrue(out.get("degraded"))
         self.assertFalse(out.get("runtime_verified"))
         self.assertFalse(out.get("merged"))
+
+    def test_review_findings_split_by_task_owned_files(self):
+        engine = self._engine({})
+        engine._task_of = lambda node: {
+            "files": ["src/api/m6.py"] if node["id"] == "N40"
+            else ["src/m6/models.py"]}
+        review = {"ai_report": {"findings": [
+            {"severity": "critical", "file": "src/m6/models.py", "line": 345,
+             "title": "parse crash", "detail": "malformed json raises",
+             "suggestion": "catch parse errors"},
+            {"severity": "critical", "file": "src/api/m6.py", "line": 88,
+             "title": "return shape mismatch", "detail": "status vs status_code",
+             "suggestion": "use design shape"},
+            {"severity": "critical", "file": "start.sh",
+             "title": "missing startup script"},
+        ]}}
+        models = engine._review_task_rework_note(
+            review, {"id": "N39", "kind": "implementation", "files": []})
+        api = engine._review_task_rework_note(
+            review, {"id": "N40", "kind": "implementation", "files": []})
+        self.assertIn("models.py", models)
+        self.assertIn("parse crash", models)
+        self.assertNotIn("api/m6.py", models)
+        self.assertNotIn("start.sh", models)
+        self.assertIn("api/m6.py", api)
+        self.assertNotIn("start.sh", api)
+        self.assertEqual("", engine._review_task_rework_note(
+            review, {"id": "N41", "kind": "verification", "files": []}))
 
 
 class CodeStepGuardRegressionTest(unittest.TestCase):
@@ -3787,6 +4678,465 @@ class ReworkNoChangeAllowedTest(unittest.TestCase):
             self.assertIn("返工复测通过", result["output"].get("summary", ""))
         finally:
             shutil.rmtree(root, ignore_errors=True)
+
+
+class DesignPublicApiGateTest(unittest.TestCase):
+    def test_missing_declared_export_is_reported(self):
+        root = tempfile.mkdtemp(prefix="autflow-public-api-")
+        try:
+            os.makedirs(os.path.join(root, "docs"), exist_ok=True)
+            os.makedirs(os.path.join(root, "src", "m1"), exist_ok=True)
+            with open(os.path.join(root, "docs", "design-m1.md"), "w", encoding="utf-8") as stream:
+                stream.write(
+                    "# design\n\n```json\n"
+                    '{"artifact": "design-v1", "public_api": '
+                    '["src.m1.models.Booking", "src.m1.service.reservation_lock"]}\n'
+                    "```\n")
+            with open(os.path.join(root, "src", "m1", "models.py"), "w", encoding="utf-8") as stream:
+                stream.write("class Booking:\n    pass\n")
+            service = os.path.join(root, "src", "m1", "service.py")
+            with open(service, "w", encoding="utf-8") as stream:
+                stream.write("def create_reservation():\n    return {}\n")
+            task = {"module_id": "M1", "module": "M1 预约"}
+            problems = test_unit.design_public_api_problems(root, task)
+            self.assertTrue(any("reservation_lock" in item for item in problems), problems)
+            with open(service, "a", encoding="utf-8") as stream:
+                stream.write("\nfrom contextlib import contextmanager\n"
+                             "@contextmanager\ndef reservation_lock():\n    yield\n")
+            self.assertEqual(test_unit.design_public_api_problems(root, task), [])
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+    def test_public_api_gate_only_checks_current_task_files(self):
+        root = tempfile.mkdtemp(prefix="autflow-public-api-scope-")
+        try:
+            os.makedirs(os.path.join(root, "docs"), exist_ok=True)
+            os.makedirs(os.path.join(root, "src", "m1"), exist_ok=True)
+            os.makedirs(os.path.join(root, "src", "api"), exist_ok=True)
+            with open(os.path.join(root, "docs", "design-m1.md"), "w", encoding="utf-8") as stream:
+                stream.write(
+                    "# design\n\n```json\n"
+                    '{"artifact": "design-v1", "public_api": '
+                    '["src.m1.service.create", "src.api.m1.handle_request"]}\n'
+                    "```\n")
+            with open(os.path.join(root, "src", "m1", "service.py"), "w", encoding="utf-8") as stream:
+                stream.write("def create():\n    return {}\n")
+            module_task = {"module_id": "M1",
+                           "allowed_write": ["src/m1/service.py"]}
+            api_task = {"module_id": "M1",
+                        "allowed_write": ["src/api/m1.py"]}
+            self.assertEqual(
+                test_unit.task_public_api_entries(root, module_task),
+                ["src.m1.service.create"])
+            self.assertEqual(test_unit.design_public_api_problems(root, module_task), [])
+            problems = test_unit.design_public_api_problems(root, api_task)
+            self.assertTrue(any("src.api.m1.handle_request" in item for item in problems), problems)
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+    def test_public_api_prompt_keeps_full_signatures_and_bare_names(self):
+        root = tempfile.mkdtemp(prefix="autflow-public-api-prompt-")
+        try:
+            os.makedirs(os.path.join(root, "docs"), exist_ok=True)
+            with open(os.path.join(root, "docs", "design-m1.md"), "w", encoding="utf-8") as stream:
+                stream.write(
+                    "# design\n\n```json\n"
+                    '{"artifact": "design-v1", "public_api": ['
+                    '"src.m1.models.Student", '
+                    '"src.m1.service.handle(method: str, path: str, now: datetime | None = None) -> tuple[int, dict]"]}\n'
+                    "```\n")
+            task = {"module_id": "M1", "allowed_write": ["src/m1/service.py", "src/m1/models.py"]}
+            entries = test_unit.task_public_api_prompt_entries(root, task)
+            self.assertIn("src.m1.models.Student", entries)
+            self.assertIn(
+                "src.m1.service.handle(method: str, path: str, now: datetime | None = None) -> tuple[int, dict]",
+                entries)
+            self.assertNotIn("src.m1.service.handle", entries)
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+    def test_declared_signature_must_match_implementation(self):
+        root = tempfile.mkdtemp(prefix="autflow-public-signature-")
+        try:
+            os.makedirs(os.path.join(root, "docs"), exist_ok=True)
+            os.makedirs(os.path.join(root, "src", "m1"), exist_ok=True)
+            with open(os.path.join(root, "docs", "design-m1.md"), "w", encoding="utf-8") as stream:
+                stream.write(
+                    "# design\n\n```json\n"
+                    '{"artifact": "design-v1", "public_api": '
+                    '["src.m1.service.handle(method: str, path: str) -> tuple[int, dict]"]}\n'
+                    "```\n")
+            service = os.path.join(root, "src", "m1", "service.py")
+            with open(service, "w", encoding="utf-8") as stream:
+                stream.write(
+                    "def handle(method: str, path: str) -> tuple[int, dict]:\n"
+                    "    return 200, {}\n")
+            task = {"module_id": "M1", "allowed_write": ["src/m1/service.py"]}
+            self.assertEqual(test_unit.design_public_api_problems(root, task), [])
+            with open(service, "w", encoding="utf-8") as stream:
+                stream.write(
+                    "def handle(method: str, path: str) -> tuple[int, dict, dict]:\n"
+                    "    return 200, {}, {}\n")
+            problems = test_unit.design_public_api_problems(root, task)
+            self.assertTrue(any("返回类型不一致" in item for item in problems), problems)
+            with open(service, "w", encoding="utf-8") as stream:
+                stream.write(
+                    "def handle(method: str, path: str) -> tuple:\n"
+                    "    return 200, {}\n")
+            self.assertEqual(test_unit.design_public_api_problems(root, task), [])
+            with open(service, "w", encoding="utf-8") as stream:
+                stream.write(
+                    "def handle(method: str, path: str) -> tuple[int, dict[str, Any]]:\n"
+                    "    return 200, {}\n")
+            self.assertEqual(test_unit.design_public_api_problems(root, task), [])
+            with open(service, "w", encoding="utf-8") as stream:
+                stream.write(
+                    "def handle(method: str, path: str, required: str) -> tuple[int, dict]:\n"
+                    "    return 200, {}\n")
+            problems = test_unit.design_public_api_problems(root, task)
+            self.assertTrue(any("实现额外要求参数 required" in item for item in problems), problems)
+            with open(service, "w", encoding="utf-8") as stream:
+                stream.write(
+                    "def handle(method: str, path: str, optional: str = '') -> tuple[int, dict]:\n"
+                    "    return 200, {}\n")
+            self.assertEqual(test_unit.design_public_api_problems(root, task), [])
+            with open(service, "w", encoding="utf-8") as stream:
+                stream.write(
+                    "def handle(method: str) -> tuple[int, dict]:\n"
+                    "    return 200, {}\n")
+            problems = test_unit.design_public_api_problems(root, task)
+            self.assertTrue(any("缺少参数 path" in item for item in problems), problems)
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+    def test_forward_reference_and_typing_aliases_match_design(self):
+        root = tempfile.mkdtemp(prefix="autflow-public-alias-")
+        try:
+            os.makedirs(os.path.join(root, "docs"), exist_ok=True)
+            os.makedirs(os.path.join(root, "src", "m1"), exist_ok=True)
+            with open(os.path.join(root, "src", "m1", "__init__.py"), "w", encoding="utf-8") as stream:
+                stream.write("")
+            with open(os.path.join(root, "src", "m1", "models.py"), "w", encoding="utf-8") as stream:
+                stream.write("class Booking:\n    pass\n")
+            with open(os.path.join(root, "src", "m1", "service.py"), "w", encoding="utf-8") as stream:
+                stream.write(
+                    "from __future__ import annotations\n"
+                    "from typing import Dict\n\n"
+                    "def handle() -> 'Booking':\n"
+                    "    return None\n\n"
+                    "def summary() -> Dict[str, object]:\n"
+                    "    return {}\n")
+            with open(os.path.join(root, "docs", "design-m1.md"), "w", encoding="utf-8") as stream:
+                stream.write(
+                    "# design\n\n```json\n"
+                    '{"artifact": "design-v1", "public_api": ['
+                    '"src.m1.service.handle() -> src.m1.models.Booking", '
+                    '"src.m1.service.summary() -> dict"]}\n'
+                    "```\n")
+            task = {"module_id": "M1", "allowed_write": ["src/m1/service.py"]}
+            self.assertEqual(test_unit.design_public_api_problems(root, task), [])
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+    def test_datetime_alias_matches_design_signature(self):
+        root = tempfile.mkdtemp(prefix="autflow-public-datetime-")
+        try:
+            os.makedirs(os.path.join(root, "docs"), exist_ok=True)
+            os.makedirs(os.path.join(root, "src", "m4"), exist_ok=True)
+            with open(os.path.join(root, "src", "m4", "__init__.py"), "w", encoding="utf-8") as stream:
+                stream.write("")
+            with open(os.path.join(root, "src", "m4", "models.py"), "w", encoding="utf-8") as stream:
+                stream.write(
+                    "from datetime import datetime, timedelta\n\n"
+                    "def resolve_now(now: datetime | str | None = None) -> datetime:\n"
+                    "    return now if isinstance(now, datetime) else datetime.now()\n")
+            with open(os.path.join(root, "docs", "design-m4.md"), "w", encoding="utf-8") as stream:
+                stream.write(
+                    "# design\n\n```json\n"
+                    '{"artifact": "design-v1", "public_api": ['
+                    '"src.m4.models.resolve_now(now: datetime | str | None = None) -> datetime"]}\n'
+                    "```\n")
+            task = {"module_id": "M4", "allowed_write": ["src/m4/models.py"]}
+            self.assertEqual(test_unit.design_public_api_problems(root, task), [])
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+    def test_short_model_return_matches_imported_model_alias(self):
+        root = tempfile.mkdtemp(prefix="autflow-public-model-alias-")
+        try:
+            os.makedirs(os.path.join(root, "docs"), exist_ok=True)
+            os.makedirs(os.path.join(root, "src", "m2"), exist_ok=True)
+            with open(os.path.join(root, "src", "m2", "__init__.py"), "w", encoding="utf-8") as stream:
+                stream.write("")
+            with open(os.path.join(root, "src", "m2", "models.py"), "w", encoding="utf-8") as stream:
+                stream.write("class ClassroomQuery:\n    pass\n")
+            with open(os.path.join(root, "src", "m2", "service.py"), "w", encoding="utf-8") as stream:
+                stream.write(
+                    "from __future__ import annotations\n"
+                    "from .models import ClassroomQuery\n\n"
+                    "def parse_classroom_query(query: dict[str, str] | None) -> ClassroomQuery:\n"
+                    "    return ClassroomQuery()\n")
+            with open(os.path.join(root, "docs", "design-m2.md"), "w", encoding="utf-8") as stream:
+                stream.write(
+                    "# design\n\n```json\n"
+                    '{"artifact": "design-v1", "public_api": ['
+                    '"src.m2.models.ClassroomQuery", '
+                    '"src.m2.service.parse_classroom_query(query: dict[str, str] | None) -> ClassroomQuery"]}\n'
+                    "```\n")
+            task = {"module_id": "M2", "allowed_write": ["src/m2/service.py"]}
+            self.assertEqual(test_unit.design_public_api_problems(root, task), [])
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+    def test_api_layer_cannot_call_undeclared_service_entry(self):
+        root = tempfile.mkdtemp(prefix="autflow-public-api-call-")
+        try:
+            os.makedirs(os.path.join(root, "docs"), exist_ok=True)
+            os.makedirs(os.path.join(root, "src", "m2"), exist_ok=True)
+            os.makedirs(os.path.join(root, "src", "api"), exist_ok=True)
+            with open(os.path.join(root, "src", "__init__.py"), "w", encoding="utf-8") as stream:
+                stream.write("")
+            with open(os.path.join(root, "src", "m2", "__init__.py"), "w", encoding="utf-8") as stream:
+                stream.write("")
+            with open(os.path.join(root, "src", "api", "__init__.py"), "w", encoding="utf-8") as stream:
+                stream.write("")
+            with open(os.path.join(root, "src", "m2", "service.py"), "w", encoding="utf-8") as stream:
+                stream.write(
+                    "def query_available_classrooms(date):\n    return []\n\n"
+                    "def handle_classrooms_request(date):\n    return 200, []\n")
+            with open(os.path.join(root, "src", "api", "m2.py"), "w", encoding="utf-8") as stream:
+                stream.write(
+                    "from src.m2 import service as m2_service\n\n"
+                    "def handle_request(method, path):\n"
+                    "    return 200, m2_service.handle_classrooms_request('2030-05-20')\n")
+            with open(os.path.join(root, "docs", "design-m2.md"), "w", encoding="utf-8") as stream:
+                stream.write(
+                    "# design\n\n```json\n"
+                    '{"artifact": "design-v1", "public_api": ['
+                    '"src.m2.service.query_available_classrooms(date: str) -> list", '
+                    '"src.api.m2.handle_request(method: str, path: str) -> tuple[int, dict]"]}\n'
+                    "```\n")
+            task = {"module_id": "M2", "allowed_write": ["src/api/m2.py"]}
+            problems = test_unit.implementation_public_api_call_problems(root, task)
+            self.assertTrue(any("handle_classrooms_request" in item for item in problems), problems)
+            self.assertTrue(any("src/api/m2.py" in item for item in problems), problems)
+            with open(os.path.join(root, "src", "api", "m2.py"), "w", encoding="utf-8") as stream:
+                stream.write(
+                    "from src.m2 import service as m2_service\n\n"
+                    "def handle_request(method, path):\n"
+                    "    return 200, m2_service.query_available_classrooms('2030-05-20')\n")
+            self.assertEqual(
+                test_unit.implementation_public_api_call_problems(root, task), [])
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+    def test_api_layer_cannot_call_undefined_handler_name(self):
+        root = tempfile.mkdtemp(prefix="autflow-undefined-handler-")
+        try:
+            os.makedirs(os.path.join(root, "docs"), exist_ok=True)
+            os.makedirs(os.path.join(root, "src", "api"), exist_ok=True)
+            with open(os.path.join(root, "src", "__init__.py"), "w", encoding="utf-8") as stream:
+                stream.write("")
+            with open(os.path.join(root, "src", "api", "__init__.py"), "w", encoding="utf-8") as stream:
+                stream.write("")
+            with open(os.path.join(root, "src", "api", "m1.py"), "w", encoding="utf-8") as stream:
+                stream.write(
+                    "def handle_request(method, path, body=None):\n"
+                    "    return handle_session_request(body or {})\n")
+            with open(os.path.join(root, "docs", "design-m1.md"), "w", encoding="utf-8") as stream:
+                stream.write(
+                    "# design\n\n```json\n"
+                    '{"artifact": "design-v1", "public_api": ['
+                    '"src.api.m1.handle_request(method: str, path: str, body: dict | None = None) -> dict"]}\n'
+                    "```\n")
+            task = {"module_id": "M1", "allowed_write": ["src/api/m1.py"]}
+            problems = test_unit.implementation_public_api_call_problems(root, task)
+            self.assertTrue(any("未定义函数 handle_session_request()" in item
+                                for item in problems), problems)
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+    def test_interface_manifest_is_injected_into_test_prompt(self):
+        root = tempfile.mkdtemp(prefix="autflow-interface-manifest-")
+        try:
+            os.makedirs(os.path.join(root, "docs"), exist_ok=True)
+            os.makedirs(os.path.join(root, ".autflow"), exist_ok=True)
+            with open(os.path.join(root, ".autflow", "interface-manifest.json"),
+                      "w", encoding="utf-8") as stream:
+                json.dump({"version": 1, "modules": {
+                    "m1": {"public_api": [
+                        "src.m1.service.handle(method: str) -> tuple[int, dict]"]},
+                }}, stream, ensure_ascii=False)
+            task = {"module_id": "m1"}
+            text = test_unit._design_interface_manifest(root, task)
+            self.assertIn("src.m1.service.handle(method: str) -> tuple[int, dict]", text)
+            entries = test_unit.declared_public_api_entries(root, task)
+            self.assertIn("src.m1.service.handle", entries)
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+
+class StartupSmokeTest(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="autflow-startup-smoke-")
+        os.makedirs(os.path.join(self.root, "src"), exist_ok=True)
+        with open(os.path.join(self.root, "src", "__init__.py"), "w", encoding="utf-8") as stream:
+            stream.write("")
+        with open(os.path.join(self.root, "src", "app.py"), "w", encoding="utf-8") as stream:
+            stream.write("def create_app():\n    return {}\n")
+        with open(os.path.join(self.root, "start.sh"), "w", encoding="utf-8") as stream:
+            stream.write("#!/bin/sh\npython -m src.app\n")
+        self.task = {"part": "integrate", "title": "应用装配与运行入口"}
+        self.contract = {
+            "global": {"runtime": {
+                "entry": "src.app:create_app",
+                "start_command": "./start.sh",
+            }},
+            "integration": {},
+        }
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def test_valid_entry_and_start_script_pass(self):
+        self.assertEqual(
+            test_unit.startup_smoke_problems(self.root, self.task, self.contract), [])
+
+    def test_missing_start_script_is_reported(self):
+        os.remove(os.path.join(self.root, "start.sh"))
+        problems = test_unit.startup_smoke_problems(self.root, self.task, self.contract)
+        self.assertTrue(any("start.sh" in item for item in problems), problems)
+
+    def test_broken_entry_import_is_reported(self):
+        with open(os.path.join(self.root, "src", "app.py"), "w", encoding="utf-8") as stream:
+            stream.write("raise RuntimeError('入口坏了')\n")
+        problems = test_unit.startup_smoke_problems(self.root, self.task, self.contract)
+        self.assertTrue(any("运行入口导入失败" in item for item in problems), problems)
+
+    def test_smoke_uses_workspace_venv_python(self):
+        with mock.patch.object(test_unit, "venv_python",
+                               return_value="/fake/project/.venv/bin/python"), \
+                mock.patch.object(test_unit.subprocess, "run") as run:
+            run.return_value = subprocess.CompletedProcess([], 0, "", "")
+            problems = test_unit.startup_smoke_problems(
+                self.root, self.task, self.contract)
+        self.assertEqual(problems, [])
+        self.assertEqual(run.call_args[0][0][0], "/fake/project/.venv/bin/python")
+
+
+class PythonInternalCallSignatureTest(unittest.TestCase):
+    def test_same_module_helper_call_arity_mismatch_is_reported(self):
+        source = (
+            "def _get_one(student_id, reservation_id, data_dir, now):\n"
+            "    return {}\n\n"
+            "def _handle_get_one(reservation_id, student_id, data_dir, now):\n"
+            "    return _get_one(reservation_id, data_dir, now)\n"
+        )
+        problems = test_unit.python_internal_call_problems("src/api/m4.py", source)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("_get_one()", problems[0])
+        self.assertIn("缺少必需参数", problems[0])
+
+    def test_shadowed_helper_name_and_valid_call_are_allowed(self):
+        source = (
+            "def helper(a, b):\n"
+            "    return a\n\n"
+            "def shadowed(helper):\n"
+            "    return helper(1)\n\n"
+            "def ok(x):\n"
+            "    return helper(x, 2)\n"
+        )
+        self.assertEqual(
+            test_unit.python_internal_call_problems("src/api/demo.py", source), [])
+
+
+class WindowsBashCompatTest(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows only")
+    def test_windows_proc_env_prefers_git_bash_for_subprocess(self):
+        env = test_unit._proc_env()
+        bash = env.get("AUTFLOW_POSIX_BASH", "")
+        if not bash:
+            self.skipTest("no Git Bash installed on this machine")
+        self.assertNotIn("system32", os.path.normcase(bash))
+        code = (
+            "import subprocess\n"
+            "p = subprocess.run(['bash', '-c', 'echo BASH_OK'], "
+            "capture_output=True, text=True)\n"
+            "print(p.returncode)\nprint(p.stdout.strip())\nprint(p.stderr[:200])\n"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", code], env=env,
+            capture_output=True, text=True, encoding="utf-8", errors="replace")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("BASH_OK", proc.stdout, proc.stderr)
+
+
+class ServerTestDataIsolation(unittest.TestCase):
+    def test_server_import_under_unittest_never_uses_real_data_dir(self):
+        env = dict(os.environ)
+        env.pop("AUTFLOW_DATA_DIR", None)
+        mode = "import unittest\nimport server\nprint(server.DATA_DIR)"
+        out = subprocess.check_output(
+            [sys.executable, "-c", mode], cwd=ROOT, env=env, text=True).strip()
+        self.assertIn("autflow-test-data-", out)
+        self.assertNotEqual(
+            os.path.abspath(out), os.path.join(ROOT, "data"),
+            "测试导入 server 时不应落到真实 data 目录")
+
+
+class IntegrationWorkspaceIsolationTest(unittest.TestCase):
+    def test_copy_only_data_with_repo_pythonpath_is_reported(self):
+        code = (
+            "import os, shutil, subprocess, sys\n"
+            "from pathlib import Path\n"
+            "REPO_ROOT = Path(__file__).resolve().parent.parent\n"
+            "def make(tmp_path):\n"
+            "    shutil.copytree(REPO_ROOT / 'data', tmp_path / 'data')\n"
+            "    env = dict(os.environ)\n"
+            "    env['PYTHONPATH'] = str(REPO_ROOT) + os.pathsep + env.get('PYTHONPATH', '')\n"
+            "    subprocess.Popen([sys.executable, '-m', 'src.app'], cwd=str(tmp_path), env=env)\n")
+        problems = test_unit.python_test_file_structure_problems(
+            code, "tests/test_integration.py")
+        self.assertTrue(any("只复制了 data/" in item for item in problems), problems)
+
+    def test_full_project_copy_is_allowed(self):
+        code = (
+            "import os, shutil, subprocess, sys\n"
+            "from pathlib import Path\n"
+            "REPO_ROOT = Path(__file__).resolve().parent.parent\n"
+            "def make(tmp_path):\n"
+            "    shutil.copytree(REPO_ROOT, tmp_path / 'workspace')\n"
+            "    subprocess.Popen([sys.executable, '-m', 'src.app'], cwd=str(tmp_path))\n")
+        problems = test_unit.python_test_file_structure_problems(
+            code, "tests/test_integration.py")
+        self.assertEqual(problems, [])
+
+    def test_service_fixture_with_second_fixed_port_start_is_reported(self):
+        code = (
+            "def test_dup(service, tmp_path):\n"
+            "    svc = _start_service(tmp_path, '2030-05-20 09:30:00')\n"
+            "def test_other(service):\n"
+            "    assert service\n")
+        problems = test_unit.python_test_file_structure_problems(
+            code, "tests/test_integration.py")
+        self.assertTrue(any("service fixture" in item for item in problems), problems)
+
+    def test_infrastructure_problem_is_only_returned_for_failed_test(self):
+        code = (
+            "def test_dup(service, tmp_path):\n"
+            "    svc = _start_service(tmp_path, '2030-05-20 09:30:00')\n"
+            "def test_ok():\n"
+            "    assert True\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            tests = os.path.join(tmp, "tests")
+            os.makedirs(tests, exist_ok=True)
+            with open(os.path.join(tests, "test_integration.py"), "w",
+                      encoding="utf-8") as fh:
+                fh.write(code)
+            problems = test_unit.integration_test_infrastructure_problems(
+                tmp, ["FAILED tests/test_integration.py::test_dup"])
+            self.assertTrue(any("test_dup" in item for item in problems), problems)
+            self.assertFalse(any("test_ok" in item for item in problems), problems)
 
 
 if __name__ == "__main__":

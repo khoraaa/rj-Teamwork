@@ -144,7 +144,7 @@ python server.py --port 8010
 
 ## 2.2 运行历史（FR-10）
 
-点工作流栏的 **历史**：列出最近 20 次**已结束**的运行（成功 / 失败 / 取消），每条显示状态、
+点工作流栏的 **历史**：列出最近 15 次**已结束**的运行（成功 / 失败 / 取消），每条显示状态、
 Run ID、版本、开始时间、用时、节点数、事件数、人工操作次数和当时的**需求原文**。
 
 点任意一条即进入**历史回看**：
@@ -154,7 +154,7 @@ Run ID、版本、开始时间、用时、节点数、事件数、人工操作�
 * 详情面板可查看当时的错误码、尝试记录、产物和人工审批意见；
 * 点提示条上的 **返回当前** 恢复实时视图。
 
-归档写在 `data/runs.json`（原子替换，保留最近 20 条，重启后仍在）。
+归档写在 `data/runs.json`（原子替换，保留最近 15 条，重启后仍在）。
 运行在 `SUCCESS / FAILED / CANCELLED` 三个终态时自动归档，同一 Run ID 不会重复入库。
 
 \---
@@ -281,6 +281,10 @@ Run ID、版本、开始时间、用时、节点数、事件数、人工操作�
 
 重启后历史与已完成节点仍可查看；前端顶栏 / 画布 / 详情面板对 `RECONCILING` 与 `UNCERTAIN` 有独立标注。
 端到端验证见 `tools/recovery_test.py`。
+
+工作区始终位于项目内 `data/workspaces/<run_id>/`。把整个项目目录复制/移动到新位置后，
+启动恢复时会自动把 `run_state.json` 及节点记录里的旧工作区绝对路径重定位到当前项目的
+`data/workspaces/<run_id>/`，因此迁移时只需带走整个项目目录（含 `data/`），无需改配置。
 
 \---
 
@@ -887,7 +891,7 @@ python3 -m venv .venv
 |POST|`/api/specs/{id}/plan`|规格 → 任务清单 → DAG，并落库为当前草稿（`{"template":"default"}`），返回 `draft` / `tasks` / `trace` / `stats`|
 |POST|`/api/tasks/preview-code`|按 `run_id` / `task_id` / `step_index` 读本次运行工作区里已落盘的代码（节点执行时生成）；响应含 `source=workspace`、`code`、`symbols[]`、`strategy`、`granularity`、`task_files`；不生成、不执行|
 |POST|`/api/tasks/prefetch`|已取消：代码改由节点执行时生成，返回 `prefetch.state=off`|
-|GET|`/api/runs`|运行历史列表（最近 20 条摘要）|
+|GET|`/api/runs`|运行历史列表（最近 15 条摘要）|
 |GET|`/api/runs/{run_id}`|单次运行详情（定义快照 + 节点 + 事件），供历史回看|
 |GET|`/api/runs/{run_id}/files`|该次运行工作区里的文件清单 + 节点登记的产物（`artifacts[]`，带字节数）|
 |GET|`/api/runs/{run_id}/file?path=src/a.py`|读取工作区里的文件内容（越界路径返回 400）|

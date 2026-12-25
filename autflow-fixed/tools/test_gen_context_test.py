@@ -182,6 +182,33 @@ class ContentCheckTest(unittest.TestCase):
                 "    assert module is not None\n")
         self.assertIn("exec", test_unit._test_file_problem(code))
 
+    def test_minimal_request_double_for_real_handler_accepted(self):
+        code = ("from src.api import m2 as api_m2\n\n"
+                "class _FakeHandler:\n"
+                "    def __init__(self, path):\n"
+                "        self.path = path\n"
+                "        self.headers = {}\n"
+                "        self.status = None\n"
+                "    def send_response(self, code, message=None):\n"
+                "        self.status = code\n"
+                "    def send_header(self, key, value):\n"
+                "        pass\n"
+                "    def end_headers(self):\n"
+                "        pass\n\n"
+                "def test_ac1_real_handler():\n"
+                "    handler = _FakeHandler('/api/classrooms')\n"
+                "    api_m2.handle_request(handler)\n"
+                "    assert handler.status == 401\n")
+        self.assertEqual(test_unit._test_file_problem(code), "")
+
+    def test_base_http_server_subclass_still_rejected(self):
+        code = ("from http.server import BaseHTTPRequestHandler\n\n"
+                "class FakeServer(BaseHTTPRequestHandler):\n"
+                "    pass\n\n"
+                "def test_ac1():\n"
+                "    assert FakeServer is not None\n")
+        self.assertIn("服务端处理类", test_unit._test_file_problem(code))
+
 
 class PruneTest(unittest.TestCase):
     def test_removes_foreign_files_keeps_tests(self):

@@ -30,8 +30,20 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 
+try:
+    import contract as _contract_mod
+except Exception:  # pragma: no cover - 单文件加载时允许无契约模块
+    _contract_mod = None
+
 
 DEFAULT_TEST_TIMEOUT = 60
+# Python modules expose these attributes through the interpreter rather than
+# declaring them in source. They must not be rejected as invented interfaces.
+_MODULE_INTRINSIC_ATTRS = {
+    "__file__", "__name__", "__package__", "__path__", "__spec__",
+    "__loader__", "__cached__", "__doc__", "__dict__", "__builtins__",
+    "__annotations__",
+}
 # 第 N 次失败时熔断，因此 3 表示允许两轮真实实现修复，第三次仍失败再转人工。
 DEFAULT_MAX_ROLLBACKS = 3
 # 放宽档：允许最多 40% 的验收条款暂时没有"非跳过"的执行用例。
@@ -74,6 +86,20 @@ _PIP_BUSY_MARKS = (
     "permission denied",
     "access is denied",
 )
+
+# pip 在失败/超时后会在临时目录留下这些半成品；绝不能把它们当项目源码扫描或复制。
+_PIP_TEMP_PREFIXES = (
+    "pip-install-",
+    "pip-build-",
+    "pip-unpack-",
+    "pip-ephem-wheel-cache-",
+    "pip-req-build-",
+    "pip-modern-metadata-",
+)
+
+
+def _is_pip_temp_name(name):
+    return str(name or "").startswith(_PIP_TEMP_PREFIXES)
 
 
 @contextlib.contextmanager
@@ -372,7 +398,10 @@ def _copy_workspace(source, destination):
     ignored = {".git", ".autflow", "__pycache__", "node_modules", ".venv", "venv"}
 
     def ignore(_dir, names):
-        return [name for name in names if name in ignored or name.endswith(".pyc")]
+        return [
+            name for name in names
+            if name in ignored or _is_pip_temp_name(name) or name.endswith(".pyc")
+        ]
 
     os.makedirs(os.path.dirname(destination), exist_ok=True)
     shutil.copytree(source, destination, ignore=ignore)
@@ -500,6 +529,31 @@ def freeze_test_files(workspace, stage, node):
         raise ValueError("测试 staging 没有登记任何测试文件")
     _materialize(stage, workspace, manifest)
     registry = _load_frozen_registry(workspace)
+    new_paths = set()
+    for rel in files:
+        _full, clean = _relative_file(workspace, rel)
+        new_paths.add(clean)
+    # 同一任务重新冻结时，旧的按 AC 派生测试（如 test_m2_ac1.py 被重命名为
+    # test_m2.py）如果还留在 registry/工作区里，下游会继续运行已经作废的文件。
+    # 只清理同 task_id 且不在本次落盘清单中的条目与文件。
+    task_id = str(node.get("task_id") or "")
+    if task_id:
+        for old_rel in list(registry["files"]):
+            entry = registry["files"].get(old_rel) or {}
+            if str(entry.get("task_id") or "") != task_id:
+                continue
+            try:
+                old_full, old_clean = _relative_file(workspace, old_rel)
+            except ValueError:
+                continue
+            if old_clean in new_paths:
+                continue
+            registry["files"].pop(old_rel, None)
+            try:
+                if os.path.isfile(old_full):
+                    os.remove(old_full)
+            except OSError:
+                pass
     recorded = []
     for rel in files:
         full, clean = _relative_file(workspace, rel)
@@ -519,6 +573,35 @@ def freeze_test_files(workspace, stage, node):
     registry["updated_at"] = round(time.time(), 6)
     _write_json(_frozen_registry_path(workspace), registry)
     return {"ok": True, "files": recorded, "registry": FROZEN_TESTS_REL}
+
+
+def discard_task_frozen_tests(workspace, task):
+    """作废某个任务的冻结测试：删除旧文件与登记项，供实现后重新生成。
+
+    删除范围只限于该任务声明/登记的测试，不会碰实现源码，也不会碰其它任务
+    的冻结测试；新测试生成并再次 freeze_test_files 后恢复不可静默修改约束。
+    """
+    registry = _load_frozen_registry(workspace)
+    entries = registry.get("files") or {}
+    removed = []
+    task_id = str((task or {}).get("id") or "")
+    for rel in list(entries):
+        same_task = _file_matches_task_files(rel, task or {})
+        same_id = task_id and str((entries.get(rel) or {}).get("task_id") or "") == task_id
+        if not (same_task or same_id):
+            continue
+        entries.pop(rel, None)
+        removed.append(rel)
+        try:
+            full, _clean = _relative_file(workspace, rel)
+            if os.path.isfile(full):
+                os.remove(full)
+        except (OSError, ValueError):
+            pass
+    if removed:
+        registry["updated_at"] = round(time.time(), 6)
+        _write_json(_frozen_registry_path(workspace), registry)
+    return removed
 
 
 def frozen_test_changes(workspace, task, registry_workspace=None):
@@ -573,12 +656,11 @@ def prepare_frozen_test_stage(workspace, node, task, source_root=None):
         stamp += 1
         stage = stage_dir(workspace, "frozen-%s" % node.get("id", "node"), stamp)
     _copy_workspace(source, stage)
-    # staging 缺测试文件时，从活工作区复制冻结版本；不覆盖候选里已有的测试，
-    # 保持执行副本的稳定性。
+    # 冻结测试以登记时的活工作区版本为准：代码候选快照可能是在重新冻结之前
+    # 创建的，里面还留着旧测试；用旧测试比对新的冻结哈希必然误报“被修改”。
+    # 因此这里总是用活工作区的冻结测试覆盖 staging。
     for path in available:
         target, _ = _relative_file(stage, path)
-        if os.path.isfile(target):
-            continue
         origin, _ = _relative_file(workspace, path)
         os.makedirs(os.path.dirname(target), exist_ok=True)
         shutil.copy2(origin, target)
@@ -756,6 +838,7 @@ def _python_files(root, limit=240):
         dirnames[:] = [
             name for name in dirnames
             if name not in {".git", ".autflow", "__pycache__", "node_modules", ".venv", "venv"}
+            and not _is_pip_temp_name(name)
         ]
         for name in filenames:
             if not name.endswith(".py"):
@@ -821,6 +904,55 @@ def validate_local_imports(code, workspace, prefixes=("src", "app", "lib"), stri
     return sorted(set(bad))
 
 
+def _optional_import_nodes(tree):
+    """遍历导入节点，并标记它是否位于捕获 ImportError 的 try 中。"""
+    def handler_names(handler):
+        if handler.type is None:
+            return {"Exception"}
+        names = set()
+        for part in ast.walk(handler.type):
+            if isinstance(part, ast.Name):
+                names.add(part.id)
+            elif isinstance(part, ast.Attribute):
+                names.add(part.attr)
+        return names
+
+    def visit(node, optional=False):
+        try_star = getattr(ast, "TryStar", None)
+        is_try = isinstance(node, ast.Try) or (try_star is not None and isinstance(node, try_star))
+        if is_try:
+            optional_body = any(
+                handler_names(handler) & {"ImportError", "ModuleNotFoundError", "Exception", "BaseException"}
+                for handler in node.handlers
+            )
+            for child in node.body:
+                yield from visit(child, optional or optional_body)
+            for handler in node.handlers:
+                yield from visit(handler, optional)
+            for child in node.orelse:
+                yield from visit(child, optional)
+            for child in node.finalbody:
+                yield from visit(child, optional)
+            return
+        if isinstance(node, ast.Import):
+            yield node, [alias.name for alias in node.names], optional
+            return
+        if isinstance(node, ast.ImportFrom):
+            if not node.level and node.module:
+                yield node, [node.module], optional
+            return
+        for child in ast.iter_child_nodes(node):
+            yield from visit(child, optional)
+
+    yield from visit(tree)
+
+
+def _is_test_source_path(rel_path):
+    rel = str(rel_path or "").replace("\\", "/").strip("/")
+    name = rel.rsplit("/", 1)[-1]
+    return rel.startswith("tests/") or "/tests/" in ("/" + rel) or name.startswith("test_")
+
+
 def environment_preflight(workspace, extra_files=None):
     """用 AST + find_spec 检查导入，并区分语法错误与环境缺包。
 
@@ -841,6 +973,8 @@ def environment_preflight(workspace, extra_files=None):
     for rel, full in files:
         if rel in seen_paths:
             continue
+        if any(_is_pip_temp_name(part) for part in rel.replace("\\", "/").split("/")):
+            continue
         seen_paths.add(rel)
         try:
             code = extra_files[rel] if extra_files and rel in extra_files else _read_text(full)
@@ -854,16 +988,11 @@ def environment_preflight(workspace, extra_files=None):
             continue
         except OSError:
             continue
-        for node in ast.walk(tree):
-            names = []
-            if isinstance(node, ast.Import):
-                names = [alias.name for alias in node.names]
-            elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
-                names = [node.module]
+        for _node, names, optional in _optional_import_nodes(tree):
             for name in names:
                 top = name.split(".")[0]
-                imports.append({"file": rel, "module": name})
-                if not top or top == "__future__" or top in stdlib:
+                imports.append({"file": rel, "module": name, "optional": optional})
+                if optional or not top or top == "__future__" or top in stdlib:
                     continue
                 if _local_module(workspace, top):
                     continue
@@ -913,7 +1042,9 @@ def _execution_copy(workspace, stage, manifest, base_workspace=None):
     run_dir = tempfile.mkdtemp(prefix="exec-", dir=base)
     ignore = shutil.ignore_patterns(
         ".autflow", ".venv", ".git", "node_modules", "__pycache__",
-        ".pytest_cache", ".mypy_cache")
+        ".pytest_cache", ".mypy_cache",
+        "pip-install-*", "pip-build-*", "pip-unpack-*",
+        "pip-ephem-wheel-cache-*", "pip-req-build-*", "pip-modern-metadata-*")
     shutil.copytree(workspace, run_dir, dirs_exist_ok=True, ignore=ignore)
     for rel in (manifest.get("files") or []):
         source, normalized = _relative_file(stage, rel)
@@ -989,6 +1120,171 @@ def _kill_tree(proc):
             pass
 
 
+def _start_job_for_process(proc):
+    """在 Windows 上把命令进程放进 Job Object，命令结束后整棵子进程树一起退出。
+
+    仅对超时调用 ``_kill_tree`` 不够：命令自身正常退出、但它的子进程仍在后台
+    运行（例如测试启动了服务）时，子进程会继续占用端口并持有输出管道，让父进程
+    的 ``communicate`` 一直等不到 EOF。Job Object 关闭时自动终止所有成员进程。
+    """
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+
+        class JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
+            _fields_ = [
+                ("PerProcessUserTimeLimit", ctypes.c_longlong),
+                ("PerJobUserTimeLimit", ctypes.c_longlong),
+                ("LimitFlags", ctypes.c_ulong),
+                ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t),
+                ("ActiveProcessLimit", ctypes.c_ulong),
+                ("Affinity", ctypes.c_size_t),
+                ("PriorityClass", ctypes.c_ulong),
+                ("SchedulingClass", ctypes.c_ulong),
+            ]
+
+        class IO_COUNTERS(ctypes.Structure):
+            _fields_ = [
+                ("ReadOperationCount", ctypes.c_ulonglong),
+                ("WriteOperationCount", ctypes.c_ulonglong),
+                ("OtherOperationCount", ctypes.c_ulonglong),
+                ("ReadTransferCount", ctypes.c_ulonglong),
+                ("WriteTransferCount", ctypes.c_ulonglong),
+                ("OtherTransferCount", ctypes.c_ulonglong),
+            ]
+
+        class JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+            _fields_ = [
+                ("BasicLimitInformation", JOBOBJECT_BASIC_LIMIT_INFORMATION),
+                ("IoInfo", IO_COUNTERS),
+                ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t),
+            ]
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+        kernel32.CreateJobObjectW.restype = ctypes.c_void_p
+        kernel32.SetInformationJobObject.argtypes = [
+            ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong,
+        ]
+        kernel32.SetInformationJobObject.restype = ctypes.c_int
+        kernel32.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        kernel32.AssignProcessToJobObject.restype = ctypes.c_int
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.restype = ctypes.c_int
+
+        job = kernel32.CreateJobObjectW(None, None)
+        if not job:
+            return None
+        info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+        info.BasicLimitInformation.LimitFlags = 0x2000  # KILL_ON_JOB_CLOSE
+        if not kernel32.SetInformationJobObject(
+            job, 9, ctypes.byref(info), ctypes.sizeof(info)
+        ):
+            kernel32.CloseHandle(job)
+            return None
+        if not kernel32.AssignProcessToJobObject(job, ctypes.c_void_p(int(proc._handle))):
+            kernel32.CloseHandle(job)
+            return None
+        return (kernel32, job)
+    except Exception:
+        return None
+
+
+def _close_job(job):
+    if not job:
+        return
+    try:
+        kernel32, handle = job
+        kernel32.CloseHandle(handle)
+    except Exception:
+        pass
+
+
+def _find_windows_git_bash(env):
+    """Windows 下查找可用的 Git Bash（System32 的 bash.exe 是 WSL 启动器）。"""
+    candidates = []
+    git = shutil.which("git", path=env.get("PATH"))
+    if git:
+        root = os.path.dirname(os.path.dirname(os.path.abspath(git)))
+        candidates.extend([
+            os.path.join(root, "bin", "bash.exe"),
+            os.path.join(root, "usr", "bin", "bash.exe"),
+        ])
+    for base in (env.get("ProgramFiles"), env.get("ProgramFiles(x86)")):
+        if base:
+            candidates.extend([
+                os.path.join(base, "Git", "bin", "bash.exe"),
+                os.path.join(base, "Git", "usr", "bin", "bash.exe"),
+            ])
+    for candidate in candidates:
+        if os.path.isfile(candidate):
+            return candidate
+    return ""
+
+
+_BASH_SHIM_SOURCE = '''\
+import os
+import subprocess
+
+_bash = os.environ.get("AUTFLOW_POSIX_BASH")
+if os.name == "nt" and _bash:
+    _real_popen = subprocess.Popen
+
+    class _PosixPopen(_real_popen):
+        def __init__(self, args, *a, **kw):
+            if isinstance(args, (list, tuple)) and args:
+                name = str(args[0]).strip('"').lower()
+                if name in ("bash", "bash.exe", "sh", "sh.exe"):
+                    args = [_bash] + list(args[1:])
+            super().__init__(args, *a, **kw)
+
+    subprocess.Popen = _PosixPopen
+'''
+
+
+def _bash_shim_dir():
+    """写一个 sitecustomize，把 Windows 上裸的 bash/sh 指向真实 Git Bash。"""
+    path = os.path.join(tempfile.gettempdir(), "autflow-bash-compat")
+    try:
+        os.makedirs(path, exist_ok=True)
+        target = os.path.join(path, "sitecustomize.py")
+        existing = ""
+        if os.path.isfile(target):
+            with open(target, encoding="utf-8") as handle:
+                existing = handle.read()
+        if existing != _BASH_SHIM_SOURCE:
+            with open(target, "w", encoding="utf-8") as handle:
+                handle.write(_BASH_SHIM_SOURCE)
+        return path
+    except OSError:
+        return ""
+
+
+def _ensure_posix_bash(env):
+    """让需要 bash 的测试/命令在 Windows 上落到 Git Bash，而不是 WSL 占位器。"""
+    if os.name != "nt":
+        return env
+    current = shutil.which("bash", path=env.get("PATH"))
+    if current and "system32" not in os.path.normcase(os.path.abspath(current)):
+        bash = current
+    else:
+        bash = _find_windows_git_bash(env)
+        if bash:
+            env["PATH"] = os.path.dirname(bash) + os.pathsep + env.get("PATH", "")
+    if not bash:
+        return env
+    env["AUTFLOW_POSIX_BASH"] = os.path.abspath(bash)
+    shim_dir = _bash_shim_dir()
+    if shim_dir:
+        env["PYTHONPATH"] = shim_dir + os.pathsep + env.get("PYTHONPATH", "")
+    return env
+
+
 def _proc_env():
     """子进程环境：去掉密钥类变量，统一 UTF-8 输出。"""
     env = {
@@ -999,39 +1295,52 @@ def _proc_env():
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["PIP_DISABLE_PIP_VERSION_CHECK"] = "1"
-    return env
+    temp_root = os.path.join(tempfile.gettempdir(), "autflow-tmp")
+    try:
+        os.makedirs(temp_root, exist_ok=True)
+    except OSError:
+        temp_root = tempfile.gettempdir()
+    for key in ("TEMP", "TMP", "TMPDIR"):
+        env[key] = temp_root
+    env["PIP_CACHE_DIR"] = os.path.join(temp_root, "pip-cache")
+    return _ensure_posix_bash(env)
 
 
 def _run_process(argv, cwd, timeout):
     env = _proc_env()
-    kwargs = {
-        "cwd": cwd,
-        "env": env,
-        "stdout": subprocess.PIPE,
-        "stderr": subprocess.STDOUT,
-        "text": True,
-        "encoding": "utf-8",
-        "errors": "replace",
-    }
-    if os.name == "nt":
-        kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
-    else:
-        kwargs["start_new_session"] = True
     started = time.time()
-    proc = subprocess.Popen(argv, **kwargs)
     timed_out = False
-    try:
-        output, _ = proc.communicate(timeout=max(1, int(timeout)))
-    except subprocess.TimeoutExpired:
-        timed_out = True
-        _kill_tree(proc)
+    with tempfile.TemporaryFile() as output_file:
+        kwargs = {
+            "cwd": cwd,
+            "env": env,
+            "stdout": output_file,
+            "stderr": subprocess.STDOUT,
+        }
+        if os.name == "nt":
+            kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+        else:
+            kwargs["start_new_session"] = True
+        proc = subprocess.Popen(argv, **kwargs)
+        job = _start_job_for_process(proc)
         try:
-            output, _ = proc.communicate(timeout=5)
+            proc.wait(timeout=max(1, int(timeout)))
         except subprocess.TimeoutExpired:
-            output = ""
+            timed_out = True
+            _kill_tree(proc)
+            _close_job(job)
+            job = None
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+        finally:
+            _close_job(job)
+        output_file.seek(0)
+        output = output_file.read().decode("utf-8", "replace")
     return {
         "code": proc.returncode,
-        "output": output or "",
+        "output": output,
         "timeout": timed_out,
         "duration_ms": int((time.time() - started) * 1000),
     }
@@ -1371,16 +1680,33 @@ _ENTRYPOINT_REPAIR_PATTERNS = (
     r"无法通过真实\s*HTTP\s*入口",
     r"未找到一键启动(?:脚本|入口)",
     r"module ['\"]src\.[^'\"]+['\"] has no attribute",
+    # 测试按设计稿 public_api 导入了从未落地的模块（如 src.m2.auth）；
+    # 实现完成后重建测试时应改用真实实现模块，而不是继续卡在 ImportError。
+    r"No module named ['\"]src\.",
     r"has no attribute ['\"](?:app|client|create_app)['\"]",
+    # Python 测试调用真实函数但参数名/数量、返回值解包形状猜错。只会在
+    # failure_owner 已判为 test 时进入受控重建，不会覆盖实现缺陷。
+    r"got an unexpected keyword argument",
+    r"got multiple values for argument",
+    r"missing \d+ required (?:positional |keyword-only )?arguments?",
+    r"positional arguments? but \d+ (?:was|were) given",
+    r"too many values to unpack",
+    r"not enough values to unpack",
+    r"cannot unpack non-iterable",
+    r"python test call interface mismatch",
+    r"返回值被解包为 \d+ 个值",
+    r"传入了真实签名没有的关键字参数",
+    r"参数被重复赋值",
 )
 
 
 def is_entrypoint_failure_repairable(code, signature="", context=""):
-    """判断冻结验收测试是否只是“猜错了公开入口/启动脚本”。
+    """判断冻结验收测试是否只是“猜错了公开入口/调用接口”。
 
     这类失败属于测试生成错误（例如测试假设 src/api/m1 暴露 app/client，
-    而真实模块只暴露 handler/create_api），不是验收断言本身；允许 TestGenAgent
-    按真实公开接口重写测试并重新冻结。实现缺陷产生的断言失败不会被匹配到这里。
+    而真实模块只暴露 handler/create_api，或测试用错了函数的参数名/返回值形状），
+    不是验收断言本身；允许 TestGenAgent 按真实公开接口重写一次测试并重新冻结。
+    实现缺陷产生的断言失败不会被匹配到这里。
     """
     if code not in ("FAILED_TEST", "FAILED_IMPORT"):
         return False
@@ -1492,6 +1818,19 @@ def failure_owner(detail, workspace=""):
     if "working outside of application context" in lowered:
         return "test"
     if re.search(r"fixture '[^']+' not found", lowered):
+        return "test"
+    # 登录测试没有准备白名单数据（工作区里不存在 data/db.json），断言 200
+    # 却收到 202 NOT_IN_WHITELIST：这是测试夹具缺失，不是白名单实现回归。
+    if "NOT_IN_WHITELIST" in text or "学号不在白名单" in text:
+        if workspace:
+            db_file = os.path.join(os.path.abspath(workspace), "data", "db.json")
+            if not os.path.isfile(db_file):
+                return "test"
+    # 测试手写 session-xxx 假令牌（没有通过正式登录入口创建会话）却在
+    # 需要登录态的接口上断言 200，返回 401 属于测试夹具问题。
+    if (re.search(r"X-Session-(?:Id|Token)", text)
+            and re.search(r"session-[A-Za-z0-9_-]+", text)
+            and ("401" in text or "UNAUTHORIZED" in text or "请先登录" in text)):
         return "test"
     # API dispatchers commonly catch application exceptions and return HTTP 500,
     # so pytest's traceback only contains the test assertion frame. A 500 response
@@ -1862,6 +2201,11 @@ _FAILURE_CLASSES = {
         "测试断言某个方法/属性存在，但实现没有提供（且不在约定契约里）",
         "只断言设计文档与验收条款约定的接口；不要猜私有方法",
     ),
+    "INTERFACE_MISMATCH": (
+        "测试调用与实现接口不一致",
+        "测试使用的关键字参数、参数数量、返回值解包形状或模块属性与真实接口不符",
+        "按真实函数签名和返回值结构重写测试，不要猜测接口；冻结测试只允许一次受控重建",
+    ),
     "ASSERTION_MISMATCH": (
         "实现不满足验收断言",
         "测试本身可执行，但断言比较的结果与实现返回不一致",
@@ -1947,9 +2291,14 @@ def diagnose_failure(code="", output="", reason="", report=None):
     """
     text = "\n".join(str(part or "") for part in (output, reason))
     report = report or {}
+    signature = str(report.get("failure_signature") or "")
+    if signature:
+        text += "\n" + signature
     uncovered = list(report.get("uncovered_acceptance") or [])
     cases = list(report.get("cases") or [])
     failed_cases = [c for c in cases if str(c.get("status") or "") == "failed"]
+    for case in failed_cases:
+        text += "\n%s\n%s" % (case.get("traceback") or "", case.get("detail") or "")
     code = str(code or "")
 
     def found(*patterns):
@@ -1966,7 +2315,10 @@ def diagnose_failure(code="", output="", reason="", report=None):
         key = "SYNTAX_ERROR"
     elif code == "FAILED_IMPORT" or found(
             r"(?:Cannot find module|No module named) [^\n]*(?:src|tests|app|lib)[/\\]?",
-            r"does not provide an export named", r"cannot import name"):
+            r"does not provide an export named", r"cannot import name",
+            r"contract test scope", r"test import outside module scope",
+            r"未声明(?:的)?(?:入口|模块|实现)", r"不属于.*本模块",
+            r"本模块.*实现文件"):
         key = "IMPORT_CONTRACT"
     elif found(r"Cannot find module", r"Cannot find package", r"ERR_MODULE_NOT_FOUND",
                r"No module named", r"requires the .* package"):
@@ -1974,6 +2326,21 @@ def diagnose_failure(code="", output="", reason="", report=None):
     elif found(r"expected:\s*['\"]function['\"]", r"is not a function",
                r"undefined is not"):
         key = "CONTRACT_MISMATCH"
+    elif found(
+            r"got an unexpected keyword argument",
+            r"got multiple values for argument",
+            r"missing \d+ required (?:positional |keyword-only )?arguments?",
+            r"positional arguments? but \d+ (?:was|were) given",
+            r"too many values to unpack",
+            r"not enough values to unpack",
+            r"cannot unpack non-iterable",
+            r"python test call interface mismatch",
+            r"返回值被解包为 \d+ 个值",
+            r"传入了真实签名没有的关键字参数",
+            r"参数被重复赋值",
+            r"module ['\"](?:src|app|lib)(?:\.[^'\"]+)?['\"] has no attribute",
+            r"AttributeError:\s*'[^']+' object has no attribute"):
+        key = "INTERFACE_MISMATCH"
     elif failed_cases or code == "FAILED_ASSERTION" or found(
             r"AssertionError", r"\bexpected\b.*\b(?:actual|received)\b"):
         key = "ASSERTION_MISMATCH"
@@ -2400,25 +2767,34 @@ def execute_test_unit(workspace, stage, node, task=None, timeout=None,
     # 有候选快照时，preflight 与执行副本都以候选为源码根。
     preflight = environment_preflight(source_root, sources)
     if preflight["parse_errors"]:
-        reason = "测试代码语法错误：%s 第 %s 行 %s" % (
-            preflight["parse_errors"][0]["file"],
-            preflight["parse_errors"][0]["line"],
-            preflight["parse_errors"][0]["message"],
-        )
+        parse_errors = preflight["parse_errors"]
+        source_errors = [item for item in parse_errors
+                         if not _is_test_source_path(item.get("file"))]
+        test_errors = [item for item in parse_errors
+                       if _is_test_source_path(item.get("file"))]
+        primary = source_errors[0] if source_errors else test_errors[0]
+        implementation_defect = bool(source_errors)
+        error_code = "FAILED_IMPORT" if implementation_defect else "FAILED_TEST"
+        owner = "implementation" if implementation_defect else "test"
+        reason = ("业务源码语法错误：" if implementation_defect
+                  else "测试代码语法错误：") + "%s 第 %s 行 %s" % (
+            primary["file"], primary["line"], primary["message"])
         report = build_report(task or node, [],
-                              collect_errors=len(preflight["parse_errors"]),
-                              error_code="FAILED_TEST",
-                              extra={"preflight": preflight})
+                              collect_errors=len(parse_errors),
+                              error_code=error_code,
+                              extra={"preflight": preflight,
+                                     "failure_owner": owner,
+                                     "failure_signature": reason})
         path = write_report(workspace, report, stage, node)
         return {
             "ok": False,
-            "status": "FAILED_TEST",
-            "error": {"code": "FAILED_TEST", "reason": reason, "retryable": False},
+            "status": error_code,
+            "error": {"code": error_code, "reason": reason, "retryable": False},
             "output": {
                 "artifact": "test-v1", "passed": 0, "total": 0, "files": [],
                 "test_files": files, "test_report": report,
                 "test_report_path": path, "preflight": preflight,
-                "error_code": "FAILED_TEST",
+                "error_code": error_code, "failure_owner": owner,
             },
             "report": report,
         }
@@ -2510,6 +2886,36 @@ def execute_test_unit(workspace, stage, node, task=None, timeout=None,
             "report": report,
         }
 
+    # 执行前按真实实现再核对一遍直接函数调用。冻结测试是在实现前生成的，
+    # 参数名/返回值解包形状可能与最终实现不一致；提前给出明确测试缺陷，
+    # 避免 pytest 先报含糊的 TypeError，或把这类问题误归因到实现。
+    call_problems = _python_test_call_problems(run_dir, copied)
+    if call_problems:
+        failure = ("ParamError: 测试调用实现接口时，参数或返回值形状与真实函数不一致。"
+                   "应按真实签名重写测试，不是回退实现。\n")
+        failure += "\n".join(call_problems[:30])
+        if len(call_problems) > 30:
+            failure += "\n另有 %d 项接口不一致，请整体按真实接口重写。" % (
+                len(call_problems) - 30)
+        report = build_report(
+            task or node, [], collect_errors=1, error_code="FAILED_TEST",
+            extra={"failure_owner": "test",
+                   "failure_signature": "python test call interface mismatch",
+                   "output_tail": failure, "test_repairable": True})
+        path = write_report(workspace, report, stage, node)
+        return {
+            "ok": False, "status": "FAILED_TEST",
+            "error": {"code": "FAILED_TEST", "reason": failure, "retryable": False},
+            "output": {"artifact": "test-v1",
+                       "summary": "测试调用接口与实现不一致，已退回重写",
+                       "passed": 0, "total": 0, "failed": 0, "skipped": 0,
+                       "collect_errors": 1, "duration_ms": 0, "command": "",
+                       "output_tail": failure, "test_files": copied,
+                       "test_report": report, "test_report_path": path,
+                       "error_code": "FAILED_TEST"},
+            "report": report,
+        }
+
     junit_path = os.path.join(run_dir, ".autflow", "junit-%s.xml" % _safe_name(node.get("id")))
     os.makedirs(os.path.dirname(junit_path), exist_ok=True)
     command = node.get("test_command") or ""
@@ -2526,7 +2932,7 @@ def execute_test_unit(workspace, stage, node, task=None, timeout=None,
     else:
         # 强制用工作区 .venv 的解释器，保证依赖隔离、与 preflight 的判定一致。
         argv = [
-            python_path, "-m", "pytest", "-q", "-x", "-rA",
+            python_path, "-m", "pytest", "-q", "-rA",
             "--junitxml=" + junit_path,
         ]
         # 只运行明确映射到验收条款的用例；额外探索性测试不能反向拖垮验收节点。
@@ -2910,16 +3316,68 @@ def _design_docs_context(workspace, task, limit=6000):
     return "\n\n".join(blocks)
 
 
-def _design_interface_manifest(workspace, task, limit=3200):
+def _interface_manifest_entries(workspace, module_id=None):
+    """Read the platform-frozen module interface manifest, if present.
+
+    Design nodes write this file after their document is generated; it is the
+    single machine-readable source for implementation and test interfaces.
+    Returns ``(module_id, raw_entry)`` pairs.  ``module_id=None`` returns all
+    modules (used by project-wide/integration tests).
+    """
+    path = os.path.join(os.path.abspath(workspace),
+                        ".autflow", "interface-manifest.json")
+    try:
+        with open(path, "r", encoding="utf-8") as stream:
+            data = json.load(stream)
+    except (OSError, ValueError, TypeError):
+        return []
+    if not isinstance(data, dict):
+        return []
+    modules = data.get("modules") or {}
+    if not isinstance(modules, dict):
+        return []
+    wanted = str(module_id or "").strip().lower()
+    rows = []
+    for mid, item in sorted(modules.items()):
+        if wanted and str(mid).strip().lower() != wanted:
+            continue
+        if not isinstance(item, dict):
+            continue
+        for entry in item.get("public_api") or []:
+            text = str(entry or "").strip()
+            if text:
+                rows.append((str(mid), text))
+    return rows
+
+
+def _design_interface_manifest(workspace, task, limit=3200, actual_only=False):
     """从设计文档的 JSON 契约里提取本模块的公开接口清单。
 
     测试生成器此前只能看到“当前实现里的函数”或自己猜内部 handler 名。
     实现前冻结测试时还没有实现可看，最终测试又必须使用规格明确声明的入口。
     这里把设计文档里已声明的 HTTP 路由、公开函数签名和模块契约 public_api
     汇总成一份确定清单，供 TestGenAgent 直接引用。
+
+    actual_only=True 用于实现完成后的测试重建：只保留当前工作区真实存在
+    模块的 public_api 入口，避免把设计稿里从未落地的模块名继续写进测试。
     """
     root = os.path.abspath(workspace)
     task = task or {}
+
+    def entry_module_exists(value):
+        match = re.match(r"([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+)", str(value or ""))
+        if not match:
+            return True
+        parts = match.group(1).split(".")
+        for names in (parts, parts[:-1]):
+            if len(names) < 2:
+                continue
+            stem = os.path.join(root, *names)
+            if (os.path.isfile(stem + ".py")
+                    or os.path.isfile(os.path.join(stem, "__init__.py"))):
+                return True
+        return False
+
     doc_dir = os.path.join(root, "docs")
     if not os.path.isdir(doc_dir):
         return ""
@@ -2938,10 +3396,37 @@ def _design_interface_manifest(workspace, task, limit=3200):
     seen = set()
     public_api = [str(item).strip() for item in (task.get("public_api") or [])
                   if str(item).strip()]
+    missing_public = []
+    if actual_only:
+        kept = []
+        for item in public_api:
+            if entry_module_exists(item):
+                kept.append(item)
+            else:
+                missing_public.append(item)
+        public_api = kept
     if public_api:
-        lines.append("契约登记的模块公开入口（必须优先使用）：")
+        lines.append(
+            "实现中存在的模块公开入口（已按当前工作区校验）："
+            if actual_only else "契约登记的模块公开入口（必须优先使用）：")
         lines.extend("- " + item for item in public_api)
     blocks_total = 0
+    manifest_rows = _interface_manifest_entries(
+        root, None if whole_project else module_id)
+    for mid, value in manifest_rows:
+        if actual_only and not entry_module_exists(value):
+            missing_public.append(value)
+            continue
+        key = "api " + value
+        if key in seen:
+            continue
+        seen.add(key)
+        lines.append(
+            "- 冻结接口清单：%s（模块 %s；来源 .autflow/interface-manifest.json）"
+            % (value, mid))
+        blocks_total += 1
+        if blocks_total >= 28:
+            break
     for name in docs:
         text = _read_text(os.path.join(doc_dir, name))
         for match in re.finditer(r"```json\s*(\{.*?\})\s*```", text, re.S):
@@ -2951,6 +3436,27 @@ def _design_interface_manifest(workspace, task, limit=3200):
                 continue
             if not isinstance(data, dict):
                 continue
+            public_entries = data.get("public_api") or []
+            if isinstance(public_entries, list):
+                for item in public_entries:
+                    value = str(item or "").strip()
+                    if not value:
+                        continue
+                    if actual_only and not entry_module_exists(value):
+                        missing_public.append(value)
+                        continue
+                    key = "api " + value
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    lines.append(
+                        "- Python 公开入口：%s（完整点路径，可直接 import；来源 docs/%s）"
+                        % (value, name))
+                    blocks_total += 1
+                    if blocks_total >= 28:
+                        break
+            if blocks_total >= 28:
+                break
             endpoints = data.get("endpoints") or data.get("interfaces") or []
             if isinstance(endpoints, dict):
                 endpoints = list(endpoints.values())
@@ -3003,7 +3509,716 @@ def _design_interface_manifest(workspace, task, limit=3200):
     if len(lines) > 11:
         lines = lines[:11]
         lines.append("- …（清单过长已截断，请用 read_file 读取设计文档核对）")
+    if missing_public:
+        lines.append("（以下设计 public_api 在当前实现中不存在，测试禁止引用：%s）"
+                     % "、".join(dict.fromkeys(missing_public)))
     return "\n".join(lines)
+
+
+def _design_docs_for_module(workspace, task):
+    """Return design document names that belong to the task's module."""
+    root = os.path.abspath(workspace)
+    doc_dir = os.path.join(root, "docs")
+    if not os.path.isdir(doc_dir):
+        return []
+    try:
+        docs = sorted(name for name in os.listdir(doc_dir)
+                      if re.match(r"design.*\.md$", name, re.I))
+    except OSError:
+        return []
+    module_id = str((task or {}).get("module_id") or "").strip().lower()
+    if module_id in ("", "app", "int"):
+        return docs
+    pattern = re.compile(r"(?:^|[-_])%s(?:[-_.]|$)" % re.escape(module_id))
+    return [name for name in docs if pattern.search(name.lower()) or
+            module_id in _read_text(os.path.join(doc_dir, name)).lower()[:4000]]
+
+
+def _api_entry_symbol(value):
+    """Extract a normalised final symbol name from a declared API entry.
+
+    Accepts ``src.m2.healthcheck.handle_request``, ``handle_request(...)``,
+    ``src/m2/healthcheck.py:handle_request`` and camelCase JS-style exports.
+    Returns ``(module_dotted, symbol_snake)``; module may be empty.
+    """
+    text = str(value or "").strip()
+    if not text or text.startswith(("GET ", "POST ", "PUT ", "PATCH ", "DELETE ")):
+        return "", ""
+    text = text.split("(", 1)[0].strip()
+    if "::" in text:
+        text = text.rsplit("::", 1)[-1]
+    if ":" in text:
+        text = text.rsplit(":", 1)[-1]
+    text = text.replace("\\", "/")
+    if "/" in text:
+        text = text.rsplit("/", 1)[-1]
+        if text.endswith(".py"):
+            text = text[:-3]
+    parts = [part for part in re.split(r"[.\s]+", text) if part]
+    if not parts:
+        return "", ""
+    name = parts[-1]
+    normalized = re.sub(r"(?<=[a-z0-9])([A-Z])", r"_\1", name).lower()
+    normalized = re.sub(r"[^a-z0-9_]+", "_", normalized).strip("_")
+    module = ".".join(parts[:-1])
+    return module, normalized
+
+
+def _declared_python_api(workspace, task):
+    """Read exact ``public_api`` declarations from design docs and task.
+
+    Returns ``(declared_modules, declared_globals)`` where the first maps a
+    dotted module path to allowed symbol names, and the second is a fallback
+    for older docs whose design_notes.moduleExports lack module paths.
+    Normalisation handles camelCase -> snake_case, so old drafts still catch
+    invented REST handlers while allowing the documented business functions.
+    """
+    modules = {}
+    globals_ = set()
+    task = task or {}
+    for item in (task.get("public_api") or []):
+        module, symbol = _api_entry_symbol(item)
+        if not symbol:
+            continue
+        if module:
+            modules.setdefault(module, set()).add(symbol)
+        else:
+            globals_.add(symbol)
+    module_id = str(task.get("module_id") or "").strip().lower()
+    for _mid, item in _interface_manifest_entries(
+            workspace, None if module_id in ("", "app", "int") else module_id):
+        module, symbol = _api_entry_symbol(item)
+        if not symbol:
+            continue
+        if module:
+            modules.setdefault(module, set()).add(symbol)
+        else:
+            globals_.add(symbol)
+    for name in _design_docs_for_module(workspace, task):
+        text = _read_text(os.path.join(os.path.abspath(workspace), "docs", name))
+        for match in re.finditer(r"```json\s*(\{.*?\})\s*```", text, re.S):
+            try:
+                data = json.loads(match.group(1))
+            except (ValueError, TypeError):
+                continue
+            if not isinstance(data, dict):
+                continue
+            entries = data.get("public_api") or []
+            if isinstance(entries, list):
+                for item in entries:
+                    module, symbol = _api_entry_symbol(item)
+                    if not symbol:
+                        continue
+                    if module:
+                        modules.setdefault(module, set()).add(symbol)
+                    else:
+                        globals_.add(symbol)
+            notes = data.get("design_notes") or []
+            if isinstance(notes, list):
+                for note in notes:
+                    if not isinstance(note, dict):
+                        continue
+                    exports = note.get("moduleExports") or []
+                    if isinstance(exports, str):
+                        exports = [exports]
+                    if not isinstance(exports, list):
+                        continue
+                    for item in exports:
+                        _, symbol = _api_entry_symbol(item)
+                        if symbol:
+                            globals_.add(symbol)
+    return modules, globals_
+
+
+def declared_interface_problems(workspace, stage, test_files, task, module_files=None,
+                                require_actual=False):
+    """Find local imports in tests that no design/implementation declares.
+
+    Only imports into this task's own implementation files are checked. When a
+    design or task declares public_api (or at least moduleExports), that
+    declaration is the test-call boundary: names that merely happen to be
+    exported by the implementation remain undeclared and are rejected before
+    a test can be frozen. Modules with no declaration at all fall back to the
+    actual exports (the legacy behavior).
+    """
+    declared_modules, declared_globals = _declared_python_api(workspace, task)
+    if not declared_modules and not declared_globals and not require_actual:
+        return []
+    root = os.path.abspath(stage)
+    module_set = {str(path).replace("\\", "/") for path in (module_files or [])}
+    problems = []
+    for rel in test_files or []:
+        if not str(rel).lower().endswith(".py"):
+            continue
+        try:
+            test_path, normalized = _relative_file(root, rel)
+            tree = ast.parse(_read_text(test_path), filename=normalized)
+        except (OSError, SyntaxError, ValueError):
+            continue
+        for item in ast.walk(tree):
+            if not isinstance(item, ast.ImportFrom):
+                continue
+            target, resolved = _python_import_target(
+                root, test_path, item.module or "", item.level)
+            if not resolved:
+                continue
+            module_rel = resolved.replace(".", "/")
+            if not any(module_rel + suffix in module_set
+                       for suffix in (".py", "/__init__.py")):
+                continue
+            if target and os.path.isdir(target):
+                target_file = os.path.join(target, "__init__.py")
+            else:
+                target_file = target
+            actual = (_python_module_exports(target_file)
+                      if target_file and os.path.isfile(target_file) else None)
+            allowed = declared_modules.get(resolved, set())
+            for alias in item.names:
+                name = alias.name
+                if name == "*":
+                    continue
+                child, _ = _python_import_target(
+                    root, test_path, resolved + "." + name, 0)
+                if child:
+                    continue
+                _, normalized_name = _api_entry_symbol(name)
+                declared = (normalized_name in allowed
+                            or normalized_name in declared_globals)
+                has_declaration = bool(declared_modules or declared_globals)
+                if actual is not None and require_actual and name not in actual:
+                    problems.append(
+                        "%s 导入了当前实现未导出的入口：%s.%s"
+                        % (normalized, resolved, name))
+                    continue
+                if declared:
+                    continue
+                if has_declaration:
+                    problems.append(
+                        "%s 导入了设计/契约未声明的入口：%s.%s"
+                        % (normalized, resolved, name))
+    return sorted(set(problems))
+
+
+def declared_public_api_entries(workspace, task):
+    """Return raw design/task public_api dotted entries for a module task."""
+    root = os.path.abspath(workspace)
+    task = task or {}
+    entries = []
+
+    def collect(values):
+        for item in values or []:
+            text = str(item or "").strip()
+            if not text or text.startswith(("GET ", "POST ", "PUT ", "PATCH ", "DELETE ")):
+                continue
+            text = re.sub(r"\(.*$", "", text).strip()
+            if "::" in text:
+                text = text.rsplit("::", 1)[-1]
+            if ":" in text:
+                text = text.rsplit(":", 1)[-1]
+            match = re.match(
+                r"^([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+)\.([A-Za-z_]\w*)$", text)
+            if not match:
+                continue
+            entry = "%s.%s" % match.groups()
+            if entry not in entries:
+                entries.append(entry)
+
+    collect(task.get("public_api") or [])
+    module_id = str(task.get("module_id") or
+                    (task.get("source") or {}).get("module_id") or "").strip().lower()
+    doc_dir = os.path.join(root, "docs")
+    names = []
+    if os.path.isdir(doc_dir):
+        try:
+            for name in sorted(os.listdir(doc_dir)):
+                if not re.match(r"design.*\.md$", name, re.I):
+                    continue
+                if module_id and re.search(
+                        r"(?:^|[-_])%s(?:[-_.]|$)" % re.escape(module_id),
+                        name.lower()):
+                    names.append(name)
+        except OSError:
+            names = []
+    if not names:
+        names = _design_docs_for_module(root, task)
+    for name in names:
+        text = _read_text(os.path.join(doc_dir, name))
+        for match in re.finditer(r"```json\s*(\{.*?\})\s*```", text, re.S):
+            try:
+                data = json.loads(match.group(1))
+            except (ValueError, TypeError):
+                continue
+            if isinstance(data, dict):
+                collect(data.get("public_api") or [])
+    for _mid, raw in _interface_manifest_entries(
+            root, None if not module_id or module_id in ("app", "int") else module_id):
+        collect([raw])
+    return entries
+
+
+def task_public_api_entries(workspace, task):
+    """Return declared public_api entries owned by the current task's files."""
+    entries = declared_public_api_entries(workspace, task)
+    task = task or {}
+    files = []
+    for key in ("allowed_write", "files"):
+        for path in task.get(key) or []:
+            path = str(path or "").replace("\\", "/").strip()
+            if path:
+                files.append(path)
+    if not files:
+        return entries
+    owned = []
+    for entry in entries:
+        module = entry.rsplit(".", 1)[0].replace(".", "/")
+        candidates = (module + ".py", module + "/__init__.py")
+        if any(path in candidates for path in files):
+            owned.append(entry)
+    return owned
+
+
+def task_public_api_prompt_entries(workspace, task):
+    """Return owned public_api entries for codegen prompts, keeping signatures."""
+    names = task_public_api_entries(workspace, task)
+    raw = _task_public_api_raw(workspace, task)
+    by_name = {}
+    for entry in raw:
+        module, symbol = _api_entry_symbol(entry)
+        if module and symbol:
+            by_name[module + "." + symbol] = entry
+    return [by_name.get(entry, entry) for entry in names]
+
+
+def _declared_public_api_raw(workspace, task):
+    """Return raw public_api declarations, preserving call signatures."""
+    root = os.path.abspath(workspace)
+    task = task or {}
+    entries = []
+
+    def add(value):
+        text = str(value or "").strip()
+        if not text or "(" not in text:
+            return
+        if text.startswith(("GET ", "POST ", "PUT ", "PATCH ", "DELETE ")):
+            return
+        if text not in entries:
+            entries.append(text)
+
+    for item in (task.get("public_api") or []):
+        add(item)
+    module_id = str(task.get("module_id") or "").strip().lower()
+    whole_project = module_id in ("", "app", "int")
+    for _mid, item in _interface_manifest_entries(
+            root, None if whole_project else module_id):
+        add(item)
+    for name in _design_docs_for_module(root, task):
+        text = _read_text(os.path.join(root, "docs", name))
+        for match in re.finditer(r"```json\s*(\{.*?\})\s*```", text, re.S):
+            try:
+                data = json.loads(match.group(1))
+            except (ValueError, TypeError):
+                continue
+            if isinstance(data, dict):
+                for item in (data.get("public_api") or []):
+                    add(item)
+    return entries
+
+
+def _task_public_api_raw(workspace, task):
+    """Raw signatures owned by the current task's implementation files."""
+    task = task or {}
+    files = []
+    for key in ("allowed_write", "files"):
+        for path in (task.get(key) or []):
+            path = str(path or "").replace("\\", "/").strip()
+            if path:
+                files.append(path)
+    entries = _declared_public_api_raw(workspace, task)
+    if not files:
+        return entries
+    owned = []
+    for entry in entries:
+        module, symbol = _api_entry_symbol(entry)
+        if not module or not symbol:
+            continue
+        module_path = module.replace(".", "/")
+        if any(path in (module_path + ".py", module_path + "/__init__.py")
+               for path in files):
+            owned.append(entry)
+    return owned
+
+
+def _parse_public_api_signature(entry):
+    """Parse ``pkg.module.func(args) -> Return`` into an AST signature."""
+    text = str(entry or "").strip()
+    first = text.find("(")
+    if first < 0:
+        return None
+    head = text[:first].strip()
+    if not re.match(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+$", head):
+        return None
+    depth = 0
+    end = -1
+    for index in range(first, len(text)):
+        char = text[index]
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                end = index
+                break
+    if end < 0:
+        return None
+    args_text = text[first + 1:end]
+    tail = text[end + 1:].strip()
+    ret_text = ""
+    if tail:
+        if not tail.startswith("->"):
+            return None
+        ret_text = tail[2:].strip()
+    try:
+        parsed = ast.parse("def _f(%s): pass" % args_text)
+    except (SyntaxError, ValueError):
+        return None
+    func = parsed.body[0]
+    if ret_text:
+        try:
+            ast.parse(ret_text, mode="eval")
+        except (SyntaxError, ValueError):
+            return None
+    module, symbol = head.rsplit(".", 1)
+    return {"module": module, "symbol": symbol,
+            "args": func.args, "ret": ret_text}
+
+
+def _signature_arg_items(args):
+    items = []
+    for arg in args.posonlyargs:
+        items.append((arg.arg, "posonly", False))
+    defaults = [None] * (len(args.args) - len(args.defaults)) + list(args.defaults)
+    for arg, default in zip(args.args, defaults):
+        items.append((arg.arg, "pos", default is not None))
+    if args.vararg:
+        items.append((args.vararg.arg, "vararg", False))
+    for arg, default in zip(args.kwonlyargs, args.kw_defaults):
+        items.append((arg.arg, "kwonly", default is not None))
+    if args.kwarg:
+        items.append((args.kwarg.arg, "kwarg", False))
+    return items
+
+
+def _annotation_import_aliases(tree, module):
+    """Map simple annotation names to the fully qualified names they refer to."""
+    aliases = {}
+    module = str(module or "")
+    parts = module.split(".") if module else []
+    for item in tree.body:
+        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            aliases.setdefault(item.name, module + "." + item.name if module else item.name)
+        elif isinstance(item, ast.Assign):
+            for target in item.targets:
+                if isinstance(target, ast.Name):
+                    aliases.setdefault(target.id, module + "." + target.id if module else target.id)
+        elif isinstance(item, ast.ImportFrom):
+            base = item.module or ""
+            if item.level:
+                base = ".".join(parts[:-item.level])
+                if item.module:
+                    base = (base + "." if base else "") + item.module
+            for alias in item.names:
+                if alias.name == "*":
+                    continue
+                aliases[alias.asname or alias.name] = (
+                    (base + "." if base else "") + alias.name)
+        elif isinstance(item, ast.Import):
+            for alias in item.names:
+                if alias.asname:
+                    aliases[alias.asname] = alias.name
+                else:
+                    aliases[alias.name.split(".")[0]] = alias.name
+    return aliases
+
+
+def _split_annotation_top(text, separator):
+    parts = []
+    depth = 0
+    start = 0
+    for index, char in enumerate(text):
+        if char in "[(":
+            depth += 1
+        elif char in "])":
+            depth = max(0, depth - 1)
+        elif char == separator and depth == 0:
+            parts.append(text[start:index])
+            start = index + 1
+    parts.append(text[start:])
+    return parts
+
+
+def _annotation_parts(text):
+    if "[" in text and text.endswith("]"):
+        base = text.split("[", 1)[0]
+        inner = text[len(base) + 1:-1]
+        return base, _split_annotation_top(inner, ",")
+    return text, []
+
+
+def _normalize_annotation_text(node, module="", aliases=None):
+    aliases = aliases or {}
+    builtin = {"List": "list", "Dict": "dict", "Tuple": "tuple",
+               "Set": "set", "FrozenSet": "frozenset", "Type": "type"}
+
+    def canonical(text):
+        text = str(text or "").replace(" ", "")
+        changed = True
+        while changed:
+            changed = False
+            for prefix in ("typing.", "datetime.", "pathlib.",
+                           "collections.abc."):
+                if text.startswith(prefix) and len(text) > len(prefix):
+                    text = text[len(prefix):]
+                    changed = True
+        return builtin.get(text, text)
+
+    def render(item):
+        if isinstance(item, ast.Constant) and isinstance(item.value, str):
+            try:
+                return render(ast.parse(item.value, mode="eval").body)
+            except (SyntaxError, ValueError):
+                return item.value.replace(" ", "")
+        if isinstance(item, ast.Name):
+            if item.id in builtin:
+                return builtin[item.id]
+            target = aliases.get(item.id, item.id)
+            return canonical(target)
+        if isinstance(item, ast.Attribute):
+            return canonical(ast.unparse(item))
+        if isinstance(item, ast.Subscript):
+            base = render(item.value)
+            args = (item.slice.elts if isinstance(item.slice, ast.Tuple)
+                    else [item.slice])
+            parts = [render(arg) for arg in args]
+            if base == "Optional":
+                return "|".join(parts + ["None"])
+            if base == "Union":
+                return "|".join(parts)
+            return base + "[" + ",".join(parts) + "]"
+        if isinstance(item, ast.BinOp) and isinstance(item.op, ast.BitOr):
+            return render(item.left) + "|" + render(item.right)
+        return canonical(ast.unparse(item))
+
+    return render(node)
+
+
+def _annotations_compatible(design, implementation):
+    """Compare annotations by structure: unions, bare containers and typing aliases."""
+    if design == implementation:
+        return True
+    design_parts = _split_annotation_top(design, "|")
+    impl_parts = _split_annotation_top(implementation, "|")
+    if len(design_parts) > 1 or len(impl_parts) > 1:
+        if len(design_parts) != len(impl_parts):
+            return False
+        remaining = list(impl_parts)
+        for part in design_parts:
+            found = next((item for item in remaining
+                          if _annotations_compatible(part, item)), None)
+            if found is None:
+                return False
+            remaining.remove(found)
+        return not remaining
+    d_base, d_args = _annotation_parts(design)
+    i_base, i_args = _annotation_parts(implementation)
+    if d_base != i_base:
+        return False
+    if not d_args or not i_args:
+        return not d_args or not i_args
+    if len(d_args) != len(i_args):
+        return False
+    return all(_annotations_compatible(d, i) for d, i in zip(d_args, i_args))
+
+
+def _public_api_signature_problem(declared, impl_node, module="", aliases=None,
+                                  known_models=None):
+    """Compare a design signature with the actual top-level implementation."""
+    if impl_node is None:
+        return "公开入口不存在"
+    design_args = _signature_arg_items(declared["args"])
+    impl_args = _signature_arg_items(impl_node.args)
+    if design_args and design_args[0][0] in ("self", "cls"):
+        design_args = design_args[1:]
+    if impl_args and impl_args[0][0] in ("self", "cls"):
+        impl_args = impl_args[1:]
+    impl_by_name = {name: (kind, has_default)
+                    for name, kind, has_default in impl_args}
+    design_names = {name for name, _kind, _default in design_args}
+    for name, kind, has_default in design_args:
+        if name not in impl_by_name:
+            return "缺少参数 %s" % name
+        impl_kind, impl_has_default = impl_by_name[name]
+        if kind == "vararg" and impl_kind != "vararg":
+            return "参数 %s 应为 *args" % name
+        if kind == "kwarg" and impl_kind != "kwarg":
+            return "参数 %s 应为 **kwargs" % name
+        if kind in ("pos", "posonly") and impl_kind not in ("pos", "posonly"):
+            return "参数 %s 应为位置参数" % name
+        if kind == "kwonly" and impl_kind != "kwonly":
+            return "参数 %s 应为仅关键字参数" % name
+        if has_default and not impl_has_default:
+            return "参数 %s 应有默认值" % name
+    for name, kind, has_default in impl_args:
+        if (name not in design_names and not has_default
+                and kind in ("pos", "posonly", "kwonly")):
+            return "实现额外要求参数 %s" % name
+    if declared["ret"] and impl_node.returns is not None:
+        try:
+            design_ret = ast.parse(declared["ret"], mode="eval").body
+        except (SyntaxError, ValueError):
+            design_ret = None
+        if design_ret is not None:
+            design_text = _normalize_annotation_text(
+                design_ret, module, aliases)
+            implementation_text = _normalize_annotation_text(
+                impl_node.returns, module, aliases)
+            if not _annotations_compatible(design_text, implementation_text):
+                returns_public_model = (
+                    design_text in ("dict", "dict[str,Any]")
+                    and implementation_text in set(known_models or ())
+                )
+                if not returns_public_model:
+                    return "返回类型不一致（设计 %s，实现 %s）" % (
+                        declared["ret"], ast.unparse(impl_node.returns))
+    return ""
+
+
+def design_public_api_problems(workspace, task):
+    """Find design public_api entries the current implementation does not export."""
+    root = os.path.abspath(workspace)
+    task = task or {}
+    if not str(task.get("module_id") or "").strip():
+        return []
+    problems = []
+    entries = task_public_api_entries(root, task)
+    known_models = {entry for entry in entries if ".models." in entry}
+    for entry in entries:
+        module, symbol = entry.rsplit(".", 1)
+        stem = os.path.join(root, *module.split("."))
+        target = stem + ".py"
+        if not os.path.isfile(target):
+            target = os.path.join(stem, "__init__.py")
+        if not os.path.isfile(target):
+            problems.append("%s 的模块不存在" % entry)
+            continue
+        exports = _python_module_exports(target)
+        if exports is not None and symbol not in exports:
+            problems.append("%s 未导出 %s" % (entry, symbol))
+    for raw in _task_public_api_raw(root, task):
+        parsed = _parse_public_api_signature(raw)
+        if not parsed:
+            continue
+        module, symbol = parsed["module"], parsed["symbol"]
+        stem = os.path.join(root, *module.split("."))
+        target = stem + ".py"
+        if not os.path.isfile(target):
+            target = os.path.join(stem, "__init__.py")
+        if not os.path.isfile(target):
+            continue
+        try:
+            tree = ast.parse(_read_text(target), filename=target)
+        except (SyntaxError, ValueError):
+            continue
+        impl = None
+        for item in tree.body:
+            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name == symbol:
+                impl = item
+                break
+            if isinstance(item, ast.ClassDef) and item.name == symbol:
+                for sub in item.body:
+                    if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)) and sub.name == "__init__":
+                        impl = sub
+                        break
+                break
+        aliases = _annotation_import_aliases(tree, module)
+        siblings = os.path.join(root, *module.split(".")[:-1], "models.py")
+        if os.path.isfile(siblings):
+            try:
+                sibling_tree = ast.parse(_read_text(siblings), filename=siblings)
+                for item in sibling_tree.body:
+                    if isinstance(item, (ast.ClassDef, ast.FunctionDef,
+                                         ast.AsyncFunctionDef)):
+                        aliases.setdefault(
+                            item.name,
+                            module.rsplit(".", 1)[0] + ".models." + item.name)
+            except (SyntaxError, ValueError):
+                pass
+        problem = _public_api_signature_problem(
+            parsed, impl, module, aliases, known_models=known_models)
+        if problem:
+            problems.append("%s 签名与设计不一致：%s" % (raw, problem))
+    return sorted(set(problems))
+
+
+def startup_smoke_problems(workspace, task, contract=None):
+    """应用装配完成后检查公开运行入口可导入、可调用，启动脚本真实存在。"""
+    task = task or {}
+    if str(task.get("part") or "") != "integrate":
+        return []
+    root = os.path.abspath(workspace)
+    contract = contract if isinstance(contract, dict) else {}
+    integration = contract.get("integration") or {}
+    runtime = ((contract.get("global") or {}).get("runtime") or {})
+    start_command = str(integration.get("start_command")
+                        or runtime.get("start_command") or "").strip()
+    entry = str(integration.get("entry") or runtime.get("entry") or "").strip()
+    problems = []
+    if start_command and "start.sh" in start_command and not os.path.isfile(
+            os.path.join(root, "start.sh")):
+        problems.append("启动命令声明了 start.sh，但项目根没有该文件")
+    if start_command:
+        match = re.search(r"python(?:\d+(?:\.\d+)?)?\s+-m\s+([\w.]+)", start_command)
+        if match:
+            module = match.group(1)
+            stem = os.path.join(root, *module.split("."))
+            if not os.path.isfile(stem + ".py") and not os.path.isfile(
+                    os.path.join(stem, "__init__.py")):
+                problems.append("启动命令模块不存在：%s" % module)
+    if entry:
+        module, _, attr = entry.partition(":")
+        module = module.strip().replace("\\", "/").replace("/", ".")
+        if module.endswith(".py"):
+            module = module[:-3]
+        stem = os.path.join(root, *module.split("."))
+        if not os.path.isfile(stem + ".py") and not os.path.isfile(
+                os.path.join(stem, "__init__.py")):
+            problems.append("运行入口模块不存在：%s" % entry)
+        else:
+            script = (
+                "import importlib, sys\n"
+                "module = importlib.import_module(sys.argv[1])\n"
+                "attr = sys.argv[2]\n"
+                "if attr and not callable(getattr(module, attr, None)):\n"
+                "    raise SystemExit('入口属性不存在或不可调用: ' + attr)\n"
+            )
+            env = dict(os.environ)
+            env["PYTHONPATH"] = root + os.pathsep + env.get("PYTHONPATH", "")
+            env.setdefault("PYTHONIOENCODING", "utf-8")
+            # 与测试执行、工具代理使用同一个工作区解释器；第三方依赖只装在
+            # 工作区 .venv 里，用宿主解释器做导入冒烟会把依赖误判成入口错误。
+            python_exe = venv_python(root) or sys.executable
+            try:
+                done = subprocess.run(
+                    [python_exe, "-c", script, module, attr],
+                    cwd=root, env=env, capture_output=True, text=True,
+                    encoding="utf-8", errors="replace", timeout=30)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                problems.append("运行入口导入失败：%s" % exc)
+            else:
+                if done.returncode != 0:
+                    detail = (done.stderr or done.stdout or "").strip().splitlines()
+                    problems.append("运行入口导入失败：%s" % (
+                        detail[-1] if detail else "退出码 %s" % done.returncode))
+    return sorted(set(problems))
 
 
 def _business_context(workspace, limit=None, priority_files=None):
@@ -3229,15 +4444,12 @@ def _test_file_problem(text):
         return ("测试内实现了 HTTP 路由/业务处理 helper（%s）；"
                 "测试必须调用产品真实入口，禁止复制业务逻辑或自造请求-响应"
                 % fake_entry.group(0).strip())
-    fake_handler = re.search(
-        r"(?mi)^\s*class\s+[A-Za-z0-9_]*(?:Fake|Mock|Stub|Dummy)?Handler[A-Za-z0-9_]*"
-        r"\s*(?:\(([^)]*)\))?\s*:", body)
     handler_base = re.search(
         r"(?mi)^\s*class\s+\w+\s*\([^)]*"
         r"(?:BaseHTTPRequestHandler|SimpleHTTPRequestHandler|HTTPServer)[^)]*\)",
         body)
-    if fake_handler or handler_base:
-        return ("测试文件自定义了 HTTP FakeHandler/服务端处理类；"
+    if handler_base:
+        return ("测试文件自定义了 HTTP 服务端处理类；"
                 "必须通过 subprocess 启动真实产品入口或调用真实应用入口，"
                 "禁止在测试里模拟路由和响应")
     if re.search(r"(?mi)^\s*def\s+do_(?:GET|POST|PUT|DELETE|PATCH|HEAD)\b", body):
@@ -3512,7 +4724,23 @@ def _python_module_exports(path):
                 if alias.name == "*":
                     continue
                 names.add(alias.asname or alias.name.split(".")[0])
-    return explicit_all if explicit_all is not None else names
+    # 服务/接口模块常用 try: from .models import X / except ImportError: ... 的
+    # 可移植导入写法；这些名字在运行时存在，静态导出表也必须包含，否则写入守卫
+    # 会把真实可用符号误判成“臆造”。只展开顶层 try，不把函数内的局部导入
+    # 或 TYPE_CHECKING 分支当成模块导出。
+    for item in tree.body:
+        if not isinstance(item, ast.Try):
+            continue
+        for sub in ast.walk(item):
+            if not isinstance(sub, (ast.Import, ast.ImportFrom)):
+                continue
+            for alias in sub.names:
+                if alias.name == "*":
+                    continue
+                names.add(alias.asname or alias.name.split(".")[0])
+    # `from module import name` 只要求 name 在模块里真实存在；`__all__`
+    # 影响的是 `import *`，不能把已经定义的可导入名字误报成“不存在”。
+    return (names | explicit_all) if explicit_all is not None else names
 
 
 def _python_interface_lines(path, limit=24):
@@ -3675,7 +4903,7 @@ def local_import_name_issues(root, importer_rel, content):
                        if os.path.isfile(init_file) else set()) or set()
             missing = []
             for alias in item.names:
-                if alias.name == "*":
+                if alias.name == "*" or alias.name in _MODULE_INTRINSIC_ATTRS:
                     continue
                 child, _ = _python_import_target(
                     root_abs, importer_path, resolved + "." + alias.name, 0)
@@ -3692,7 +4920,8 @@ def local_import_name_issues(root, importer_rel, content):
                 continue
             missing = []
             for alias in item.names:
-                if alias.name == "*" or alias.name in exports:
+                if (alias.name == "*" or alias.name in exports
+                        or alias.name in _MODULE_INTRINSIC_ATTRS):
                     continue
                 child, _ = _python_import_target(
                     root_abs, importer_path, resolved + "." + alias.name, 0)
@@ -3708,6 +4937,33 @@ def local_import_name_issues(root, importer_rel, content):
                 "missing": sorted(set(missing)),
                 "available": public or sorted(exports),
             })
+    # 动态导入（importlib.import_module("src.api.m2")）同样要落到真实模块；
+    # 否则装配层可以绕过静态 import 检查臆造一个不存在的模块，直到运行时才 500。
+    for item in ast.walk(tree):
+        if not isinstance(item, ast.Call):
+            continue
+        func = item.func
+        dynamic = (
+            isinstance(func, ast.Attribute) and func.attr == "import_module"
+        ) or (isinstance(func, ast.Name) and func.id == "__import__")
+        if not dynamic or not item.args:
+            continue
+        arg = item.args[0]
+        if not (isinstance(arg, ast.Constant) and isinstance(arg.value, str)):
+            continue
+        module_name = arg.value.strip()
+        parts = module_name.split(".")
+        if not parts or parts[0] not in {"src", "app", "lib"}:
+            continue
+        if _python_module_file(root_abs, module_name):
+            continue
+        issues.append({
+            "module": module_name,
+            "module_file": "",
+            "missing": ["<模块不存在>"],
+            "available": [],
+            "missing_module": True,
+        })
     return issues
 
 
@@ -3739,7 +4995,8 @@ def _missing_python_test_imports(root, test_files):
                     continue
                 missing = []
                 for alias in item.names:
-                    if alias.name == "*" or alias.name in exports:
+                    if (alias.name == "*" or alias.name in exports
+                            or alias.name in _MODULE_INTRINSIC_ATTRS):
                         continue
                     # ``from package import child`` 也可能是导入真实子模块。
                     if _python_module_file(root, item.module + "." + alias.name):
@@ -3830,6 +5087,8 @@ def _missing_python_module_attributes(root, importer, tree):
             current = current.value
         if not isinstance(current, ast.Name) or current.id not in aliases or not chain:
             continue
+        if chain[-1] in _MODULE_INTRINSIC_ATTRS:
+            continue
         target = aliases[current.id]
         if os.path.isdir(target):
             module_file = os.path.join(target, "__init__.py")
@@ -3861,8 +5120,12 @@ def _missing_python_module_attributes(root, importer, tree):
             continue
         rel = os.path.relpath(importer, root).replace("\\", "/")
         target_rel = os.path.relpath(module_file, root).replace("\\", "/")
-        problems.append("%s 访问本地模块 %s 中不存在的名字：%s" % (
-            rel, target_rel, chain[-1]))
+        available = sorted(name for name in (exports or set())
+                           if isinstance(name, str) and not name.startswith("_"))
+        suffix = ("（实际可用的公开入口：%s）" % "、".join(available[:20])
+                  if available else "")
+        problems.append("%s 访问本地模块 %s 中不存在的名字：%s%s" % (
+            rel, target_rel, chain[-1], suffix))
     return sorted(set(problems))
 
 
@@ -4224,8 +5487,12 @@ def _python_test_api_problems(root, test_files):
                 continue
             class_name, module_path = lookup
             candidates = sigs.get(class_name) or []
+            # 只认 import 来源模块的类。同名类可能出现在别的模块里
+            # （例如 m3 的 Reservation 有显式 __init__，m4 的 Reservation 是
+            # dataclass），不能因为找不到 exact module 就退到别的模块的签名，
+            # 否则会把合法构造误判成缺少参数。
             sig = next((item for item in candidates
-                        if item["module"] == module_path), candidates[0] if candidates else None)
+                        if item["module"] == module_path), None)
             if not sig or sig.get("varargs") or not sig.get("params"):
                 continue
             if any(isinstance(arg, ast.Starred) for arg in node.args):
@@ -4242,6 +5509,834 @@ def _python_test_api_problems(root, test_files):
                     "%s:%d %s() 缺少必需参数：%s（真实签名见 %s）"
                     % (normalized, node.lineno, class_name, "、".join(missing),
                        sig["module"]))
+    return sorted(set(problems))
+
+
+def _python_annotation_name(node):
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        base = _python_annotation_name(node.value)
+        return (base + "." + node.attr) if base else node.attr
+    return ""
+
+
+def _python_return_tuple_arity(node):
+    """从返回注解里读出固定元组长度；Optional/Union 只取唯一元组分支。"""
+    if node is None:
+        return None
+    if isinstance(node, ast.Subscript):
+        base = _python_annotation_name(node.value).split(".")[-1]
+        slice_node = node.slice
+        if hasattr(ast, "Index") and isinstance(slice_node, ast.Index):
+            slice_node = slice_node.value
+        if base == "Optional":
+            return _python_return_tuple_arity(slice_node)
+        if base == "Union":
+            elems = (slice_node.elts
+                     if isinstance(slice_node, ast.Tuple) else [slice_node])
+            arities = {_python_return_tuple_arity(item) for item in elems}
+            arities.discard(None)
+            return arities.pop() if len(arities) == 1 else None
+        if base.lower() == "tuple" and isinstance(slice_node, ast.Tuple):
+            if any(isinstance(item, ast.Constant) and item.value is Ellipsis
+                   for item in slice_node.elts):
+                return None
+            return len(slice_node.elts)
+    return None
+
+
+def _python_return_kind(node):
+    """返回注解的最外层类型名（dict/tuple/str…），用于检查错误解包。"""
+    if node is None:
+        return ""
+    if isinstance(node, ast.Subscript):
+        return _python_annotation_name(node.value).split(".")[-1].lower()
+    return _python_annotation_name(node).split(".")[-1].lower()
+
+
+def _python_callable_signature(node):
+    args = node.args
+    all_pos = list(args.posonlyargs) + list(args.args)
+    first_default = len(all_pos) - len(args.defaults)
+    pos = []
+    for index, arg in enumerate(all_pos):
+        pos.append({
+            "name": arg.arg,
+            "required": index < first_default,
+            "positional_only": index < len(args.posonlyargs),
+        })
+    kwonly = [{"name": arg.arg, "required": default is None}
+              for arg, default in zip(args.kwonlyargs, args.kw_defaults)]
+    return {
+        "pos": pos,
+        "kwonly": kwonly,
+        "vararg": args.vararg is not None,
+        "kwarg": args.kwarg is not None,
+        "return_arity": _python_return_tuple_arity(getattr(node, "returns", None)),
+        "return_kind": _python_return_kind(getattr(node, "returns", None)),
+    }
+
+
+def _python_module_functions(path, cache):
+    key = os.path.abspath(path)
+    if key in cache:
+        return cache[key]
+    result = {}
+    try:
+        tree = ast.parse(_read_text(key), filename=key)
+    except (OSError, SyntaxError):
+        cache[key] = result
+        return result
+    for item in tree.body:
+        if (isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and not item.name.startswith("_")):
+            result[item.name] = _python_callable_signature(item)
+    cache[key] = result
+    return result
+
+
+def _python_module_export_names(path, cache):
+    key = ("exports", os.path.abspath(path))
+    if key in cache:
+        return cache[key]
+    names = set()
+    try:
+        tree = ast.parse(_read_text(os.path.abspath(path)), filename=os.path.abspath(path))
+    except (OSError, SyntaxError):
+        cache[key] = names
+        return names
+    for item in tree.body:
+        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if not item.name.startswith("_"):
+                names.add(item.name)
+        elif isinstance(item, (ast.Assign, ast.AnnAssign)):
+            targets = item.targets if isinstance(item, ast.Assign) else [item.target]
+            for target in targets:
+                if isinstance(target, ast.Name) and not target.id.startswith("_"):
+                    names.add(target.id)
+                if isinstance(target, (ast.Tuple, ast.List)):
+                    for element in target.elts:
+                        if (isinstance(element, ast.Name)
+                                and not element.id.startswith("_")):
+                            names.add(element.id)
+        elif isinstance(item, (ast.Import, ast.ImportFrom)):
+            for alias in item.names:
+                name = alias.asname or str(alias.name or "").split(".", 1)[0]
+                if name and not name.startswith("_"):
+                    names.add(name)
+    cache[key] = names
+    return names
+
+
+def _python_test_import_aliases(root, tree):
+    symbol_aliases = {}
+    module_aliases = {}
+    for item in ast.walk(tree):
+        if isinstance(item, ast.Import):
+            for alias in item.names:
+                name = str(alias.name or "")
+                top = name.split(".", 1)[0]
+                if top not in ("src", "app", "lib"):
+                    continue
+                if alias.asname:
+                    module_aliases[alias.asname] = name
+                else:
+                    module_aliases[top] = top
+        elif isinstance(item, ast.ImportFrom) and not item.level:
+            module = str(item.module or "")
+            if module.split(".", 1)[0] not in ("src", "app", "lib"):
+                continue
+            for alias in item.names:
+                if alias.name == "*":
+                    continue
+                local = alias.asname or alias.name
+                full = module + "." + alias.name
+                if _python_module_file(root, full):
+                    module_aliases[local] = full
+                else:
+                    symbol_aliases[local] = (module, alias.name)
+    return symbol_aliases, module_aliases
+
+
+def _python_call_target(root, func, symbol_aliases, module_aliases):
+    if isinstance(func, ast.Name):
+        return symbol_aliases.get(func.id)
+    if not isinstance(func, ast.Attribute):
+        return None
+    chain = []
+    node = func
+    while isinstance(node, ast.Attribute):
+        chain.append(node.attr)
+        node = node.value
+    if not isinstance(node, ast.Name):
+        return None
+    chain.append(node.id)
+    chain.reverse()
+    base_module = module_aliases.get(chain[0])
+    attrs = chain[1:]
+    if not base_module or not attrs:
+        return None
+    for split in range(len(attrs) - 1, -1, -1):
+        module = (base_module if split == 0 else
+                  base_module + "." + ".".join(attrs[:split]))
+        if not _python_module_file(root, module):
+            continue
+        if split != len(attrs) - 1:
+            return None
+        return module, attrs[-1]
+    return None
+
+
+def _python_inside_exception_guard(call, parents):
+    """pytest.raises / unittest.assertRaises 内的调用是在验证异常，不是接口误用。"""
+    node = call
+    while node in parents:
+        node = parents[node]
+        if isinstance(node, (ast.With, ast.AsyncWith)):
+            for item in node.items:
+                expr = item.context_expr
+                if (isinstance(expr, ast.Call)
+                        and _python_annotation_name(expr.func).split(".")[-1]
+                        in ("raises", "assertRaises", "assertRaisesRegex")):
+                    return True
+        if isinstance(node, ast.Call):
+            if (_python_annotation_name(node.func).split(".")[-1]
+                    in ("assertRaises", "assertRaisesRegex")):
+                return True
+    return False
+
+
+def _python_call_signature_problem(sig, call):
+    if any(isinstance(arg, ast.Starred) for arg in call.args):
+        return None
+    if any(keyword.arg is None for keyword in call.keywords):
+        return None
+    pos = sig["pos"]
+    kwonly = sig["kwonly"]
+    if len(call.args) > len(pos) and not sig["vararg"]:
+        return "传入了 %d 个位置参数，但真实签名最多接受 %d 个" % (
+            len(call.args), len(pos))
+    positional_names = {pos[index]["name"]
+                        for index in range(min(len(call.args), len(pos)))}
+    keyword_names = {keyword.arg for keyword in call.keywords}
+    duplicates = sorted(positional_names & keyword_names)
+    if duplicates:
+        return "参数被重复赋值：%s" % "、".join(duplicates)
+    allowed = {item["name"] for item in pos if not item["positional_only"]}
+    allowed.update(item["name"] for item in kwonly)
+    if not sig["kwarg"]:
+        unknown = sorted(name for name in keyword_names if name not in allowed)
+        if unknown:
+            return "传入了真实签名没有的关键字参数：%s" % "、".join(unknown)
+    provided = positional_names | keyword_names
+    missing = [item["name"] for item in pos
+               if item["required"] and item["name"] not in provided]
+    missing.extend(item["name"] for item in kwonly
+                   if item["required"] and item["name"] not in provided)
+    if missing:
+        return "缺少必需参数：%s" % "、".join(missing)
+    return None
+
+
+def python_internal_call_problems(path, content):
+    """检查同一 Python 模块内顶层 helper 调用与定义参数是否一致。
+
+    生成代码经常在同一个实现文件里新增/修改 helper 后漏改调用点；这种错误
+    语法检查看不出来，只会在运行测试时以 TypeError 反复回退。这里在写入前
+    用 AST 做同模块调用签名校验，并尊重参数/局部变量的同名遮蔽。
+    """
+    try:
+        tree = ast.parse(str(content or ""), filename=str(path or "<string>"))
+    except (SyntaxError, ValueError):
+        return []
+    defs = {}
+    for item in tree.body:
+        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            defs[item.name] = _python_callable_signature(item)
+    if not defs:
+        return []
+    problems = []
+
+    def local_names(node):
+        names = set()
+        for arg in (list(node.args.posonlyargs) + list(node.args.args)
+                    + list(node.args.kwonlyargs)):
+            names.add(arg.arg)
+        if node.args.vararg:
+            names.add(node.args.vararg.arg)
+        if node.args.kwarg:
+            names.add(node.args.kwarg.arg)
+        for child in ast.walk(node):
+            if child is not node and isinstance(
+                    child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                names.add(child.name)
+                continue
+            if isinstance(child, ast.Name) and isinstance(child.ctx, (ast.Store, ast.Param)):
+                names.add(child.id)
+            elif isinstance(child, (ast.Import, ast.ImportFrom)):
+                for alias in child.names:
+                    names.add(alias.asname or str(alias.name or "").split(".", 1)[0])
+        return names
+
+    def scan_expr(node, shadowed):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            name = node.func.id
+            if name in defs and name not in shadowed:
+                problem = _python_call_signature_problem(defs[name], node)
+                if problem:
+                    problems.append(
+                        "%s:%d 调用本模块函数 %s() 参数不匹配：%s"
+                        % (path, node.lineno, name, problem))
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                  ast.Lambda, ast.ClassDef)):
+                continue
+            scan_expr(child, shadowed)
+
+    def scan_body(body, shadowed):
+        for node in body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                local = set(shadowed) | local_names(node)
+                scan_body(node.body, local)
+            elif isinstance(node, ast.ClassDef):
+                scan_body(node.body, shadowed)
+            else:
+                scan_expr(node, shadowed)
+
+    scan_body(tree.body, set())
+    return problems
+
+
+def _python_unpack_problem(sig, call, parents):
+    arity = sig.get("return_arity")
+    parent = parents.get(call)
+    targets = []
+    if isinstance(parent, ast.Assign) and parent.value is call:
+        targets = parent.targets
+    elif isinstance(parent, ast.AnnAssign) and parent.value is call:
+        targets = [parent.target]
+    for target in targets:
+        if not isinstance(target, (ast.Tuple, ast.List)):
+            continue
+        if any(isinstance(item, ast.Starred) for item in target.elts):
+            continue
+        if sig.get("return_kind") in ("dict", "mapping", "mappingproxy"):
+            return ("返回值是 %s，却被解包为 %d 个值（对 dict 解包会拿到键，"
+                    "不是状态码/响应体；应读取固定键，如 resp['http_status']"
+                    " 或按设计/契约声明的返回结构取值）"
+                    % (sig.get("return_kind"), len(target.elts)))
+        if arity is not None and len(target.elts) != arity:
+            return "返回值被解包为 %d 个值，但真实返回 %d 元组" % (
+                len(target.elts), arity)
+    return None
+
+
+def _python_test_fixture_isolation_problems(root_abs, tree, symbol_aliases, module_aliases, test_rel):
+    """测试用 tmp_path/data_dir 造隔离数据，却调用不接收数据目录的 API handler。"""
+    parents = {}
+    for parent in ast.walk(tree):
+        for child in ast.iter_child_nodes(parent):
+            parents[child] = parent
+
+    def enclosing_function(node):
+        node = parents.get(node)
+        while node is not None and not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            node = parents.get(node)
+        return node
+
+    problems = []
+    isolated_kw = {"data_dir", "root", "db_path", "workspace", "root_dir"}
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        target = _python_call_target(root_abs, node.func, symbol_aliases, module_aliases)
+        if not target:
+            continue
+        module_name, symbol = target
+        if not str(module_name).startswith(("src.api.", "app.api.")):
+            continue
+        if any(kw.arg in isolated_kw for kw in node.keywords):
+            continue
+        func = enclosing_function(node)
+        if func is None:
+            continue
+        args = {a.arg for a in func.args.args + func.args.kwonlyargs}
+        uses_tmp = bool(args & {"tmp_path", "tmpdir", "data_dir"}) or any(
+            isinstance(sub, ast.Name) and sub.id in ("tmp_path", "tmpdir", "data_dir")
+            for sub in ast.walk(func))
+        uses_data_kw = any(
+            isinstance(sub, ast.Call) and any(kw.arg in isolated_kw for kw in sub.keywords)
+            for sub in ast.walk(func))
+        if not (uses_tmp or uses_data_kw):
+            continue
+        line = getattr(node, "lineno", 0)
+        problems.append(
+            "%s:%d %s() 用 tmp_path/data_dir 造了隔离数据，但调用时未传 data_dir/root 等数据目录参数；"
+            "仅 monkeypatch.chdir 不能隔离按 __file__ 定位数据的 handler。"
+            "应改用带 data_dir 的 service 入口，或让 handler 声明并传入数据目录参数"
+            % (test_rel, line, symbol))
+    return problems
+
+
+def _python_test_fixture_self_reference_problems(tree, test_rel):
+    """Fixture/测试函数在函数体内把自己的函数名当成路径或文件对象使用。"""
+    problems = []
+    for func in ast.walk(tree):
+        if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        params = {
+            arg.arg for arg in
+            list(func.args.posonlyargs) + list(func.args.args)
+            + list(func.args.kwonlyargs)
+        }
+        if func.name in params:
+            continue
+        for call in ast.walk(func):
+            if not isinstance(call, ast.Call):
+                continue
+            callee = ast.unparse(call.func).replace(" ", "")
+            if callee.split(".")[-1] not in ("Path", "PurePath", "open", "fspath"):
+                continue
+            values = list(call.args) + [kw.value for kw in call.keywords]
+            if not any(isinstance(value, ast.Name) and value.id == func.name
+                       for value in values):
+                continue
+            problems.append(
+                "%s:%d 函数 %s 在自身函数体内把函数名当成路径/文件对象使用"
+                "（%s，实际拿到的是函数对象，应使用它的参数，如 tmp_path）"
+                % (test_rel, call.lineno, func.name, ast.unparse(call)))
+            break
+    return problems
+
+
+_SHARED_TEST_STATE_NAME = re.compile(
+    r"(?i)(?:^|_)(?:create|cancel|checkin|check_in|check_out|release|reserve|"
+    r"booking|book|submit|confirm|restart|expire|end_to_end|main_flow)(?:_|$)")
+
+
+def _python_test_mutating_function(node):
+    """测试函数是否包含会改变数据的操作（预约/取消/签到/删除/端到端流程）。"""
+    name = str(getattr(node, "name", "") or "")
+    if _SHARED_TEST_STATE_NAME.search(name):
+        return True
+    for item in ast.walk(node):
+        if not isinstance(item, ast.Call):
+            continue
+        func = item.func
+        attr = func.attr if isinstance(func, ast.Attribute) else (
+            func.id if isinstance(func, ast.Name) else "")
+        if attr in ("post", "put", "patch", "delete"):
+            return True
+        if attr == "request":
+            for arg in list(item.args[:2]) + [kw.value for kw in item.keywords]:
+                if isinstance(arg, ast.Constant) and str(arg.value).upper() in (
+                        "POST", "PUT", "PATCH", "DELETE"):
+                    return True
+    return False
+
+
+def _python_test_shared_service_problems(tree, test_rel):
+    """禁止集成/回归测试在 module/session 级共享可写服务或数据库。
+
+    module-scoped Service/服务器 fixture 会让一个用例写入的预约、签到和
+    classroom 数据泄漏到后续用例；单独运行时通过、整套运行时失败，看起来
+    像“随机抽奖”。只要文件里存在写操作用例，就要求每个用例使用 function
+    scope 的独立服务/临时工作区，或自行隔离数据。
+    """
+    mutating = [node.name for node in tree.body
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and str(node.name).startswith("test_")
+                and _python_test_mutating_function(node)]
+    if not mutating:
+        return []
+    shared = []
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for dec in node.decorator_list:
+                if not isinstance(dec, ast.Call):
+                    continue
+                scope = ""
+                for kw in dec.keywords:
+                    if kw.arg == "scope" and isinstance(kw.value, ast.Constant):
+                        scope = str(kw.value.value or "")
+                if scope not in ("class", "module", "session", "package"):
+                    continue
+                try:
+                    body = ast.unparse(node)
+                except Exception:
+                    body = ""
+                if any(token in body for token in (
+                        "Service(", "Server(", "Popen(", "subprocess",
+                        "start.sh", "HTTPServer", "build_server(",
+                        "uvicorn", "gunicorn")):
+                    shared.append("%s (scope=%s)" % (node.name, scope))
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            try:
+                body = ast.unparse(node)
+            except Exception:
+                body = ""
+            if any(token in body for token in (
+                    "Service(", "Server(", "Popen(", "HTTPServer",
+                    "build_server(")):
+                target = ""
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                try:
+                    target = ast.unparse(targets[0])
+                except Exception:
+                    target = "service"
+                shared.append(target + " (module-level)")
+    if not shared:
+        return []
+    return ["%s 使用共享服务/存储（%s），但存在会写数据的测试（%s）；"
+            "每个写用例必须使用 function scope 的独立临时工作区和独立服务进程，"
+            "禁止跨测试共享可写状态"
+            % (test_rel, "、".join(shared[:3]), "、".join(mutating[:4]))]
+
+
+def _python_integration_isolation_problems(tree, path):
+    """集成测试工作区必须包含源码，不能只复制 data 却从原项目导入源码。"""
+    normalized = str(path or "").replace("\\", "/")
+    if not normalized.startswith("tests/"):
+        return []
+    source = ast.unparse(tree)
+    if not any(key in source for key in
+               ("subprocess.Popen", "subprocess.run", "Popen(", "os.spawn")):
+        return []
+    pythonpath_root = False
+    data_copy = False
+    source_copy = False
+    for node in ast.walk(tree):
+        targets = []
+        value = None
+        if isinstance(node, ast.Assign):
+            targets, value = node.targets, node.value
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            targets, value = [node.target], node.value
+        for target in targets:
+            if (isinstance(target, ast.Subscript)
+                    and isinstance(target.slice, ast.Constant)
+                    and target.slice.value == "PYTHONPATH"):
+                text = ast.unparse(value)
+                if any(mark in text for mark in (
+                        "REPO_ROOT", "PROJECT_ROOT", "__file__",
+                        "parents[", "parent.parent")):
+                    pythonpath_root = True
+        if not isinstance(node, ast.Call):
+            continue
+        func_name = ast.unparse(node.func).split(".")[-1]
+        if func_name == "update" and node.args:
+            arg = node.args[0]
+            if isinstance(arg, ast.Dict):
+                for key, val in zip(arg.keys, arg.values):
+                    if (isinstance(key, ast.Constant)
+                            and key.value == "PYTHONPATH"):
+                        text = ast.unparse(val)
+                        if any(mark in text for mark in (
+                                "REPO_ROOT", "PROJECT_ROOT", "__file__",
+                                "parents[", "parent.parent")):
+                            pythonpath_root = True
+        if func_name in ("copytree", "copy") and node.args:
+            first = ast.unparse(node.args[0])
+            if re.search(r"['\"]data['\"]\s*$", first):
+                data_copy = True
+            elif (any(mark in first for mark in (
+                    "REPO_ROOT", "PROJECT_ROOT", "__file__", "parent.parent"))
+                  or re.search(r"['\"](src|app)['\"]\s*$", first)):
+                source_copy = True
+    if pythonpath_root and data_copy and not source_copy:
+        return ["集成测试把原项目根目录写入服务的 PYTHONPATH，但临时工作区只复制了 "
+                "data/；服务仍从原项目导入源码，相对数据路径会读写原项目 data，"
+                "多个用例互相污染。应复制完整项目（src/app + data + 启动脚本）到"
+                "临时目录再启动，或使用实现支持的数据目录参数，不要把原项目根目录"
+                "加入 PYTHONPATH。"]
+    return []
+
+
+_PYTEST_PUBLIC_ATTRS = {
+    "fixture", "mark", "raises", "approx", "param", "skip", "skipif", "xfail",
+    "fail", "exit", "main", "importorskip", "warns", "deprecated_call",
+    "register_assert_rewrite", "hookimpl", "hookspec", "version_tuple",
+    "__version__", "config", "Config", "PytestPluginManager", "PytestWarning",
+    "PytestUnknownMarkWarning", "UsageError", "ExitCode", "TempPathFactory",
+    "MonkeyPatch", "CaptureFixture", "TestReport", "Session", "Function",
+    "Class", "Module", "Package", "Item", "Collector", "File", "Directory",
+    "Exception", "Parser", "call", "console_main", "freeze_includes",
+}
+
+
+def _pytest_module_attribute_problems(tree, path):
+    """pytest 不是 pathlib：拦截 pytest.Path 等不存在的 pytest 属性。"""
+    aliases = set()
+    for item in ast.walk(tree):
+        if isinstance(item, ast.Import):
+            for alias in item.names:
+                if alias.name == "pytest":
+                    aliases.add(alias.asname or "pytest")
+    if not aliases:
+        return []
+    problems = []
+    for item in ast.walk(tree):
+        if (isinstance(item, ast.Attribute)
+                and isinstance(item.value, ast.Name)
+                and item.value.id in aliases
+                and item.attr not in _PYTEST_PUBLIC_ATTRS):
+            problems.append(
+                "%s:%d pytest 不支持属性 pytest.%s（pytest 不是 pathlib；"
+                "写文件请用 pathlib.Path 或 pytest 提供的 tmp_path）"
+                % (path, item.lineno, item.attr))
+    return sorted(set(problems))
+
+
+def python_test_file_structure_problems(content, path="tests/test_x.py"):
+    """供 ToolAgent 写入前调用：只做 AST 结构检查，返回隔离问题。"""
+    try:
+        tree = ast.parse(str(content or ""), filename=str(path or "tests/test_x.py"))
+    except (SyntaxError, ValueError):
+        return []
+    normalized = str(path or "tests/test_x.py").replace("\\", "/")
+    return (_python_integration_isolation_problems(tree, normalized)
+            + _python_test_shared_service_problems(tree, normalized)
+            + _python_test_infrastructure_problems(tree, normalized)
+            + _pytest_module_attribute_problems(tree, normalized))
+
+
+def _python_test_infrastructure_by_function(tree, path):
+    """集成测试里会污染固定端口/在 Windows 直接调 bash 的基础设施错误。"""
+    normalized = str(path or "tests/test_integration.py").replace("\\", "/")
+    result = {}
+    for node in tree.body:
+        if not isinstance(node, ast.FunctionDef) or not node.name.startswith("test_"):
+            continue
+        reasons = []
+        arg_names = [a.arg for a in (
+            list(node.args.posonlyargs) + list(node.args.args)
+            + list(node.args.kwonlyargs))]
+        if "service" in arg_names:
+            for sub in ast.walk(node):
+                if not isinstance(sub, ast.Call):
+                    continue
+                target = ast.unparse(sub.func)
+                if any(token in target for token in (
+                        "_start_service", "start_service",
+                        "_start_server", "start_server")):
+                    reasons.append(
+                        "同时声明 service fixture 并在函数内调用 %s 启动新服务；"
+                        "fixture 占用固定端口，请求会命中旧服务（时间/状态断言会误判）。"
+                        "请移除 service 参数，由本用例自行启动/停止服务，或不要重复启动。"
+                        % target)
+                    break
+        if os.name == "nt":
+            source = ast.unparse(node)
+            if "AUTFLOW_POSIX_BASH" not in source:
+                for sub in ast.walk(node):
+                    if not isinstance(sub, ast.Call) or not sub.args:
+                        continue
+                    target = ast.unparse(sub.func)
+                    if not target.endswith(("Popen", "run", "check_call", "check_output")):
+                        continue
+                    first = sub.args[0]
+                    if not isinstance(first, (ast.List, ast.Tuple)):
+                        continue
+                    texts = [e.value for e in first.elts
+                             if isinstance(e, ast.Constant) and isinstance(e.value, str)]
+                    if texts and texts[0] in ("bash", "sh"):
+                        reasons.append(
+                            "在 Windows 上直接调用 %s([%r, ...]) 启动 start.sh；"
+                            "请使用环境变量 AUTFLOW_POSIX_BASH 指定的 Git Bash 可执行文件。"
+                            % (target.split(".")[-1], texts[0]))
+                        break
+        if reasons:
+            result[node.name] = reasons
+    return result
+
+
+def _python_test_infrastructure_problems(tree, path):
+    normalized = str(path or "tests/test_integration.py").replace("\\", "/")
+    problems = []
+    for name, reasons in _python_test_infrastructure_by_function(
+            tree, normalized).items():
+        for reason in reasons:
+            problems.append("%s: %s %s" % (normalized, name, reason))
+    return problems
+
+
+def integration_test_infrastructure_problems(workspace, failed_names):
+    """只返回本轮失败用例里已知属于测试基础设施/夹具问题的条目。"""
+    path = os.path.join(str(workspace or ""), "tests", "test_integration.py")
+    if not os.path.isfile(path):
+        return []
+    try:
+        tree = ast.parse(_read_text(path), filename="tests/test_integration.py")
+    except (OSError, SyntaxError, ValueError):
+        return []
+    names = set()
+    for item in failed_names or []:
+        text = str(item or "")
+        if "::" in text:
+            names.add(text.rsplit("::", 1)[-1].split("[", 1)[0])
+    problems = []
+    for name, reasons in _python_test_infrastructure_by_function(
+            tree, "tests/test_integration.py").items():
+        if name in names:
+            for reason in reasons:
+                problems.append("%s：%s" % (name, reason))
+    return problems
+
+
+def _python_test_call_problems(root, test_files):
+    """检查测试直接调用公开 Python 函数时的参数名/数量及返回值解包形状。"""
+    root_abs = os.path.abspath(root)
+    cache = {}
+    problems = []
+    for rel in test_files or []:
+        if not str(rel).lower().endswith(".py"):
+            continue
+        try:
+            test_path, normalized = _relative_file(root_abs, rel)
+            tree = ast.parse(_read_text(test_path), filename=normalized)
+        except (OSError, SyntaxError, ValueError):
+            continue
+        problems.extend(_python_test_fixture_self_reference_problems(
+            tree, normalized))
+        problems.extend(_python_test_shared_service_problems(tree, normalized))
+        problems.extend(_pytest_module_attribute_problems(tree, normalized))
+        symbol_aliases, module_aliases = _python_test_import_aliases(root_abs, tree)
+        if not symbol_aliases and not module_aliases:
+            continue
+        problems.extend(_python_test_fixture_isolation_problems(
+            root_abs, tree, symbol_aliases, module_aliases, normalized))
+        parents = {}
+        for parent in ast.walk(tree):
+            for child in ast.iter_child_nodes(parent):
+                parents[child] = parent
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            if _python_inside_exception_guard(node, parents):
+                continue
+            if (isinstance(node.func, ast.Name) and node.func.id == "getattr"
+                    and len(node.args) >= 2
+                    and isinstance(node.args[0], ast.Name)
+                    and isinstance(node.args[1], ast.Constant)
+                    and isinstance(node.args[1].value, str)):
+                module_name = module_aliases.get(node.args[0].id)
+                module_path = _python_module_file(root_abs, module_name or "")
+                if module_path and os.path.isfile(module_path):
+                    attr_name = node.args[1].value
+                    exports = _python_module_export_names(module_path, cache)
+                    exports.update(_python_module_functions(module_path, cache))
+                    if attr_name not in exports:
+                        module_rel = os.path.relpath(
+                            module_path, root_abs).replace("\\", "/")
+                        problems.append(
+                            "%s:%d getattr(%s, %r) 探测了模块中不存在的入口（真实公开定义见 %s）"
+                            % (normalized, node.lineno, node.args[0].id,
+                               attr_name, module_rel))
+                continue
+            target = _python_call_target(
+                root_abs, node.func, symbol_aliases, module_aliases)
+            if not target:
+                continue
+            module_name, symbol = target
+            module_path = _python_module_file(root_abs, module_name)
+            if not module_path or not os.path.isfile(module_path):
+                continue
+            sig = _python_module_functions(module_path, cache).get(symbol)
+            if not sig:
+                continue
+            module_rel = os.path.relpath(module_path, root_abs).replace("\\", "/")
+            problem = _python_call_signature_problem(sig, node)
+            if problem:
+                problems.append(
+                    "%s:%d %s() %s（真实签名见 %s）"
+                    % (normalized, node.lineno, symbol, problem, module_rel))
+                continue
+            problem = _python_unpack_problem(sig, node, parents)
+            if problem:
+                problems.append(
+                    "%s:%d %s() %s（真实返回值见 %s）"
+                    % (normalized, node.lineno, symbol, problem, module_rel))
+    return sorted(set(problems))
+
+
+def implementation_public_api_call_problems(workspace, task):
+    """检查 API 适配层是否调用了设计 public_api 未声明的模块入口。
+
+    设计只声明 ``handle_request``/服务函数时，生成器仍可能自造
+    ``handle_classrooms_request`` 之类的内部入口；返回值形状不同时，测试会
+    看到 ``[None, None]`` 之类的结果却把失败归因给测试。接口层只允许调用
+    文档/契约明确登记的服务入口。
+    """
+    root = os.path.abspath(workspace)
+    task = task or {}
+    files = []
+    for key in ("allowed_write", "files"):
+        for rel in task.get(key) or []:
+            text = str(rel or "").replace("\\", "/").strip()
+            if text and text not in files:
+                files.append(text)
+    api_files = [rel for rel in files
+                 if rel.endswith(".py")
+                 and ("/api/" in "/" + rel
+                      or rel.startswith(("src/api/", "app/api/")))]
+    if not api_files:
+        return []
+    declared = set(declared_public_api_entries(
+        root, {"module_id": "", "public_api": task.get("public_api") or []}))
+    problems = []
+    for rel in api_files:
+        path = os.path.join(root, *rel.split("/"))
+        if not os.path.isfile(path):
+            continue
+        try:
+            tree = ast.parse(_read_text(path), filename=rel)
+        except (OSError, SyntaxError, ValueError):
+            continue
+        symbol_aliases, module_aliases = _python_test_import_aliases(root, tree)
+        defined_names = set()
+        for item in ast.walk(tree):
+            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                defined_names.add(item.name)
+            elif isinstance(item, ast.Import):
+                for alias in item.names:
+                    defined_names.add(alias.asname or alias.name.split(".", 1)[0])
+            elif isinstance(item, ast.ImportFrom):
+                for alias in item.names:
+                    defined_names.add(alias.asname or alias.name)
+            elif isinstance(item, ast.Assign):
+                for target in item.targets:
+                    if isinstance(target, ast.Name):
+                        defined_names.add(target.id)
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            if isinstance(node.func, ast.Name):
+                called = node.func.id
+                if (("handle" in called.lower() or "request" in called.lower())
+                        and called not in defined_names):
+                    problems.append(
+                        "%s:%d 调用了未定义函数 %s()（接口层只能调用本文件定义/导入"
+                        "或设计已登记的入口，避免运行时 NameError）"
+                        % (rel, node.lineno, called))
+                    continue
+            target = _python_call_target(
+                root, node.func, symbol_aliases, module_aliases)
+            if not target:
+                continue
+            module, symbol = target
+            if symbol.startswith("_") or not module.startswith(("src.", "app.")):
+                continue
+            if ".models" in module:
+                continue
+            if "handle" not in symbol.lower() and "request" not in symbol.lower():
+                continue
+            if module + "." + symbol in declared:
+                continue
+            problems.append(
+                "%s:%d %s() 不是设计 public_api 声明的入口（接口层只能调用"
+                "文档/契约明确登记的公开函数；禁止自造 handler/request 入口）"
+                % (rel, node.lineno, symbol))
     return sorted(set(problems))
 
 
@@ -4366,6 +6461,29 @@ def assemble_stage(workspace, stage, task, node, criteria=None, all_tasks=None):
     }
     module_id = str((task or {}).get("module_id") or "").strip()
     module_files = module_implementation_files(task, all_tasks)
+    declared_problems = declared_interface_problems(
+        workspace, stage, files, task or {}, module_files,
+        require_actual=bool((task or node or {}).get("post_impl_refresh")
+                            or not (task or node or {}).get("testgen_only")))
+    if declared_problems:
+        failure = (
+            "ImportError: 测试引用了设计/契约未声明的本地入口。只能调用设计 "
+            "public_api 或当前实现真实导出的函数/类；请按清单重写测试。\n"
+            + "\n".join(declared_problems))
+        report = build_report(
+            task or node, [], collect_errors=1, error_code="FAILED_TEST",
+            extra={"failure_owner": "test",
+                   "failure_signature": "undeclared test interface",
+                   "output_tail": failure, "test_repairable": True})
+        report_path = write_report(workspace, report, stage, node)
+        output = dict(base_output)
+        output.update({"summary": "测试引用了未声明的公开入口，已退回重写",
+                       "files": [], "test_report": report,
+                       "test_report_path": report_path, "output_tail": failure,
+                       "error_code": "FAILED_TEST", "uncovered_acceptance": []})
+        return {"ok": False, "output": output,
+                "error": {"code": "FAILED_TEST", "reason": failure,
+                          "retryable": True}}
     scope_problems = test_module_scope_problems(stage, files, module_id, module_files)
     if scope_problems:
         failure = ("ImportError: 测试导入了本模块之外的实现文件。"
@@ -4385,7 +6503,8 @@ def assemble_stage(workspace, stage, task, node, criteria=None, all_tasks=None):
         return {"ok": False, "output": output,
                 "error": {"code": "FAILED_TEST", "reason": failure,
                           "retryable": False}}
-    pre_impl = bool((task or node or {}).get("testgen_only"))
+    _refresh = bool((task or node or {}).get("post_impl_refresh"))
+    pre_impl = bool((task or node or {}).get("testgen_only")) and not _refresh
     import_scan = ({"implementation": [], "test": []} if pre_impl
                    else _missing_python_source_imports(stage, files))
     missing_test_imports = ([] if pre_impl else (
@@ -4418,11 +6537,16 @@ def assemble_stage(workspace, stage, task, node, criteria=None, all_tasks=None):
                        "uncovered_acceptance": []})
         return {"ok": False, "output": output,
                 "error": {"code": error_code, "reason": failure, "retryable": False}}
-    api_problems = [] if pre_impl else _python_test_api_problems(stage, files)
+    api_problems = [] if pre_impl else (
+        _python_test_api_problems(stage, files)
+        + _python_test_call_problems(stage, files))
     if api_problems:
-        reason = ("ParamError: 测试调用真实业务类的构造器时漏传必需参数。"
-                  "请按接口清单里的 __init__ 签名构造对象后重写测试。\n")
-        reason += "\n".join(api_problems)
+        reason = ("ParamError: 测试调用真实业务接口时，参数或返回值形状与实现不一致。"
+                  "请按真实函数签名和返回结构重写测试。\n")
+        reason += "\n".join(api_problems[:30])
+        if len(api_problems) > 30:
+            reason += "\n另有 %d 项接口不一致，请整体按真实接口重写。" % (
+                len(api_problems) - 30)
         report = build_report(
             task or node, [], collect_errors=1, error_code="FAILED_TEST",
             extra={"failure_owner": "test",
@@ -4430,7 +6554,7 @@ def assemble_stage(workspace, stage, task, node, criteria=None, all_tasks=None):
                    "output_tail": reason})
         report_path = write_report(workspace, report, stage, node)
         output = dict(base_output)
-        output.update({"summary": "测试构造对象漏传必需参数，已退回重写",
+        output.update({"summary": "测试调用真实接口的参数或返回值不一致，已退回重写",
                        "test_report": report, "test_report_path": report_path,
                        "output_tail": reason, "error_code": "FAILED_TEST",
                        "uncovered_acceptance": []})
@@ -4466,7 +6590,8 @@ class TestGenAgent:
         self.ai_id = ai_id or None
 
     def _prompt(self, node, task, rework="", previous="",
-                criteria=None, step_note="", step_mode=False, module_files=None):
+                criteria=None, step_note="", step_mode=False, module_files=None,
+                contract_text=""):
         criteria = (criteria if criteria is not None
                     else acceptance_spec(task or node))
         # 子步骤模式只给精简上下文：当前模块代码 + 接口 + 当前步骤自己的旧文件，
@@ -4540,7 +6665,8 @@ class TestGenAgent:
         design_docs = _design_docs_context(
             self.workspace, task, limit=4500 if step_mode else 7000)
         interface_manifest = _design_interface_manifest(
-            self.workspace, task, limit=2600 if step_mode else 3600)
+            self.workspace, task, limit=2600 if step_mode else 3600,
+            actual_only=bool(task.get("post_impl_refresh")))
         node_test = (str(task.get("test_runner") or "").lower() == "node"
                      or any(str(path).lower().endswith((".test.js", ".test.mjs",
                                                        ".spec.js", ".spec.mjs"))
@@ -4589,6 +6715,8 @@ class TestGenAgent:
                 ])
             if interface_manifest:
                 lines.extend([interface_manifest, ""])
+            if contract_text:
+                lines.extend([contract_text, ""])
             lines.append("【验收条件】")
             lines.extend("- %s：%s（出处：%s）" %
                          (item["id"], item["text"], item["source"])
@@ -4609,13 +6737,19 @@ class TestGenAgent:
             return "\n".join(lines)
         api_surface = _python_api_surface(self.workspace, priority_files,
                                           limit=api_limit)
+        declared_public_api = [str(item) for item in (task.get("public_api") or [])]
+        has_register_routes = (
+            "register_routes" in (api_surface or "")
+            or any("register_routes" in item for item in declared_public_api)
+        )
+        post_impl_refresh = bool(task.get("post_impl_refresh"))
         lines = [
             "你是 TestGenAgent，任务是为下面这段真实业务代码编写可执行的 pytest 单元测试。",
             "",
             "【被测业务代码全文】",
             code or "（工作区没有可读的业务代码；只能测标准库逻辑，不要臆造模块）",
             "",
-            "【真实公开接口（AST 提取）】",
+            "【真实公开接口（AST 提取，仅供核对签名；未在设计/契约 public_api 声明的入口不能作为测试调用入口）】",
             api_surface or "（未提取到公开接口；只能调用业务代码里看得见的名字）",
             "",
         ]
@@ -4627,6 +6761,8 @@ class TestGenAgent:
             ])
         if interface_manifest:
             lines.extend([interface_manifest, ""])
+        if contract_text:
+            lines.extend([contract_text, ""])
         lines.append("【验收条件（AC）全文】")
         lines.extend("- %s：%s（出处：%s）" % (item["id"], item["text"], item["source"])
                      for item in criteria)
@@ -4645,10 +6781,16 @@ class TestGenAgent:
                 "例如不得臆造 src/m6/app.py、src/m1/app.py 之类入口。",
                 "3. 本模块没有 Python 实现文件时，不要 import src.mX.* 或 src.api.mX.*；"
                 "按设计文档验证本模块真实交付的文件（例如 JS/CSS 源码或契约声明的入口）。",
-                "4. 不得在测试文件里自建路由、处理逻辑或存储来冒充产品入口"
-                "（与第 25 条一致）；但用 `Flask(__name__)` 建空应用并调用本模块"
-                "契约公开的 `register_routes(app, db_path=None)`，再用 test_client 请求"
-                "设计文档声明的路由，是允许的模块级黑盒调用方式。",
+                ("4. 不得在测试文件里自建路由、处理逻辑或存储来冒充产品入口"
+                 "（与第 25 条一致）；但用 `Flask(__name__)` 建空应用并调用本模块"
+                 "契约公开的 `register_routes(app, db_path=None)`，再用 test_client 请求"
+                 "设计文档声明的路由，是允许的模块级黑盒调用方式。"
+                 if has_register_routes else
+                 "4. 不得在测试文件里自建路由、处理逻辑或存储来冒充产品入口"
+                 "（与第 25 条一致）。本模块没有 register_routes 公开入口：不得假设"
+                 " Flask/register_routes/test_client 存在，必须按【真实公开接口】中"
+                 "实际列出的函数、类或 handler 直接调用并验证返回值；清单里没有的"
+                 " dispatch/handle_request 等入口名不得猜测。"),
             ])
         test_scope = task.get("test_scope") or {}
         if isinstance(test_scope, dict) and test_scope:
@@ -4662,8 +6804,9 @@ class TestGenAgent:
             ]
             if not test_scope.get("may_import_app"):
                 scope_lines.append(
-                    "禁止 import src.app、app 或任何应用装配入口；不得用应用对象/client "
-                    "替代本模块公开接口验证。")
+                    "禁止 import src.app、app 或任何应用装配入口；不得用完整应用对象/client "
+                    "替代本模块公开接口验证。若本模块公开 register_routes，可按下面第 4 条"
+                    "用 Flask(__name__) 建立只注册本模块路由的本地测试客户端。")
             if not test_scope.get("may_start_server"):
                 scope_lines.append(
                     "禁止在测试中启动 HTTP 服务器或子进程服务（如 python -m src.app、"
@@ -4674,23 +6817,59 @@ class TestGenAgent:
         lines.extend([
             "",
             "【公开接口清单与调用方式（强制）】",
-            "上面的“契约公开入口”“设计公开接口清单”“真实公开接口”是唯一允许的调用面；"
-            "接口清单里没有的函数名、handler 名、模块路径一律不得猜测或引用。",
+            "上面的“契约公开入口”“设计公开接口清单”是唯一允许的测试调用面；"
+            "“真实公开接口（AST 提取）”只用于核对函数签名和参数，不得把其中未在"
+            "设计/契约 public_api 声明的内部导出当成测试入口。清单里没有的函数名、"
+            "handler 名、模块路径一律不得猜测或引用。",
             "1. may_start_server=true 时：优先用规格/契约给出的启动命令启动真实产品服务，"
             "用随机端口发真实 HTTP 请求验证，不得用 test_client 或假服务替代。",
-            "2. 模块级测试（may_start_server=false）且设计清单里有 HTTP 路由时："
-            "必须只 import 本模块实现文件，调用契约公开入口 "
-            "`register_routes(app, db_path=None)` 把真实路由注册到 `Flask(__name__)` 上，"
-            "再用 app.test_client() 请求设计文档声明的路由；不得写 @app.route、"
-            "do_GET/do_POST、路由分发或任何业务逻辑。这是模块级黑盒验证，不是伪造产品。",
+            ("2. 模块级测试（may_start_server=false）且设计清单里有 HTTP 路由时："
+             "必须只 import 本模块实现文件，调用契约公开入口 "
+             "`register_routes(app, db_path=None)` 把真实路由注册到 `Flask(__name__)` 上，"
+             "再用 app.test_client() 请求设计文档声明的路由；不得写 @app.route、"
+             "do_GET/do_POST、路由分发或任何业务逻辑。这是模块级黑盒验证，不是伪造产品。"
+             if has_register_routes else
+             "2. 本模块没有 register_routes 公开入口：不得假设 Flask、Flask(__name__)、"
+             "test_client 或 register_routes 存在；模块级测试必须调用【真实公开接口】中"
+             "实际列出的公开函数/类或 handler，直接验证返回值或可观察行为，且不得"
+             "在测试里自己补路由/存储/业务逻辑；清单里没有的 dispatch/handle_request"
+             "等入口名不得猜测。"),
+            "2b. 模块级测试不得为了构造登录态/会话而 import 其他模块的实现文件"
+            "（例如测试 M6 时不得 import src.m2.service）；只能导入本模块实现文件，"
+            "并通过 monkeypatch 本模块已导入的鉴权函数或公开入口接受的参数准备前置条件，"
+            "不得直接读写共享数据库。",
             "3. 没有 register_routes 时：只能调用上面明确列出的公开函数/类签名；"
             "例如前端函数必须按清单里的确切函数名和参数调用。",
             "4. 禁止尝试 patch_todo/update_todo/update_todo_status 这类未在清单出现的名字，"
             "也不能用 getattr 扫描模块猜可调用对象；导入/调用不存在的公开入口应让测试"
             "按真实 ImportError/AttributeError 失败，而不是改成内部实现或跳过。",
-            "5. 实现前冻结测试必须按本清单写接口调用，不能等实现出现后再改接口假设。",
+            "4b. 不得用 inspect.signature 按参数个数猜测入口并写所谓的兼容包装器，"
+            "也不得把 payload 当作 handle_request 的第一个参数；必须按【真实公开接口】"
+            "里实际声明的参数名和顺序显式传参（例如 method、path、body、headers "
+            "分别传入，不能用一个 _call_handle_request(payload, headers) 包装器改变语义）。",
+            "4c. 固定数据中的编号/集合必须逐项核对：例如教室 A-101..A-110 共 10 间，"
+            "不能写成 f\"A-10{i}\" for i in range(1, 11)（会得到 A-101..A-109、A-1010，"
+            "漏掉 A-110）；必须用完整字面量或正确的区间端点，并与种子数据/验收清单逐项比对。",
+            ("5. 本任务是在实现完成后重新生成验收测试：旧测试已经作废，必须按"
+             "【真实公开接口】和当前工作区实际代码重新写，不得沿用旧的 Flask/"
+             "register_routes 假设，也不得少写验收用例。"
+             if post_impl_refresh else
+             "5. 实现前冻结测试必须按本清单写接口调用，不能等实现出现后再改接口假设。"),
         ])
-        pre_impl = bool(task.get("testgen_only"))
+        if post_impl_refresh:
+            lines.extend([
+                "",
+                "【实现后重新生成验收测试（本轮特殊规则）】",
+                "1. 当前工作区已经有真实实现；测试的公开入口、函数签名、返回字段和错误语义"
+                "必须以【真实公开接口】与实际源码为准。",
+                "2. 旧的冻结测试已经删除/作废，不能复用它猜测的 Flask、register_routes、"
+                "test_client 或不存在的模块名。",
+                "3. 仍必须覆盖全部验收条件；不能因为重新生成而删减 AC 或用例。",
+                "4. 如果实现与设计文档路径/字段不一致，以实际实现为准，但要在测试中保留"
+                "验收语义；若实现看起来确实缺少验收要求，写出能暴露问题的真实失败测试，"
+                "而不是在测试里补业务逻辑。",
+            ])
+        pre_impl = bool(task.get("testgen_only")) and not post_impl_refresh
         if pre_impl:
             lines.extend([
                 "",
@@ -4772,12 +6951,13 @@ class TestGenAgent:
             "20. 子进程/集成验收不得因为“交付物不在预期路径”而 pytest.skip：先在工程根目录"
             "及上级目录里定位交付物（或用 sys.executable 所在工程根推导），确实找不到时用"
             "断言失败并打印实际路径——被 skip 掉的用例会判成验收覆盖不足，等于整份测试无效。",
-            "21. 测试断言的错误码、reason 字符串、状态枚举值和响应字段名必须逐字来自【设计文档契约】"
-            "或【被测业务代码】，不得臆造（例如把 END_BEFORE_START 写成 END_NOT_AFTER_START、"
+            "21. 测试断言的错误码、reason 字符串、状态枚举值和响应字段名必须逐字来自验收条款、"
+            "【设计文档契约】或【被测业务代码】，不得臆造（例如把 END_BEFORE_START 写成 END_NOT_AFTER_START、"
             "把 released 写成 releasedCount）。设计文档/实现里没有的具体常量，不要断言具体值，"
             "只断言 HTTP 状态码、异常类型或语义。",
-            "22. 验收条款与设计文档的具体值冲突时（如 400 对 409），按验收条款断言，并在测试注释写出冲突；"
-            "不得自行发明第三种值。",
+            "22. 验收条款与设计文档的字段名、状态枚举、错误码或状态码冲突时，一律按验收条款断言"
+            "（例如 classroomId 优先于 id、canceled 优先于 cancelled、400 对 409 按验收条款），"
+            "并在测试注释写出冲突；不得因设计文档用了别名就照抄，也不得自行发明第三种值。",
             "23. 响应/返回值里的时间字段可能是 ISO 字符串，禁止直接相减或比较大小；"
             "先用 datetime.fromisoformat() 解析，或在被测代码里找时间比较函数。",
             "24. 构造被校验的模型/对象前，先读它的校验函数（validate_* / __post_init__）和状态约束，"
@@ -4788,15 +6968,87 @@ class TestGenAgent:
             "禁止定义 _apply_put/_handle_post/_route_* 之类 helper 来伪造请求-响应，"
             "再断言自己造出来的状态码和响应体；这类测试即使全绿也不证明产品行为。"
             "如果产品没有实现该入口，应让测试真实调用并失败，而不是在测试里补实现。"
-            "模块级测试允许 Flask(__name__) + 契约公开的 register_routes + test_client，"
-            "但不得自己写 @app.route 或业务逻辑。",
+            + ("模块级测试允许 Flask(__name__) + 契约公开的 register_routes + test_client，"
+               "但不得自己写 @app.route 或业务逻辑。"
+               if has_register_routes else
+               "本模块没有 register_routes 入口：禁止假设 Flask/Flask(__name__)/"
+               "test_client/register_routes 存在，只能调用真实公开入口。"),
             "26. 不得假设被测模块暴露 app/client/create_app/TestClient；只有【真实公开接口】"
             "、【契约公开入口】、【设计公开接口清单】或设计文档明确列出这些名字时才可使用。"
-            "模块级 HTTP 测试按上一条用 Flask(__name__) 挂载 register_routes 后的 test_client；"
-            "否则按真实公开函数、类或契约 handler 调用，并用返回值验证验收语义。",
+            + ("模块级 HTTP 测试按上一条用 Flask(__name__) 挂载 register_routes 后的 test_client；"
+               if has_register_routes else
+               "本模块没有 register_routes：按真实公开函数、dispatch/handle_request 或 handler 调用；")
+            + "否则按真实公开函数、类或契约 handler 调用，并用返回值验证验收语义。",
             "27. 如果任务实现文件清单不包含 start.sh、app 入口或可运行服务脚本，测试不得要求"
             "这些不存在的一键启动入口；应先按模块真实公开入口验证。系统启动/页面级联调由"
             "集成验收任务覆盖。",
+            "28. 测试必须自包含且可重复：登录、白名单、会话、数据库等业务状态必须在 fixture 里"
+            "用临时目录/临时数据库准备并显式传给被测入口，不能假设工作区里已经有 "
+            "data/db.json、默认账号或预置会话。需要登录态时先调用正式登录入口创建"
+            "真实会话，禁止手写 session-xxx 之类的假令牌。被测入口没有 data_dir 参数且需要读写"
+            "业务数据时，必须改用同模块声明了 data_dir/root 的公开 service 入口，并把 data_dir "
+            "传给临时目录；不要用 monkeypatch.chdir 猜数据目录（实现常按 __file__ 定位 data/），"
+            "也不能调用这种 handler 做需要隔离数据的断言。禁止直接读写或污染工作区的 data/*.json，"
+            "禁止依赖上次运行遗留的预约/教室记录。调用签到、取消、查询前，必须先把该用例需要的"
+            "预约记录（状态、预约码、时间窗）完整写入隔离数据目录，不得依赖实现自动合成。",
+            "29. 传给公开入口的参数必须符合实现/规格的真实类型与语义：若节次、编号等"
+            "按整数解析，就传数字（如 slot=1），不要把界面展示标签（如 '1-2'）当参数；"
+            "涉及签到/取消等时间敏感行为时，测试数据必须使用相对当前时间计算的未来日期"
+            "（如 date.today() + timedelta(days=5)）。设计文档里给出的示例日期"
+            "（如 2025-05-12）可能已经过期，绝不能照抄；先核对实现中的解析/校验函数，"
+            "再决定传入值与预期数量。",
+            "30. 只能调用设计 public_api / 契约公开入口中明确列出的公开函数/类/常量；"
+            "【真实公开接口】仅用于核对签名，即使某个函数/类在实现里被导出，"
+            "只要未在设计 public_api 或契约中声明，也不能作为测试调用入口。"
+            "严禁用 getattr(module, '猜出来的入口名', None) 探测不存在的函数，也不要虚构 "
+            "cancel_reservation / list_my_reservations 之类的接口名。若设计只声明了 "
+            "handle_request，测试必须通过 handle_request 发起请求并断言状态码与响应体，"
+            "不得擅自假设其它函数、类或构造器存在。",
+            "31. 只允许写入本任务明确给出的目标测试文件（例如 tests/test_m6_ac1.py）；"
+            "禁止额外创建/保留 tests/test_m6.py 之类的备份或临时测试文件，"
+            "否则它们会被一起收集并触发模块范围/导入校验失败。",
+            "32. 断言公开函数返回的模型对象时优先直接读属性（obj.field）；"
+            "如果要先转成映射再断言，通用 helper 必须同时兼容普通 dict、带 to_dict() "
+            "的普通类、Pydantic 的 model_dump()/dict() 和 dataclass"
+            "（dataclasses.is_dataclass/asdict），不能只判断其中一两种后直接抛错；"
+            "否则设计未限定模型实现方式时，普通类或 dataclass 模型会被误判。",
+            "33. 测试数据准备只能通过契约公开 API/公开函数/公开模型，或按契约格式写"
+            "临时数据文件（停止服务时）；禁止实例化或调用实现内部的 Repository、"
+            "Database、Storage 类及其 save/save_all/add 等未在 public_api 声明的入口，"
+            "也不要用 getattr 探测这些内部方法。",
+            "34. 不得依赖契约/设计未声明的框架或路由注册表内部属性（如 app.url_map、"
+            "app.ROUTES、app.routes、app.router.routes）来枚举或校验路由集合；"
+            "除非契约/设计明确声明了该框架及其属性，否则集成验收必须通过契约入口发"
+            "真实 HTTP 请求、逐个验证契约路由及状态码，不得因为枚举不到内部路由表而"
+            "失败或跳过用例。",
+            "35. 验证带惰性释放的签到/取消等操作前，先确认同一个用例里是否还有待释放的过期记录；"
+            "如果被测入口会在操作前自动释放过期记录，后面的 release_expired() 计数就必须按实际"
+            "剩余记录断言（通常为 0），或者把释放验证拆到独立用例/独立临时数据目录，"
+            "不能先调用 check_in() 再断言仍能释放同一批记录。"
+            "尤其注意：预置的已超时旧记录如果已在签到/取消入口被惰性释放，"
+            "不得再断言它仍为 reserved，也不得把“稍后 release_expired 会释放它”当成预期；"
+            "要么在断言前重新构造待释放记录，要么把该记录放进独立用例。",
+            "36. 时间窗边界按契约/规格的半开区间解释：区间 [start, end) 不包含 end；"
+            "签到宽限期 [start, start+宽限) 到达上界时记录已过期并会被惰性释放，"
+            "不要把“恰好在 start+宽限”断言为仍可签到；需要测试边界时应使用明确的"
+            "区间内时间和区间外时间，并先核对契约约束和实现中的比较运算符。",
+            "37. pytest fixture 函数在函数体内只能通过自己的参数（如 tmp_path、"
+            "data_dir）获取路径/数据目录，绝不能把 fixture 函数名本身当作 "
+            "Path()/open() 的参数（例如 def data_dir(tmp_path): ... 内写 "
+            "Path(data_dir) 拿到的是函数对象）。测试注入 now/固定 T 时，"
+            "预约日期与操作时间必须对应同一业务日（例如 T=2030-05-20 "
+            "09:50 时不要把 2030-05-21 的签到窗口当作当前窗口）；"
+            "设计给出固定 T/D 时整套用例统一遵循，不要混用相对日期。",
+            "38. 集成测试启动服务时禁止把 stdout/stderr 接到无人读取的 PIPE（会阻塞子进程）。"
+            "fixture 的 start/stop 必须在 finally 中结束整个进程树；Windows 上通过 bash/sh "
+            "启动的原生 python 子进程不能只 terminate bash，必须使用 taskkill /F /T 或等价方式"
+            "结束子进程，并等待端口释放；启动服务前若端口被占用，先查明并清理残留进程，"
+            "否则后续 restart/端口用例会假失败。",
+            "39. 调用模块的公开 API handler（如 handle_request）前，先读设计/契约里"
+            "明确写出的返回约定。若声明返回 dict（例如 {'http_status': int, 'body': dict}），"
+            "只能用 resp['http_status']、resp['body'] 读取，禁止写成 status, body = handle_request(...)："
+            "对 dict 做元组解包得到的是键名字符串，不是状态码与响应体。若实现返回的键名与设计/契约"
+            "不一致，测试按设计/契约断言以暴露真实缺陷，或由实现方修实现，不得在测试里自造兼容包装器。",
         ])
         if step_note:
             lines.extend([
@@ -4880,6 +7132,9 @@ class TestGenAgent:
     def generate(self, node, ctx):
         attempt = int(ctx.get("attempt") or 1)
         task = dict(ctx.get("task") or {})
+        self.log("测试生成任务标记：testgen_only=%s post_impl_refresh=%s task_id=%s files=%s"
+                 % (task.get("testgen_only"), task.get("post_impl_refresh"),
+                    task.get("id"), task.get("files")))
         if ctx.get("test_scope") and not task.get("test_scope"):
             task["test_scope"] = ctx.get("test_scope")
         module_files = module_implementation_files(task, (ctx or {}).get("tasks"))
@@ -4904,13 +7159,20 @@ class TestGenAgent:
             previous = self._previous_test_code(node, attempt)
         staged_ws = _WorkspaceAdapter(stage)
         rework = ctx.get("rework_context") or ""
+        contract_text = ""
+        if _contract_mod is not None and ctx.get("contract"):
+            try:
+                contract_text = _contract_mod.prompt_summary(ctx.get("contract"))
+            except Exception:
+                contract_text = ""
         tool = _ToolGenAdapter(
             self.client, self.settings, staged_ws, log=self.log, ai_id=self.ai_id,
             tools=_TEST_GEN_TOOLS,
             system_prompt=self._prompt(node, task, rework, previous,
                                        criteria=criteria, step_note=step_note,
                                        step_mode=step_mode,
-                                       module_files=module_files),
+                                       module_files=module_files,
+                                       contract_text=contract_text),
             allow_commands=False, run_tests=False, temperature=0.7,
             defer_test_validation=True,
         )
@@ -5044,7 +7306,43 @@ class TestGenAgent:
             {"path": rel, "code": sources[rel][:120000]}
             for rel in files[:12]
         ]
-        pre_impl = bool(task.get("testgen_only"))
+        pre_impl = bool(task.get("testgen_only")) and not task.get("post_impl_refresh")
+        declared_problems = declared_interface_problems(
+            self.workspace, stage, files, task, module_files,
+            require_actual=not pre_impl)
+        if declared_problems:
+            failure = (
+                "ImportError: 测试引用了设计/契约未声明的本地入口。只能调用设计 "
+                "public_api 或当前实现真实导出的函数/类；请按清单重写测试。\n"
+                + "\n".join(declared_problems))
+            report = build_report(
+                task or node, [], collect_errors=1, error_code="FAILED_TEST",
+                extra={"failure_owner": "test",
+                       "failure_signature": "undeclared test interface",
+                       "output_tail": failure, "test_repairable": True})
+            report_path = write_report(self.workspace, report, stage, node)
+            return {
+                "ok": False,
+                "output": {
+                    "artifact": "test-v1",
+                    "summary": "测试引用了未声明的公开入口，已退回重写",
+                    "passed": 0,
+                    "total": len(cases),
+                    "files": [],
+                    "test_files": files,
+                    "test_stage": stage,
+                    "staged_code": staged_code,
+                    "acceptance_map": mapping,
+                    "acceptance": manifest.get("acceptance") or [],
+                    "uncovered_acceptance": [],
+                    "test_report": report,
+                    "test_report_path": report_path,
+                    "output_tail": failure,
+                    "error_code": "FAILED_TEST",
+                },
+                "error": {"code": "FAILED_TEST", "reason": failure,
+                          "retryable": True},
+            }
         scope_problems = test_module_scope_problems(
             stage, files, str(task.get("module_id") or "").strip(), module_files)
         if scope_problems:
@@ -5138,11 +7436,16 @@ class TestGenAgent:
                     "retryable": False,
                 },
             }
-        api_problems = [] if pre_impl else _python_test_api_problems(stage, files)
+        api_problems = [] if pre_impl else (
+            _python_test_api_problems(stage, files)
+            + _python_test_call_problems(stage, files))
         if api_problems:
-            reason = ("ParamError: 测试调用真实业务类的构造器时漏传必需参数。"
-                      "请按接口清单里的 __init__ 签名构造对象后重写测试。\n")
-            reason += "\n".join(api_problems)
+            reason = ("ParamError: 测试调用真实业务接口时，参数或返回值形状与实现不一致。"
+                      "请按真实函数签名和返回结构重写测试。\n")
+            reason += "\n".join(api_problems[:30])
+            if len(api_problems) > 30:
+                reason += "\n另有 %d 项接口不一致，请整体按真实接口重写。" % (
+                    len(api_problems) - 30)
             report = build_report(
                 task or node, [], collect_errors=1, error_code="FAILED_TEST",
                 extra={
@@ -5156,7 +7459,7 @@ class TestGenAgent:
                 "ok": False,
                 "output": {
                     "artifact": "test-v1",
-                    "summary": "测试构造对象漏传必需参数，已退回重写",
+                    "summary": "测试调用真实接口的参数或返回值不一致，已退回重写",
                     "passed": 0,
                     "total": len(cases),
                     "files": [],
@@ -5249,7 +7552,9 @@ class TestRunnerAgent:
         frozen_task = bool(task.get("test_frozen")
                            and not task.get("testgen_only"))
         if frozen_task:
-            changed = frozen_test_changes(source_root or self.workspace, task,
+            # 校验以冻结时的活工作区为准；代码候选快照可能早于测试重新冻结，
+            # 其中携带的是旧测试，不能用旧快照误报测试被篡改。
+            changed = frozen_test_changes(self.workspace, task,
                                           registry_workspace=self.workspace)
             if changed:
                 reason = "冻结测试被篡改，拒绝执行：" + "；".join(

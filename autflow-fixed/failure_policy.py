@@ -134,11 +134,10 @@ def decide_test_failure(
             restore_approved=bool(frozen_locked),
         )
 
-    # 6. 冻结测试的断言不通过，是“实现没满足验收”的典型证据。
-    if (frozen_locked
-            and code in ("FAILED_TEST", "FAILED_ASSERTION", "FAILED_COVERAGE")
-            and diag_class == "ASSERTION_MISMATCH"):
-        owner = "implementation"
+    # 6. 冻结测试已锁定：不要仅因为“断言没通过”就把已判定为测试自身的失败
+    #    改判成实现回退。测试夹具缺失、伪造登录态或参数类型写错时，反复回退
+    #    实现只会制造同一失败签名的循环；这类失败应保留测试归属并转人工确认
+    #    是否重新生成测试。只有 failure_owner 明确归到实现时才进入回退分支。
 
     # 7. 冻结测试已锁定：任何归不到实现的失败都转人工，不再重写测试。
     if frozen_locked and owner != "implementation":

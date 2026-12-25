@@ -42,6 +42,7 @@ class PythonSlugTest(unittest.TestCase):
             "print(json.dumps({\n"
             "  'slug': server._python_slug(module),\n"
             "  'files': server._impl_files(module, '后端'),\n"
+            "  'api_files': server._api_files(module),\n"
             "  'tests': server._test_steps({'name': 'patch-todos-id', 'id': 'm3'}, "
             "['能力验证'], {'test_runner': 'pytest'})[-1]['file'],\n"
             "}, ensure_ascii=False))\n"
@@ -50,8 +51,8 @@ class PythonSlugTest(unittest.TestCase):
         self.assertEqual(
             out["files"],
             ["src/patch_todos_id/service.py",
-             "src/patch_todos_id/models.py",
-             "src/api/patch_todos_id.py"])
+             "src/patch_todos_id/models.py"])
+        self.assertEqual(out["api_files"], ["src/api/patch_todos_id.py"])
         self.assertEqual(out["tests"], "tests/test_patch_todos_id.py")
 
     def test_invalid_identifiers_are_repaired(self):

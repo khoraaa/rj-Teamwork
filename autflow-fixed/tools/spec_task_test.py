@@ -108,6 +108,23 @@ def main():
           and server._syntax_error("package.json", tagged_json) == "",
           "JSON 文件会兼容模型偶发添加的裸语言标签")
 
+    capacity_spec = server.normalize_spec({
+        "name": "教室预约系统",
+        "modules": [{
+            "id": "M2", "name": "空教室查询", "priority": "P0",
+            "goal": "按楼栋、日期、起止时间及可选容量/多媒体条件查询空闲教室，"
+                    "并区分排课占用与参数错误。",
+        }],
+    }, spec_id="SP-CAP")
+    capacity_tasks = server.decompose_spec(capacity_spec)["tasks"]
+    capacity_impl = next(t for t in capacity_tasks
+                         if t.get("kind") == "implementation"
+                         and t.get("module_id") == "M2")
+    check(capacity_impl["role"] == "后端"
+          and "src/m2/service.py" in (capacity_impl.get("files") or [])
+          and "src/m2/healthcheck.py" not in (capacity_impl.get("files") or []),
+          "业务模块中的“容量”不被误判为运维，仍按后端生成 service/models/api 文件")
+
     audit_spec = server.normalize_spec({
         "name": "接口归属测试",
         "body": "GET /api/tasks/{id}/audits\n",
@@ -146,16 +163,19 @@ def main():
                            if t.get("title") == "应用装配与运行入口"), None)
     audit_integ = next(t for t in audit_tasks if t.get("kind") == "integration")
     check(audit_assembly is not None
-          and "app/server.py" in (audit_assembly.get("files") or [])
+          and "src/server.py" in (audit_assembly.get("files") or [])
           and "requirements.txt" in (audit_assembly.get("files") or []),
           "非纯前端规格在集成测试前生成「应用装配与运行入口」，含可执行入口与依赖清单")
     check(audit_assembly is not None
           and audit_assembly.get("id") in (audit_integ.get("depends_on") or []),
           "集成联调节点依赖装配任务，而不是直接装配")
     audit_skeleton = next(t for t in audit_tasks if t.get("kind") == "foundation")
-    check("src/app.py" in (audit_skeleton.get("files") or [])
-          and "requirements.txt" in (audit_skeleton.get("files") or []),
-          "Python 骨架任务允许写 requirements.txt 与 src/app.py，避免 import 不存在的入口模块")
+    check("src/app.py" not in (audit_skeleton.get("files") or [])
+          and "requirements.txt" not in (audit_skeleton.get("files") or []),
+          "Python 骨架只负责包与测试基线，入口/依赖文件归装配任务，避免文件所有权重叠")
+    check("src/app.py" in (audit_assembly.get("files") or [])
+          and "requirements.txt" in (audit_assembly.get("files") or []),
+          "应用装配任务拥有入口与依赖文件")
     check(not (audit_skeleton.get("steps") or []),
           "骨架与代码写入任务不再拆分流程子步骤")
 
@@ -334,6 +354,10 @@ def main():
     check(all(not any(e.get("source") == n["id"] and e.get("target") == n["rollback_to"]
                       for e in definition["edges"]) for n in rollback_nodes),
           "受控回退没有给 DAG 增加反向边")
+    integration_nodes = [n for n in definition["nodes"]
+                         if n.get("kind") == "integration"]
+    check(all(n.get("rollback_to") for n in integration_nodes),
+          "集成联调节点可回退到装配实现")
     broken = server._clone(definition)
     broken["nodes"] = [n for n in broken["nodes"] if n.get("task_id") != tasks[0]["id"]]
     valid_broken, broken_errors, _, _ = server.validate_workflow(broken)
@@ -341,7 +365,10 @@ def main():
           "删除任务节点后校验拒绝悬空任务")
     bad_rollback = server._clone(definition)
     mapped = next(n for n in bad_rollback["nodes"] if n.get("rollback_to"))
-    mapped["rollback_to"] = bad_rollback["nodes"][-1]["id"]
+    # 不能拿 nodes[-1]：契约确认门插在 start 之后，可能是全图上游；
+    # 用 end 节点作为明确的“非上游”目标。
+    end_node = next(n for n in bad_rollback["nodes"] if n.get("type") == "end")
+    mapped["rollback_to"] = end_node["id"]
     valid_rollback, rollback_errors, _, _ = server.validate_workflow(bad_rollback)
     check(not valid_rollback and any(e["code"] == "E-ROLLBACK" for e in rollback_errors),
           "回退目标不是测试节点上游时校验拒绝（E-ROLLBACK）")
