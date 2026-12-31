@@ -1,0 +1,16 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>门诊预约与候补 · 登录</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f1f6f6;color:#152f3b;font:16px/1.6 system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;padding:24px}main{width:min(920px,100%);display:grid;grid-template-columns:1fr 1fr;border-radius:22px;overflow:hidden;box-shadow:0 20px 70px #10394c17;background:white}aside,form{padding:clamp(26px,4.4vw,58px)}aside{background:#064a50;color:white;position:relative;overflow:hidden}aside:after{content:'';position:absolute;bottom:-260px;right:-80px;width:470px;height:390px;border:1px solid #86dbcc55;border-radius:50%;box-shadow:0 0 0 25px #ffffff0b,0 0 0 50px #ffffff0b,0 0 0 75px #ffffff0b}h1{font-size:clamp(26px,3vw,38px);letter-spacing:.02em;line-height:1.4;margin:52px 0 16px}aside p{color:#bde4df}h2{margin:0 0 15px;font-size:24px}label,small{display:block;color:#536979;font-size:14px}input,select,button{width:100%;margin:5px 0 17px;border:1px solid #cedada;padding:11px 14px;border-radius:9px;font:inherit;background:#fff;color:inherit}button{color:white;background:#08736f;border:0;cursor:pointer;font-weight:600}button:hover{background:#045756}#error{color:#ab332f}b{letter-spacing:2px}em{display:inline-grid;place-items:center;background:#adf3d9;color:#064a50;border-radius:9px;width:35px;height:35px;font:700 25px system-ui;margin-right:10px}aside small{color:#a6dbd1;margin-top:38px} @media(max-width:680px){main{grid-template-columns:1fr}aside small,aside p{display:none}h1{margin:14px 0 0}}
+</style>
+<main><aside><b><em>+</em>门诊服务</b><h1>门诊预约与候补</h1><p>查询医生排班，查看剩余号源。满号时可以加入候补，有人取消后系统会按顺序补位，跳过时间冲突的预约。</p><small>本地教学演示 · 仅使用虚构数据<br>请勿输入真实就诊信息</small></aside>
+<form id="login"><h2>登录工作台</h2>
+<label>选择演示身份<select id="who"><option value="patient1">病人甲 · patient1</option><option value="patient2">病人乙 · patient2</option><option value="patient3">病人丙 · patient3</option><option value="doctor1">医生一 · d1 内科</option><option value="doctor2">医生二 · d2 外科</option><option value="admin1">管理员 · admin1</option></select></label>
+<label>用户名<input id="username" required autocomplete="off"></label><label>密码<input id="password" type="password" autocomplete="off" required></label>
+<button>登录</button><small id="error" role="alert"></small><small>选择身份后自动填入演示账号。首次使用可先以管理员身份创建排班。</small></form></main>
+<script>
+const by=id=>document.getElementById(id),who=by('who');
+function choose(){by('username').value=who.value;by('password').value=who.value.endsWith('2')?'pass123':who.value}
+who.onchange=choose;choose();
+by('login').onsubmit=async e=>{e.preventDefault();try{const r=await fetch('/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:by('username').value,password:by('password').value})});const d=await r.json();if(!r.ok)throw Error(d.message);location.replace(d.defaultHome)}catch(err){by('error').textContent=err.message}}
+</script></html>

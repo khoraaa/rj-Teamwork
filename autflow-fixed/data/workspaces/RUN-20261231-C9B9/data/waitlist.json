@@ -1,0 +1,22 @@
+[
+  {
+    "id": "w-1",
+    "scheduleId": "sch-3dbe2569735b",
+    "patientId": "u-patient-2",
+    "status": "waiting",
+    "position": 1,
+    "joinedAt": "2030-03-05T08:00:00+08:00",
+    "promotedAt": null,
+    "appointmentId": null
+  },
+  {
+    "id": "w-2",
+    "scheduleId": "sch-3dbe2569735b",
+    "patientId": "u-patient-3",
+    "status": "promoted",
+    "position": 2,
+    "joinedAt": "2030-03-05T08:00:00+08:00",
+    "promotedAt": "2030-03-05T08:00:00+08:00",
+    "appointmentId": "a-1"
+  }
+]

@@ -1,0 +1,50 @@
+[
+  {
+    "id": "appt_fb6a2a5ae3cb",
+    "scheduleId": "sch-3dbe2569735b",
+    "patientId": "u-patient-1",
+    "doctorId": "d1",
+    "departmentId": "dept1",
+    "date": "2030-03-05",
+    "startTime": "09:00",
+    "endTime": "09:30",
+    "status": "cancelled",
+    "createdAt": "2030-03-05T08:00:00+08:00",
+    "cancelledAt": "2030-03-05T08:00:00+08:00",
+    "cancelledBy": "u-patient-1",
+    "note": "",
+    "completedAt": ""
+  },
+  {
+    "id": "appt_7b5f770344f1",
+    "scheduleId": "sch-c1b4fae6904b",
+    "patientId": "u-patient-2",
+    "doctorId": "d2",
+    "departmentId": "dept2",
+    "date": "2030-03-05",
+    "startTime": "09:15",
+    "endTime": "09:45",
+    "status": "booked",
+    "createdAt": "2030-03-05T08:00:00+08:00",
+    "cancelledAt": "",
+    "cancelledBy": "",
+    "note": "",
+    "completedAt": ""
+  },
+  {
+    "id": "a-1",
+    "scheduleId": "sch-3dbe2569735b",
+    "patientId": "u-patient-3",
+    "doctorId": "d1",
+    "status": "completed",
+    "note": "演示病例，已完成问诊",
+    "createdAt": "2030-03-05T08:00:00+08:00",
+    "cancelledAt": null,
+    "completedAt": "2030-03-05T08:00:00+08:00",
+    "date": "2030-03-05",
+    "startTime": "09:00",
+    "endTime": "09:30",
+    "departmentId": "dept1",
+    "updatedAt": "2030-03-05T08:00:00+08:00"
+  }
+]

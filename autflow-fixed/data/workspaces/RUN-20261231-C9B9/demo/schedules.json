@@ -1,0 +1,24 @@
+[
+  {
+    "id": "sch-3dbe2569735b",
+    "doctorId": "d1",
+    "departmentId": "dept1",
+    "date": "2030-03-05",
+    "startTime": "09:00",
+    "endTime": "09:30",
+    "capacity": 1,
+    "bookedCount": 1,
+    "status": "open"
+  },
+  {
+    "id": "sch-c1b4fae6904b",
+    "doctorId": "d2",
+    "departmentId": "dept2",
+    "date": "2030-03-05",
+    "startTime": "09:15",
+    "endTime": "09:45",
+    "capacity": 1,
+    "bookedCount": 1,
+    "status": "open"
+  }
+]

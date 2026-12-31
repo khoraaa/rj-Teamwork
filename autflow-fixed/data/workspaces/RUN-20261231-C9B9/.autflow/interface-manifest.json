@@ -1,0 +1,991 @@
+{
+  "version": 1,
+  "modules": {
+    "m2": {
+      "title": "「排班管理」方案与接口设计",
+      "files": [
+        "docs/design-m2.md"
+      ],
+      "public_api": [
+        "src.m2.models.Schedule",
+        "src.m2.service.create_schedule(doctor_id: str, date: str, start_time: str, end_time: str, capacity: int, department_id: str = '', data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m2.service.list_schedules(doctor_id: str | None = None, department_id: str | None = None, date: str | None = None, data_dir: str | None = None) -> dict",
+        "src.m2.service.get_schedule(schedule_id: str, data_dir: str | None = None) -> dict",
+        "src.api.m2.handle_request(method: str, path: str, body: dict | None = None, query: dict | None = None, session: dict | None = None, data_dir: str | None = None, now: str | None = None) -> tuple[int, dict]"
+      ],
+      "endpoints": [
+        {
+          "id": "POST /api/schedules",
+          "method": "POST",
+          "path": "/api/schedules",
+          "success_status": 201,
+          "error_statuses": [
+            400,
+            401,
+            403,
+            409
+          ],
+          "request": {
+            "body": {
+              "doctorId": "string, required",
+              "departmentId": "string, optional",
+              "date": "string YYYY-MM-DD, required",
+              "startTime": "string HH:mm, required",
+              "endTime": "string HH:mm, required",
+              "capacity": "integer 1-50, required"
+            }
+          },
+          "response": {
+            "status": 201,
+            "body": {
+              "id": "string",
+              "doctorId": "string",
+              "departmentId": "string",
+              "date": "string",
+              "startTime": "string",
+              "endTime": "string",
+              "capacity": "integer",
+              "bookedCount": "integer"
+            }
+          }
+        },
+        {
+          "id": "GET /api/schedules",
+          "method": "GET",
+          "path": "/api/schedules",
+          "success_status": 200,
+          "error_statuses": [
+            401
+          ],
+          "request": {
+            "query": {
+              "doctorId": "string, optional",
+              "departmentId": "string, optional",
+              "date": "string YYYY-MM-DD, optional"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "items": [
+                {
+                  "id": "string",
+                  "doctorId": "string",
+                  "departmentId": "string",
+                  "date": "string",
+                  "startTime": "string",
+                  "endTime": "string",
+                  "capacity": "integer",
+                  "bookedCount": "integer"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "id": "GET /api/schedules/{param}",
+          "method": "GET",
+          "path": "/api/schedules/{param}",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            404
+          ],
+          "request": {
+            "path": {
+              "param": "string schedule id"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "id": "string",
+              "doctorId": "string",
+              "departmentId": "string",
+              "date": "string",
+              "startTime": "string",
+              "endTime": "string",
+              "capacity": "integer",
+              "bookedCount": "integer"
+            }
+          }
+        }
+      ]
+    },
+    "m4": {
+      "title": "「候补队列与自动补位」方案与接口设计",
+      "files": [
+        "docs/design-m4.md"
+      ],
+      "public_api": [
+        "src.m4.models.WaitlistRecord",
+        "src.m4.models.Appointment",
+        "src.m4.models.Schedule",
+        "src.m4.service.join_waitlist(schedule_id: str, patient_id: str, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m4.service.list_waitlist(schedule_id: str | None = None, role: str = 'patient', user_id: str | None = None, data_dir: str | None = None) -> list[dict]",
+        "src.m4.service.cancel_appointment(appointment_id: str, actor_id: str, actor_role: str, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m4.service.get_schedule(schedule_id: str, data_dir: str | None = None) -> dict"
+      ],
+      "endpoints": [
+        {
+          "id": "waitlist.join",
+          "method": "POST",
+          "path": "/api/waitlist",
+          "success_status": 201,
+          "error_statuses": [
+            400,
+            401,
+            403,
+            409
+          ],
+          "request": {
+            "body": {
+              "scheduleId": "string, required"
+            }
+          },
+          "response": {
+            "model": "WaitlistRecord",
+            "fields": [
+              "id",
+              "scheduleId",
+              "patientId",
+              "status",
+              "position",
+              "joinedAt"
+            ]
+          }
+        },
+        {
+          "id": "waitlist.list",
+          "method": "GET",
+          "path": "/api/waitlist",
+          "success_status": 200,
+          "error_statuses": [
+            400,
+            401
+          ],
+          "request": {
+            "query": {
+              "scheduleId": "string, optional"
+            }
+          },
+          "response": {
+            "type": "array",
+            "items": "WaitlistRecord"
+          }
+        },
+        {
+          "id": "appointment.cancel",
+          "method": "POST",
+          "path": "/api/appointments/{param}/cancel",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            403,
+            404,
+            409
+          ],
+          "request": {
+            "path": {
+              "param": "string, required"
+            }
+          },
+          "response": {
+            "model": "Appointment",
+            "fields": [
+              "id",
+              "scheduleId",
+              "patientId",
+              "status",
+              "note"
+            ]
+          }
+        },
+        {
+          "id": "schedule.get",
+          "method": "GET",
+          "path": "/api/schedules/{param}",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            404
+          ],
+          "request": {
+            "path": {
+              "param": "string, required"
+            }
+          },
+          "response": {
+            "model": "Schedule",
+            "fields": [
+              "id",
+              "doctorId",
+              "date",
+              "startTime",
+              "endTime",
+              "capacity",
+              "bookedCount"
+            ]
+          }
+        }
+      ]
+    },
+    "m3": {
+      "title": "「预约与取消」方案与接口设计",
+      "files": [
+        "docs/design-m3.md"
+      ],
+      "public_api": [
+        "src.m3.models.Appointment",
+        "src.m3.models.Schedule",
+        "src.m3.service.create_appointment(patient_id: str, schedule_id: str, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m3.service.cancel_appointment(appointment_id: str, actor_id: str, actor_role: str, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.api.m3.handle_request(method: str, path: str, body: dict | None = None, session: dict | None = None, data_dir: str | None = None, now: str | None = None) -> tuple[int, dict]"
+      ],
+      "endpoints": [
+        {
+          "id": "appointments.create",
+          "method": "POST",
+          "path": "/api/appointments",
+          "success_status": 201,
+          "error_statuses": [
+            400,
+            401,
+            403,
+            409
+          ],
+          "request": {
+            "body": {
+              "scheduleId": "string，必填"
+            }
+          },
+          "response": {
+            "status": 201,
+            "body": {
+              "id": "string",
+              "patientId": "string",
+              "scheduleId": "string",
+              "status": "booked",
+              "createdAt": "string，带时区 ISO 时间",
+              "note": "string，可为空"
+            }
+          }
+        },
+        {
+          "id": "appointments.cancel",
+          "method": "POST",
+          "path": "/api/appointments/{param}/cancel",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            403,
+            404,
+            409
+          ],
+          "request": {
+            "path": {
+              "param": "string，预约 id，必填"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "id": "string",
+              "patientId": "string",
+              "scheduleId": "string",
+              "status": "cancelled",
+              "createdAt": "string，带时区 ISO 时间",
+              "note": "string，可为空"
+            }
+          }
+        }
+      ]
+    },
+    "m5": {
+      "title": "「医生就诊完成与预约查询」方案与接口设计",
+      "files": [
+        "docs/design-m5.md"
+      ],
+      "public_api": [
+        "src.m5.models.Appointment",
+        "src.m5.models.AppointmentListResponse",
+        "src.m5.models.CompleteAppointmentRequest",
+        "src.m5.service.complete_appointment(appointment_id: str, note: str, actor: dict, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m5.service.list_appointments(actor: dict, date: str | None = None, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m5.service.list_my_appointments(actor: dict, date: str | None = None, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.api.m5.handle_request(method: str, path: str, query: dict, body: dict, session: dict | None = None, data_dir: str | None = None, now: str | None = None) -> tuple[int, dict]"
+      ],
+      "endpoints": [
+        {
+          "id": "M5-COMPLETE-APPOINTMENT",
+          "method": "POST",
+          "path": "/api/appointments/{id}/complete",
+          "success_status": 200,
+          "error_statuses": [
+            400,
+            401,
+            403,
+            404,
+            409
+          ],
+          "request": {
+            "path_params": {
+              "id": "string，预约 ID，必填"
+            },
+            "body": {
+              "note": "string，就诊备注，必填且去除首尾空白后不能为空"
+            }
+          },
+          "response": {
+            "status": "completed",
+            "note": "string，已保存的就诊备注",
+            "id": "string，预约 ID",
+            "patientId": "string，病人 ID",
+            "scheduleId": "string，排班 ID",
+            "doctorId": "string，医生 ID",
+            "date": "string，YYYY-MM-DD",
+            "startTime": "string，HH:mm",
+            "endTime": "string，HH:mm"
+          }
+        },
+        {
+          "id": "M5-LIST-APPOINTMENTS",
+          "method": "GET",
+          "path": "/api/appointments",
+          "success_status": 200,
+          "error_statuses": [
+            400,
+            401,
+            403
+          ],
+          "request": {
+            "query": {
+              "date": "string，可选，格式 YYYY-MM-DD；格式非法返回 400"
+            }
+          },
+          "response": {
+            "items": [
+              {
+                "id": "string，预约 ID",
+                "patientId": "string，病人 ID",
+                "scheduleId": "string，排班 ID",
+                "doctorId": "string，医生 ID",
+                "date": "string，YYYY-MM-DD",
+                "startTime": "string，HH:mm",
+                "endTime": "string，HH:mm",
+                "status": "string，booked/cancelled/completed",
+                "note": "string，完成就诊备注，未完成时为空字符串"
+              }
+            ]
+          }
+        },
+        {
+          "id": "M5-LIST-MY-APPOINTMENTS",
+          "method": "GET",
+          "path": "/api/appointments/mine",
+          "success_status": 200,
+          "error_statuses": [
+            400,
+            401,
+            403
+          ],
+          "request": {
+            "query": {
+              "date": "string，可选，格式 YYYY-MM-DD；格式非法返回 400"
+            }
+          },
+          "response": {
+            "items": [
+              {
+                "id": "string，预约 ID",
+                "patientId": "string，当前病人 ID",
+                "scheduleId": "string，排班 ID",
+                "doctorId": "string，医生 ID",
+                "date": "string，YYYY-MM-DD",
+                "startTime": "string，HH:mm",
+                "endTime": "string，HH:mm",
+                "status": "string，booked/cancelled/completed",
+                "note": "string，完成就诊备注，未完成时为空字符串"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "m7": {
+      "title": "「角色工作台页面」方案与接口设计",
+      "files": [
+        "docs/design-m7.md"
+      ],
+      "public_api": [],
+      "endpoints": [
+        {
+          "id": "GET /patient",
+          "method": "GET",
+          "path": "/patient",
+          "success_status": 200,
+          "error_statuses": [
+            401
+          ],
+          "request": {
+            "path_params": [],
+            "query_params": [],
+            "body": null,
+            "auth": "需要已登录会话 Cookie；未登录返回 401 JSON"
+          },
+          "response": {
+            "content_type": "text/html; charset=utf-8",
+            "body": "病人工作台 HTML。必须包含文本“找医生”“我的预约”“候补”；不得包含“创建排班”“审计”“我的排班”“我的病人”“排班管理”“预约总览”“统计审计”“立即预约”。页面通过真实接口加载排班、我的预约与候补数据，预约操作调用 POST /api/appointments，取消调用 POST /api/appointments/{id}/cancel，加入候补调用 POST /api/waitlist。"
+          }
+        },
+        {
+          "id": "GET /doctor",
+          "method": "GET",
+          "path": "/doctor",
+          "success_status": 200,
+          "error_statuses": [
+            401
+          ],
+          "request": {
+            "path_params": [],
+            "query_params": [],
+            "body": null,
+            "auth": "需要已登录会话 Cookie；未登录返回 401 JSON"
+          },
+          "response": {
+            "content_type": "text/html; charset=utf-8",
+            "body": "医生工作台 HTML。必须包含文本“我的排班”“我的病人”；不得包含“找医生”“预约”按钮文本、“我的预约”“候补”“排班管理”“预约总览”“统计审计”“立即预约”。页面通过 GET /api/appointments 加载本人排班预约，完成就诊调用 POST /api/appointments/{id}/complete 并填写备注。"
+          }
+        },
+        {
+          "id": "GET /admin",
+          "method": "GET",
+          "path": "/admin",
+          "success_status": 200,
+          "error_statuses": [
+            401
+          ],
+          "request": {
+            "path_params": [],
+            "query_params": [],
+            "body": null,
+            "auth": "需要已登录会话 Cookie；未登录返回 401 JSON"
+          },
+          "response": {
+            "content_type": "text/html; charset=utf-8",
+            "body": "管理员工作台 HTML。必须包含文本“排班管理”“预约总览”“统计审计”；不得包含“立即预约”按钮文本、“找医生”“我的预约”“候补”“我的排班”“我的病人”。页面通过 GET/POST /api/schedules 管理排班，通过 GET /api/appointments 查看预约总览，通过 GET /api/stats 与 GET /api/audit-logs 展示统计审计。"
+          }
+        }
+      ]
+    },
+    "m1": {
+      "title": "「身份认证与角色权限」方案与接口设计",
+      "files": [
+        "docs/design-m1.md"
+      ],
+      "public_api": [
+        "src.m1.models.User",
+        "src.m1.models.Session",
+        "src.m1.models.MeResponse",
+        "src.m1.models.Schedule",
+        "src.m1.models.Appointment",
+        "src.m1.models.WaitlistEntry",
+        "src.m1.models.Stats",
+        "src.m1.models.AuditLog",
+        "src.m1.service.login(username: str, password: str, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m1.service.logout(token: str, data_dir: str | None = None) -> dict",
+        "src.m1.service.get_me(token: str, data_dir: str | None = None) -> dict",
+        "src.m1.service.require_role(token: str, allowed_roles: list[str], data_dir: str | None = None) -> dict",
+        "src.m1.service.role_home(role: str) -> str",
+        "src.m1.service.role_menu(role: str) -> list[str]",
+        "src.m1.service.render_role_page(role: str) -> str",
+        "src.api.m1.handle_request(method: str, path: str, headers: dict | None = None, body: dict | None = None, data_dir: str | None = None, now: str | None = None) -> tuple[int, dict | str, dict]"
+      ],
+      "endpoints": [
+        {
+          "id": "auth_login",
+          "method": "POST",
+          "path": "/api/auth/login",
+          "success_status": 200,
+          "error_statuses": [
+            400
+          ],
+          "request": {
+            "body": {
+              "username": "string, 必填",
+              "password": "string, 必填"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "user": {
+                "id": "string",
+                "username": "string",
+                "role": "patient|doctor|admin"
+              },
+              "role": "patient|doctor|admin",
+              "defaultHome": "/patient|/doctor|/admin",
+              "menu": [
+                "string"
+              ]
+            },
+            "headers": {
+              "Set-Cookie": "session=<token>; Path=/; HttpOnly; SameSite=Lax"
+            }
+          }
+        },
+        {
+          "id": "auth_logout",
+          "method": "POST",
+          "path": "/api/auth/logout",
+          "success_status": 200,
+          "error_statuses": [
+            401
+          ],
+          "request": {
+            "cookie": "session, 必填"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "ok": "boolean"
+            },
+            "headers": {
+              "Set-Cookie": "session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"
+            }
+          }
+        },
+        {
+          "id": "me_get",
+          "method": "GET",
+          "path": "/api/me",
+          "success_status": 200,
+          "error_statuses": [
+            401
+          ],
+          "request": {
+            "cookie": "session, 必填"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "role": "patient|doctor|admin",
+              "defaultHome": "/patient|/doctor|/admin",
+              "menu": [
+                "string"
+              ]
+            }
+          }
+        },
+        {
+          "id": "schedules_list",
+          "method": "GET",
+          "path": "/api/schedules",
+          "success_status": 200,
+          "error_statuses": [
+            401
+          ],
+          "request": {
+            "cookie": "session, 必填",
+            "query": {
+              "doctorId": "string, 可选",
+              "departmentId": "string, 可选",
+              "date": "YYYY-MM-DD, 可选"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "items": [
+                {
+                  "id": "string",
+                  "doctorId": "string",
+                  "departmentId": "string",
+                  "date": "YYYY-MM-DD",
+                  "startTime": "HH:mm",
+                  "endTime": "HH:mm",
+                  "capacity": "integer",
+                  "bookedCount": "integer"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "id": "schedules_create",
+          "method": "POST",
+          "path": "/api/schedules",
+          "success_status": 201,
+          "error_statuses": [
+            400,
+            401,
+            403,
+            409
+          ],
+          "request": {
+            "cookie": "session, 必填",
+            "body": {
+              "doctorId": "string, 必填",
+              "departmentId": "string, 可选",
+              "date": "YYYY-MM-DD, 必填",
+              "startTime": "HH:mm, 必填",
+              "endTime": "HH:mm, 必填",
+              "capacity": "integer, 必填, 1-50"
+            }
+          },
+          "response": {
+            "status": 201,
+            "body": {
+              "id": "string",
+              "doctorId": "string",
+              "departmentId": "string",
+              "date": "YYYY-MM-DD",
+              "startTime": "HH:mm",
+              "endTime": "HH:mm",
+              "capacity": "integer",
+              "bookedCount": "integer"
+            }
+          }
+        },
+        {
+          "id": "schedules_get",
+          "method": "GET",
+          "path": "/api/schedules/{param}",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            404
+          ],
+          "request": {
+            "cookie": "session, 必填",
+            "path": {
+              "param": "scheduleId, string, 必填"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "id": "string",
+              "doctorId": "string",
+              "departmentId": "string",
+              "date": "YYYY-MM-DD",
+              "startTime": "HH:mm",
+              "endTime": "HH:mm",
+              "capacity": "integer",
+              "bookedCount": "integer"
+            }
+          }
+        },
+        {
+          "id": "appointments_list",
+          "method": "GET",
+          "path": "/api/appointments",
+          "success_status": 200,
+          "error_statuses": [
+            400,
+            401,
+            403
+          ],
+          "request": {
+            "cookie": "session, 必填",
+            "query": {
+              "date": "YYYY-MM-DD, 可选"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "items": [
+                {
+                  "id": "string",
+                  "patientId": "string",
+                  "scheduleId": "string",
+                  "doctorId": "string",
+                  "status": "booked|cancelled|completed",
+                  "note": "string"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "id": "appointments_create",
+          "method": "POST",
+          "path": "/api/appointments",
+          "success_status": 201,
+          "error_statuses": [
+            400,
+            401,
+            403,
+            409
+          ],
+          "request": {
+            "cookie": "session, 必填",
+            "body": {
+              "scheduleId": "string, 必填"
+            }
+          },
+          "response": {
+            "status": 201,
+            "body": {
+              "id": "string",
+              "patientId": "string",
+              "scheduleId": "string",
+              "status": "booked"
+            }
+          }
+        },
+        {
+          "id": "appointments_mine",
+          "method": "GET",
+          "path": "/api/appointments/mine",
+          "success_status": 200,
+          "error_statuses": [
+            400,
+            401,
+            403
+          ],
+          "request": {
+            "cookie": "session, 必填"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "items": [
+                {
+                  "id": "string",
+                  "patientId": "string",
+                  "scheduleId": "string",
+                  "status": "booked|cancelled|completed",
+                  "note": "string"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "id": "appointments_cancel",
+          "method": "POST",
+          "path": "/api/appointments/{param}/cancel",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            403,
+            404,
+            409
+          ],
+          "request": {
+            "cookie": "session, 必填",
+            "path": {
+              "param": "appointmentId, string, 必填"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "id": "string",
+              "patientId": "string",
+              "scheduleId": "string",
+              "status": "cancelled"
+            }
+          }
+        },
+        {
+          "id": "appointments_complete",
+          "method": "POST",
+          "path": "/api/appointments/{param}/complete",
+          "success_status": 200,
+          "error_statuses": [
+            400,
+            401,
+            403,
+            404,
+            409
+          ],
+          "request": {
+            "cookie": "session, 必填",
+            "path": {
+              "param": "appointmentId, string, 必填"
+            },
+            "body": {
+              "note": "string, 必填且非空"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "id": "string",
+              "patientId": "string",
+              "scheduleId": "string",
+              "status": "completed",
+              "note": "string"
+            }
+          }
+        },
+        {
+          "id": "waitlist_list",
+          "method": "GET",
+          "path": "/api/waitlist",
+          "success_status": 200,
+          "error_statuses": [
+            400,
+            401
+          ],
+          "request": {
+            "cookie": "session, 必填",
+            "query": {
+              "scheduleId": "string, 可选"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "items": [
+                {
+                  "id": "string",
+                  "scheduleId": "string",
+                  "patientId": "string",
+                  "status": "waiting|promoted",
+                  "position": "integer",
+                  "joinedAt": "ISO datetime"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "id": "waitlist_join",
+          "method": "POST",
+          "path": "/api/waitlist",
+          "success_status": 201,
+          "error_statuses": [
+            400,
+            401,
+            403,
+            409
+          ],
+          "request": {
+            "cookie": "session, 必填",
+            "body": {
+              "scheduleId": "string, 必填"
+            }
+          },
+          "response": {
+            "status": 201,
+            "body": {
+              "id": "string",
+              "scheduleId": "string",
+              "patientId": "string",
+              "status": "waiting",
+              "position": "integer",
+              "joinedAt": "ISO datetime"
+            }
+          }
+        },
+        {
+          "id": "stats_get",
+          "method": "GET",
+          "path": "/api/stats",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            403
+          ],
+          "request": {
+            "cookie": "session, 必填"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "bookedCount": "integer",
+              "cancelledCount": "integer",
+              "completedCount": "integer",
+              "waitingCount": "integer",
+              "scheduleCount": "integer"
+            }
+          }
+        },
+        {
+          "id": "audit_logs_get",
+          "method": "GET",
+          "path": "/api/audit-logs",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            403
+          ],
+          "request": {
+            "cookie": "session, 必填"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "items": [
+                {
+                  "id": "string",
+                  "action": "string",
+                  "actorId": "string",
+                  "actorRole": "patient|doctor|admin",
+                  "targetId": "string",
+                  "createdAt": "ISO datetime"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "id": "patient_page",
+          "method": "GET",
+          "path": "/patient",
+          "success_status": 200,
+          "error_statuses": [
+            401
+          ],
+          "request": {
+            "cookie": "session, 必填"
+          },
+          "response": {
+            "status": 200,
+            "content_type": "text/html; charset=utf-8",
+            "body": "HTML 页面，包含病人专属导航文本“找医生”“我的预约”“候补”，不包含医生专属与管理员专属文本"
+          }
+        },
+        {
+          "id": "doctor_page",
+          "method": "GET",
+          "path": "/doctor",
+          "success_status": 200,
+          "error_statuses": [
+            401
+          ],
+          "request": {
+            "cookie": "session, 必填"
+          },
+          "response": {
+            "status": 200,
+            "content_type": "text/html; charset=utf-8",
+            "body": "HTML 页面，包含医生专属导航文本“我的排班”“我的病人”，不包含病人专属与管理员专属文本"
+          }
+        },
+        {
+          "id": "admin_page",
+          "method": "GET",
+          "path": "/admin",
+          "success_status": 200,
+          "error_statuses": [
+            401
+          ],
+          "request": {
+            "cookie": "session, 必填"
+          },
+          "response": {
+            "status": 200,
+            "content_type": "text/html; charset=utf-8",
+            "body": "HTML 页面，包含管理员专属导航文本“排班管理”“预约总览”“统计审计”，不包含病人专属与医生专属文本"
+          }
+        }
+      ]
+    }
+  }
+}

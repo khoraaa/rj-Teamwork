@@ -1,0 +1,274 @@
+{
+  "summary": {
+    "passed": 1,
+    "failed": 0,
+    "skipped": 0,
+    "collect_errors": 0
+  },
+  "cases": [
+    {
+      "id": "tests.test_m4_ac1::test_ac1_case",
+      "case_id": "test_ac1_case",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    }
+  ],
+  "coverage": [
+    {
+      "acceptance_id": "AC-1",
+      "status": "covered",
+      "case_id": "test_ac1_case"
+    }
+  ],
+  "uncovered_acceptance": [],
+  "manual_pending": [],
+  "command": "~/Documents/rj-teamwork/autflow-fixed/data/workspaces/RUN-20261231-C9B9/.venv/bin/python -m pytest -q -rA --junitxml=~/Documents/rj-teamwork/autflow-fixed/data/workspaces/RUN-20261231-C9B9/.autflow/test_exec/exec-n1vnv9do/.autflow/junit-N27.xml tests/test_m4_ac1.py::test_ac1_case",
+  "exit_code": 0,
+  "duration_ms": 276,
+  "timeout": 60,
+  "runner": "pytest",
+  "env": {
+    "venv": "~/Documents/rj-teamwork/autflow-fixed/data/workspaces/RUN-20261231-C9B9/.venv/bin/python",
+    "created": false,
+    "installed": [],
+    "requirements": "",
+    "template": "~/.autflow-venv/3.15"
+  },
+  "selected_tests": [
+    "tests/test_m4_ac1.py::test_ac1_case"
+  ],
+  "output_tail": ".                                                                        [100%]\n==================================== PASSES ====================================\n=========================== short test summary info ============================\nPASSED tests/test_m4_ac1.py::test_ac1_case\n1 passed in 0.03s",
+  "execution": {
+    "kind": "real",
+    "runner": "pytest",
+    "mock": false,
+    "demo": false,
+    "real_tests": true,
+    "runtime_verified": true,
+    "executed_cases": 1
+  },
+  "runtime_verified": true,
+  "mock": false,
+  "demo": false,
+  "candidate": {
+    "id": "N26-att7",
+    "kind": "workspace-snapshot",
+    "root": ".autflow/code-candidates/N26-att7",
+    "root_abs": "~/Documents/rj-teamwork/autflow-fixed/data/workspaces/RUN-20261231-C9B9/.autflow/code-candidates/N26-att7",
+    "files": [
+      {
+        "path": "requirements.txt",
+        "hash": "8004a972c3d5c274d8c808e8d8afe03b9aca8af8eebf3df4298f114d8008b754",
+        "bytes": 7
+      },
+      {
+        "path": ".pytest_cache/.gitignore",
+        "hash": "3ed731b65d06150c138e2dadb0be0697550888a6b47eb8c45ecc9adba8b8e9bd",
+        "bytes": 37
+      },
+      {
+        "path": ".pytest_cache/CACHEDIR.TAG",
+        "hash": "37dc88ef9a0abeddbe81053a6dd8fdfb13afb613045ea1eb4a5c815a74a3bde4",
+        "bytes": 191
+      },
+      {
+        "path": ".pytest_cache/README.md",
+        "hash": "73fd6fccdd802c419a6b2d983d6c3173b7da97558ac4b589edec2dfe443db9ad",
+        "bytes": 302
+      },
+      {
+        "path": ".pytest_cache/v/cache/lastfailed",
+        "hash": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        "bytes": 2
+      },
+      {
+        "path": ".pytest_cache/v/cache/nodeids",
+        "hash": "aadc8a3c3c302bc3c8a25feed3bc14ee8aefb366ca4539c4b5e2b673acfc9762",
+        "bytes": 431
+      },
+      {
+        "path": "docs/design-m1.md",
+        "hash": "942b901bb0ecab13fb1c098a72e1bc10499597b9e3d7f2d9b94969c65248b800",
+        "bytes": 18113
+      },
+      {
+        "path": "docs/design-m2.md",
+        "hash": "2e1c27c6084dc8717ce37feed9b779f6894c9d06977e2659da1c1455db1d56aa",
+        "bytes": 7240
+      },
+      {
+        "path": "docs/design-m3.md",
+        "hash": "427217020aa3a7c8e435960edda620929d6f096e235f70ed41ef24a32c8d3607",
+        "bytes": 6852
+      },
+      {
+        "path": "docs/design-m4.md",
+        "hash": "2e70c6b3b5f9ec19f1af676ebfa9ced6611aa1ba1e570797867075e89d16115a",
+        "bytes": 8728
+      },
+      {
+        "path": "docs/design-m5.md",
+        "hash": "cd2750d6464489a660b51ae25bcba7f7cc3b61033feabd3a723b94ad6349f4e0",
+        "bytes": 8108
+      },
+      {
+        "path": "docs/design-m7.md",
+        "hash": "afce75b479c6ec1d1a36c88cee3163945793ce4f6c60f4e810aa70d26a185801",
+        "bytes": 8960
+      },
+      {
+        "path": "src/__init__.py",
+        "hash": "208cf1ed4cfc58e6f7d169cab9199ddf276d444622a6cbb6668037fae19482c1",
+        "bytes": 442
+      },
+      {
+        "path": "src/api/__init__.py",
+        "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      {
+        "path": "src/api/m2.py",
+        "hash": "617867730b8cb25cefffdc52bae8051c51e91544fc550a234421fcc4d9e28138",
+        "bytes": 8399
+      },
+      {
+        "path": "src/api/m3.py",
+        "hash": "dd25f174f5986aa7d42cf10c19ea9a08c854b922ba197aaf0e06a835cbe063c6",
+        "bytes": 3323
+      },
+      {
+        "path": "src/api/m5.py",
+        "hash": "2f5ecd2238690d8cf8e3963b828677273d59590d93e475bf93e2f191a8cd3985",
+        "bytes": 2525
+      },
+      {
+        "path": "src/m2/__init__.py",
+        "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      {
+        "path": "src/m2/models.py",
+        "hash": "ea4333b2423f1f1d4680918020f60425421181fe14511665db2c7f3186230168",
+        "bytes": 5906
+      },
+      {
+        "path": "src/m2/service.py",
+        "hash": "a50be0a2ee6c10309f88bb4112a8830e284d7b4a20217ecc7b73b3691ca2a2dc",
+        "bytes": 10293
+      },
+      {
+        "path": "src/m3/__init__.py",
+        "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      {
+        "path": "src/m3/models.py",
+        "hash": "a9dae421d0a2c0e51e000b422d21affee2808e1cdbeb89a944abd00f69e6e853",
+        "bytes": 10177
+      },
+      {
+        "path": "src/m3/service.py",
+        "hash": "8232a2b4329623d85c3c7274ce7f1adb3327725ea9c1fa1ec177bbe2ea9fa6ce",
+        "bytes": 14783
+      },
+      {
+        "path": "src/m4/__init__.py",
+        "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      {
+        "path": "src/m4/models.py",
+        "hash": "8e8531463f95c9b6a51777b02c6c85062c93baa355d7df66e7962a32375505db",
+        "bytes": 12164
+      },
+      {
+        "path": "src/m4/service.py",
+        "hash": "75b368508192c23a21f9090cc3c366f424aa7fe77c2a8b333b23480d7e1fbd76",
+        "bytes": 16777
+      },
+      {
+        "path": "src/m5/__init__.py",
+        "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      {
+        "path": "src/m5/models.py",
+        "hash": "226b0e82bf075bb8a73eeafe0b7de9b7ae47fffe64f23576ed514a86254a6114",
+        "bytes": 5565
+      },
+      {
+        "path": "src/m5/service.py",
+        "hash": "ba9ca99a8b6e74c8b005a75ebf0faed8e4506b184d8350fc7e8a5581e57734b8",
+        "bytes": 11388
+      },
+      {
+        "path": "src/m6/__init__.py",
+        "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      {
+        "path": "src/m6/models.py",
+        "hash": "d68c3ebff89ffe3a1680632261e6615f6f5ce9e17fd88ca2e9a59b12fcefc848",
+        "bytes": 10751
+      },
+      {
+        "path": "src/m6/service.py",
+        "hash": "89a64d3ecfe3bdac027912e3dfac52f163d2ddfaab3a2774e43212279945c900",
+        "bytes": 16358
+      },
+      {
+        "path": "tests/__init__.py",
+        "hash": "33a0dc73b2a30ac54f7766046e10f75f0af2f933a03fdce77cc89dc81e6ef69a",
+        "bytes": 110
+      },
+      {
+        "path": "tests/conftest.py",
+        "hash": "2d2778c9d51defe3381f3db2e2257f8e87b8a11630ac2a438bec4aef76a47504",
+        "bytes": 1035
+      },
+      {
+        "path": "tests/test_m1.py",
+        "hash": "b811444e94d6ca15e30ea44e75dceea942e56630b9228e1dac61bf262ac1beeb",
+        "bytes": 7694
+      },
+      {
+        "path": "tests/test_m2_ac1.py",
+        "hash": "ef3fd69b36c20dbd12223da2cae1bc7ca452a2d160305bca7508b740431f95bf",
+        "bytes": 3565
+      },
+      {
+        "path": "tests/test_m4_ac1.py",
+        "hash": "73d0638733eecdbd3e61f9120e58db09705ee91ac84e8214b9484af19dc87db0",
+        "bytes": 3865
+      },
+      {
+        "path": "tests/test_m5_ac1.py",
+        "hash": "d652318b343081cd7e2aec1e779f0b8bfc22c17ed825c05ed01e56085d2cb6c5",
+        "bytes": 6599
+      },
+      {
+        "path": "tests/test_m6_ac1.py",
+        "hash": "587d5139078b9376cd42dda58d1b3cbc4563eae91026a7068246b6582998dbc1",
+        "bytes": 8293
+      },
+      {
+        "path": "tests/test_smoke.py",
+        "hash": "d9d5359fc78bfe3cba7e4de604a930f7b44c604e0d8ca0e0f69a670c2d1bbc47",
+        "bytes": 835
+      }
+    ],
+    "file_count": 40,
+    "hash": "d6798df4d8edc333dd9cbf005e7b2c328c95bd968ff7ee84380bd21901497b72",
+    "created_at": 1798653448.912503,
+    "node_id": "N26",
+    "node_name": "T22 「候补队列与自动补位」功能实现",
+    "task_id": "T22",
+    "task_kind": "implementation",
+    "executor": "tool",
+    "mode": "llm"
+  }
+}

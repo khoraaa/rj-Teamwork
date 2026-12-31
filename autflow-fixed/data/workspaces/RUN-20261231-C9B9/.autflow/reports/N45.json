@@ -1,0 +1,149 @@
+{
+  "artifact": "test-v1",
+  "run_id": "RUN-20261231-C9B9",
+  "node_id": "N45",
+  "attempt": 5,
+  "summary": {
+    "passed": 44,
+    "failed": 28,
+    "skipped": 0,
+    "collect_errors": 0
+  },
+  "cases": [
+    {
+      "case_id": "tests/test_integration.py::test_create_schedule_invalid_time_400[09:00-09:00]",
+      "file": "tests/test_integration.py",
+      "status": "failed"
+    },
+    {
+      "case_id": "tests/test_integration.py::test_create_schedule_invalid_time_400[9:00-09:30]",
+      "file": "tests/test_integration.py",
+      "status": "failed"
+    },
+    {
+      "case_id": "tests/test_integration.py::test_create_schedule_invalid_time_400[09:00-25:00]",
+      "file": "tests/test_integration.py",
+      "status": "failed"
+    },
+    {
+      "case_id": "tests/test_integration.py::test_create_schedule_capacity_out_of_range_400[0]",
+      "file": "tests/test_integration.py",
+      "status": "failed"
+    },
+    {
+      "case_id": "tests/test_integration.py::test_create_schedule_capacity_out_of_range_400[51]",
+      "file": "tests/test_integration.py",
+      "status": "failed"
+    },
+    {
+      "case_id": "tests/test_integration.py::test_create_schedule_capacity_out_of_range_400[1000]",
+      "file": "tests/test_integration.py",
+      "status": "failed"
+    },
+    {
+      "case_id": "tests/test_integration.py::test_create_schedule_capacity_boundaries_201[1]",
+      "file": "tests/test_integration.py",
+      "status": "failed"
+    },
+    {
+      "case_id": "tests/test_integration.py::test_create_schedule_capacity_boundaries_201[50]",
+      "file": "tests/test_integration.py",
+      "status": "failed"
+    },
+    {
+      "case_id": "tests/test_integration.py::test_create_schedule_past_date_400_and_today_201",
+      "file": "tests/test_integration.py",
+      "status": "failed"
+    },
+    {
+      "case_id": "tests/test_integration.py::test_create_schedule_overlap_same_doctor_409_and_other_doctor_201",
+      "file": "tests/test_integration.py",
+      "status": "failed"
+    },
+    {
+      "case_id": "tests/test_integration.py::test_filter_schedules_by_doctor_department_date",
+      "file": "tests/test_integration.py",
+      "status": "failed"
+    },
+    {
+      "case_id": "tests/test_integration.py::test_book_future_schedule_success_and_duplicate_409",
+      "file": "tests/test_integration.py",
+      "status": "failed"
+    },
+    {
+      "case_id": "tests/test_integration.py::test_book_started_schedule_409_and_before_start_201",
+      "file": "tests/test_integration.py",
+      "status": "failed"
+    },
+    {
+      "case_id": "tests/test_integration.py::test_time_conflict_across_doctors_409",
+      "file": "tests/test_integration.py",
+      "status": "failed"
+    },
+    {
+      "case_id": "tests/test_integration.py::test_concurrent_booking_no_oversell",
+      "file": "tests/test_integration.py",
+      "status": "failed"
+    },
+    {
+      "case_id": "tests/test_integration.py::test_cancel_permissions_and_duplicate_cancel_409",
+      "file": "tests/test_integration.py",
+      "status": "failed"
+    },
+    {
+      "case_id": "tests/test_integration.py::test_waitlist_join_and_auto_promote_in_order",
+      "file": "tests/test_integration.py",
+      "status": "failed"
+    },
+    {
+      "case_id": "tests/test_integration.py::test_waitlist_skips_conflicting_patient",
+      "file": "tests/test_integration.py",
+      "status": "failed"
+    },
+    {
+      "case_id": "tests/test_integration.py::test_doctor_complete_appointment_and_note_validation",
+      "file": "tests/test_integration.py",
+      "status": "failed"
+    },
+    {
+      "case_id": "tests/test_integration.py::test_appointment_queries_by_role",
+      "file": "tests/test_integration.py",
+      "status": "failed"
+    },
+    {
+      "case_id": "tests/test_integration.py::test_stats_and_audit_logs_end_to_end",
+      "file": "tests/test_integration.py",
+      "status": "failed"
+    },
+    {
+      "case_id": "tests/test_integration.py::test_error_codes_are_stable_and_json",
+      "file": "tests/test_integration.py",
+      "status": "failed"
+    },
+    {
+      "case_id": "tests/test_integration.py::test_data_persists_across_app_restart",
+      "file": "tests/test_integration.py",
+      "status": "failed"
+    }
+  ],
+  "coverage": [],
+  "uncovered_acceptance": [],
+  "manual_pending": [],
+  "command": "~/Documents/rj-teamwork/autflow-fixed/data/workspaces/RUN-20261231-C9B9/.venv/bin/python -m pytest -q",
+  "output_tail": "te_schedule_invalid_time_400[09:30-09:00]\nFAILED tests/test_integration.py::test_create_schedule_invalid_time_400[09:00-09:00]\nFAILED tests/test_integration.py::test_create_schedule_invalid_time_400[9:00-09:30]\nFAILED tests/test_integration.py::test_create_schedule_invalid_time_400[09:00-25:00]\nFAILED tests/test_integration.py::test_create_schedule_capacity_out_of_range_400[0]\nFAILED tests/test_integration.py::test_create_schedule_capacity_out_of_range_400[51]\nFAILED tests/test_integration.py::test_create_schedule_capacity_out_of_range_400[1000]\nFAILED tests/test_integration.py::test_create_schedule_capacity_boundaries_201[1]\nFAILED tests/test_integration.py::test_create_schedule_capacity_boundaries_201[50]\nFAILED tests/test_integration.py::test_create_schedule_past_date_400_and_today_201\nFAILED tests/test_integration.py::test_create_schedule_overlap_same_doctor_409_and_other_doctor_201\nFAILED tests/test_integration.py::test_filter_schedules_by_doctor_department_date\nFAILED tests/test_integration.py::test_book_future_schedule_success_and_duplicate_409\nFAILED tests/test_integration.py::test_book_started_schedule_409_and_before_start_201\nFAILED tests/test_integration.py::test_time_conflict_across_doctors_409 - Typ...\nFAILED tests/test_integration.py::test_concurrent_booking_no_oversell - TypeE...\nFAILED tests/test_integration.py::test_cancel_permissions_and_duplicate_cancel_409\nFAILED tests/test_integration.py::test_waitlist_join_and_auto_promote_in_order\nFAILED tests/test_integration.py::test_waitlist_skips_conflicting_patient - T...\nFAILED tests/test_integration.py::test_doctor_complete_appointment_and_note_validation\nFAILED tests/test_integration.py::test_appointment_queries_by_role - TypeErro...\nFAILED tests/test_integration.py::test_stats_and_audit_logs_end_to_end - Type...\nFAILED tests/test_integration.py::test_error_codes_are_stable_and_json - Type...\nFAILED tests/test_integration.py::test_data_persists_across_app_restart - Typ...\n28 failed, 44 passed in 2.19s\n",
+  "runtime_verified": true,
+  "execution": {
+    "kind": "real",
+    "runner": "pytest",
+    "real_tests": true,
+    "runtime_verified": true,
+    "mock": false,
+    "demo": false,
+    "executed_cases": 72
+  },
+  "error_code": "E-TEST-FAIL",
+  "failure_signature": "te_schedule_invalid_time_400[09:30-09:00]",
+  "failure_owner": "test",
+  "test_repairable": true,
+  "test_repair_reason": "integration_test_interface"
+}

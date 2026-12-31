@@ -1,0 +1,406 @@
+{
+  "summary": {
+    "passed": 8,
+    "failed": 0,
+    "skipped": 0,
+    "collect_errors": 0
+  },
+  "cases": [
+    {
+      "id": "tests.test_m1::test_ac1_login_missing_password_returns_400",
+      "case_id": "test_ac1_login_missing_password_returns_400",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_login_returns_session_and_role",
+      "case_id": "test_ac1_login_returns_session_and_role",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_logout_invalidates_session",
+      "case_id": "test_ac1_logout_invalidates_session",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_logout_without_token_returns_401",
+      "case_id": "test_ac1_logout_without_token_returns_401",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_me_returns_role_default_home_and_menu",
+      "case_id": "test_ac1_me_returns_role_default_home_and_menu",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_me_with_invalid_token_returns_401",
+      "case_id": "test_ac1_me_with_invalid_token_returns_401",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_me_without_token_returns_401",
+      "case_id": "test_ac1_me_without_token_returns_401",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_three_roles_have_distinct_home_and_menu",
+      "case_id": "test_ac1_three_roles_have_distinct_home_and_menu",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    }
+  ],
+  "coverage": [
+    {
+      "acceptance_id": "AC-1",
+      "status": "covered",
+      "case_id": "test_ac1_login_missing_password_returns_400"
+    }
+  ],
+  "uncovered_acceptance": [],
+  "manual_pending": [],
+  "command": "~/Documents/rj-teamwork/autflow-fixed/data/workspaces/RUN-20261231-C9B9/.venv/bin/python -m pytest -q -rA --junitxml=~/Documents/rj-teamwork/autflow-fixed/data/workspaces/RUN-20261231-C9B9/.autflow/test_exec/exec-jlmspkmf/.autflow/junit-N10.xml tests/test_m1.py::test_ac1_login_missing_password_returns_400 tests/test_m1.py::test_ac1_login_returns_session_and_role tests/test_m1.py::test_ac1_logout_invalidates_session tests/test_m1.py::test_ac1_logout_without_token_returns_401 tests/test_m1.py::test_ac1_me_returns_role_default_home_and_menu tests/test_m1.py::test_ac1_me_with_invalid_token_returns_401 tests/test_m1.py::test_ac1_me_without_token_returns_401 tests/test_m1.py::test_ac1_three_roles_have_distinct_home_and_menu",
+  "exit_code": 0,
+  "duration_ms": 242,
+  "timeout": 60,
+  "runner": "pytest",
+  "env": {
+    "venv": "~/Documents/rj-teamwork/autflow-fixed/data/workspaces/RUN-20261231-C9B9/.venv/bin/python",
+    "created": false,
+    "installed": [],
+    "requirements": "",
+    "template": "~/.autflow-venv/3.15"
+  },
+  "selected_tests": [
+    "tests/test_m1.py::test_ac1_login_missing_password_returns_400",
+    "tests/test_m1.py::test_ac1_login_returns_session_and_role",
+    "tests/test_m1.py::test_ac1_logout_invalidates_session",
+    "tests/test_m1.py::test_ac1_logout_without_token_returns_401",
+    "tests/test_m1.py::test_ac1_me_returns_role_default_home_and_menu",
+    "tests/test_m1.py::test_ac1_me_with_invalid_token_returns_401",
+    "tests/test_m1.py::test_ac1_me_without_token_returns_401",
+    "tests/test_m1.py::test_ac1_three_roles_have_distinct_home_and_menu"
+  ],
+  "output_tail": "........                                                                 [100%]\n==================================== PASSES ====================================\n=========================== short test summary info ============================\nPASSED tests/test_m1.py::test_ac1_login_missing_password_returns_400\nPASSED tests/test_m1.py::test_ac1_login_returns_session_and_role\nPASSED tests/test_m1.py::test_ac1_logout_invalidates_session\nPASSED tests/test_m1.py::test_ac1_logout_without_token_returns_401\nPASSED tests/test_m1.py::test_ac1_me_returns_role_default_home_and_menu\nPASSED tests/test_m1.py::test_ac1_me_with_invalid_token_returns_401\nPASSED tests/test_m1.py::test_ac1_me_without_token_returns_401\nPASSED tests/test_m1.py::test_ac1_three_roles_have_distinct_home_and_menu\n8 passed in 0.03s",
+  "execution": {
+    "kind": "real",
+    "runner": "pytest",
+    "mock": false,
+    "demo": false,
+    "real_tests": true,
+    "runtime_verified": true,
+    "executed_cases": 8
+  },
+  "runtime_verified": true,
+  "mock": false,
+  "demo": false,
+  "candidate": {
+    "id": "N9-att10",
+    "kind": "workspace-snapshot",
+    "root": ".autflow/code-candidates/N9-att10",
+    "root_abs": "~/Documents/rj-teamwork/autflow-fixed/data/workspaces/RUN-20261231-C9B9/.autflow/code-candidates/N9-att10",
+    "files": [
+      {
+        "path": "requirements.txt",
+        "hash": "8004a972c3d5c274d8c808e8d8afe03b9aca8af8eebf3df4298f114d8008b754",
+        "bytes": 7
+      },
+      {
+        "path": ".pytest_cache/.gitignore",
+        "hash": "3ed731b65d06150c138e2dadb0be0697550888a6b47eb8c45ecc9adba8b8e9bd",
+        "bytes": 37
+      },
+      {
+        "path": ".pytest_cache/CACHEDIR.TAG",
+        "hash": "37dc88ef9a0abeddbe81053a6dd8fdfb13afb613045ea1eb4a5c815a74a3bde4",
+        "bytes": 191
+      },
+      {
+        "path": ".pytest_cache/README.md",
+        "hash": "73fd6fccdd802c419a6b2d983d6c3173b7da97558ac4b589edec2dfe443db9ad",
+        "bytes": 302
+      },
+      {
+        "path": ".pytest_cache/v/cache/lastfailed",
+        "hash": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        "bytes": 2
+      },
+      {
+        "path": ".pytest_cache/v/cache/nodeids",
+        "hash": "7d7b1443653beb630a2090202f83f1a25bde05425b5db81eecf5ede208b11130",
+        "bytes": 1790
+      },
+      {
+        "path": "data/sessions.json",
+        "hash": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "bytes": 2
+      },
+      {
+        "path": "data/users.json",
+        "hash": "06583d70e7b00a7f49af7b12be381a6533806f82ddfffa39d8c6068bb76dc70f",
+        "bytes": 2261
+      },
+      {
+        "path": "docs/design-m1.md",
+        "hash": "942b901bb0ecab13fb1c098a72e1bc10499597b9e3d7f2d9b94969c65248b800",
+        "bytes": 18113
+      },
+      {
+        "path": "docs/design-m2.md",
+        "hash": "2e1c27c6084dc8717ce37feed9b779f6894c9d06977e2659da1c1455db1d56aa",
+        "bytes": 7240
+      },
+      {
+        "path": "docs/design-m3.md",
+        "hash": "427217020aa3a7c8e435960edda620929d6f096e235f70ed41ef24a32c8d3607",
+        "bytes": 6852
+      },
+      {
+        "path": "docs/design-m4.md",
+        "hash": "2e70c6b3b5f9ec19f1af676ebfa9ced6611aa1ba1e570797867075e89d16115a",
+        "bytes": 8728
+      },
+      {
+        "path": "docs/design-m5.md",
+        "hash": "cd2750d6464489a660b51ae25bcba7f7cc3b61033feabd3a723b94ad6349f4e0",
+        "bytes": 8108
+      },
+      {
+        "path": "docs/design-m7.md",
+        "hash": "afce75b479c6ec1d1a36c88cee3163945793ce4f6c60f4e810aa70d26a185801",
+        "bytes": 8960
+      },
+      {
+        "path": "src/__init__.py",
+        "hash": "208cf1ed4cfc58e6f7d169cab9199ddf276d444622a6cbb6668037fae19482c1",
+        "bytes": 442
+      },
+      {
+        "path": "src/api/__init__.py",
+        "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      {
+        "path": "src/api/m1.py",
+        "hash": "02de1c60a10bca321deb416000ab20e3840ba7c579d735394d99cda9b5228613",
+        "bytes": 3159
+      },
+      {
+        "path": "src/api/m2.py",
+        "hash": "617867730b8cb25cefffdc52bae8051c51e91544fc550a234421fcc4d9e28138",
+        "bytes": 8399
+      },
+      {
+        "path": "src/api/m3.py",
+        "hash": "85d65bceaae6b77692ae703220d56ff1c8d932c268557e26d9bc153d885f209b",
+        "bytes": 4988
+      },
+      {
+        "path": "src/api/m5.py",
+        "hash": "94779f30b449282c3a9930f843a98981db99eb05a4530e004cf4637579f42c6f",
+        "bytes": 4261
+      },
+      {
+        "path": "src/m1/__init__.py",
+        "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      {
+        "path": "src/m1/models.py",
+        "hash": "61eae8778a713feaaf7e75cee312b7684f9b2549cd0cee347e1cb17f195fb8d7",
+        "bytes": 10644
+      },
+      {
+        "path": "src/m1/service.py",
+        "hash": "8afedc8b7ed6abd0a7d27ede8e35ebd8c84a78d692e7862b4095a60d0331af8b",
+        "bytes": 6912
+      },
+      {
+        "path": "src/m2/__init__.py",
+        "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      {
+        "path": "src/m2/models.py",
+        "hash": "ea4333b2423f1f1d4680918020f60425421181fe14511665db2c7f3186230168",
+        "bytes": 5906
+      },
+      {
+        "path": "src/m2/service.py",
+        "hash": "a50be0a2ee6c10309f88bb4112a8830e284d7b4a20217ecc7b73b3691ca2a2dc",
+        "bytes": 10293
+      },
+      {
+        "path": "src/m3/__init__.py",
+        "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      {
+        "path": "src/m3/models.py",
+        "hash": "6960105a82b2999a7d88d7c79be8f86138e79d587da83789e0e1d7e8f5323a4e",
+        "bytes": 10381
+      },
+      {
+        "path": "src/m3/service.py",
+        "hash": "3222aba3b8d23319720d37b9a0c2c91f2e0fc46487cc923965f55b96580f5a48",
+        "bytes": 19713
+      },
+      {
+        "path": "src/m4/__init__.py",
+        "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      {
+        "path": "src/m4/models.py",
+        "hash": "8e8531463f95c9b6a51777b02c6c85062c93baa355d7df66e7962a32375505db",
+        "bytes": 12164
+      },
+      {
+        "path": "src/m4/service.py",
+        "hash": "bc04372bc642dba13abf718b66b78ec76511569b6564a79ed60ae9052063e2c1",
+        "bytes": 15916
+      },
+      {
+        "path": "src/m5/__init__.py",
+        "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      {
+        "path": "src/m5/models.py",
+        "hash": "9cf4baf40401e38d856814bee7abc84d1050e79367a2b9c38d4f246ec59b12d0",
+        "bytes": 5785
+      },
+      {
+        "path": "src/m5/service.py",
+        "hash": "515409a747f5817fdc34e6f396bf9c35d0e862a03c57a82e6cb4e81ea3da044e",
+        "bytes": 12164
+      },
+      {
+        "path": "src/m6/__init__.py",
+        "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      {
+        "path": "src/m6/models.py",
+        "hash": "d68c3ebff89ffe3a1680632261e6615f6f5ce9e17fd88ca2e9a59b12fcefc848",
+        "bytes": 10751
+      },
+      {
+        "path": "src/m6/service.py",
+        "hash": "89a64d3ecfe3bdac027912e3dfac52f163d2ddfaab3a2774e43212279945c900",
+        "bytes": 16358
+      },
+      {
+        "path": "src/m7/style.css",
+        "hash": "2af10cdee8d445a2dbf47d043827b267d89eec66126303ca0d9bc877b5debb98",
+        "bytes": 6075
+      },
+      {
+        "path": "src/m7/view.js",
+        "hash": "5096695ad6f6676527e28350561c13ae8cbf7fe18ad077d25bbf5674e063a4b3",
+        "bytes": 23925
+      },
+      {
+        "path": "tests/__init__.py",
+        "hash": "33a0dc73b2a30ac54f7766046e10f75f0af2f933a03fdce77cc89dc81e6ef69a",
+        "bytes": 110
+      },
+      {
+        "path": "tests/conftest.py",
+        "hash": "2d2778c9d51defe3381f3db2e2257f8e87b8a11630ac2a438bec4aef76a47504",
+        "bytes": 1035
+      },
+      {
+        "path": "tests/test_m1.py",
+        "hash": "b811444e94d6ca15e30ea44e75dceea942e56630b9228e1dac61bf262ac1beeb",
+        "bytes": 7694
+      },
+      {
+        "path": "tests/test_m2_ac1.py",
+        "hash": "ef3fd69b36c20dbd12223da2cae1bc7ca452a2d160305bca7508b740431f95bf",
+        "bytes": 3565
+      },
+      {
+        "path": "tests/test_m3.py",
+        "hash": "2cfd3b921dd85a7bfac67c65f3bfdb08749bb16b6310dcd528ae38c2f961b9d0",
+        "bytes": 14356
+      },
+      {
+        "path": "tests/test_m4_ac1.py",
+        "hash": "73d0638733eecdbd3e61f9120e58db09705ee91ac84e8214b9484af19dc87db0",
+        "bytes": 3865
+      },
+      {
+        "path": "tests/test_m5_ac1.py",
+        "hash": "446c64f1afea5a6119e44cb3e8ebcbed4f0e87b1dd9e464e2fdb240084ffd316",
+        "bytes": 4194
+      },
+      {
+        "path": "tests/test_m6_ac1.py",
+        "hash": "587d5139078b9376cd42dda58d1b3cbc4563eae91026a7068246b6582998dbc1",
+        "bytes": 8293
+      },
+      {
+        "path": "tests/test_m7.py",
+        "hash": "7e80656104127954d90a2dbdcf717b6444f4a45808443146f82c6a73b56687e8",
+        "bytes": 1477
+      },
+      {
+        "path": "tests/test_m7_ac1.py",
+        "hash": "7e80656104127954d90a2dbdcf717b6444f4a45808443146f82c6a73b56687e8",
+        "bytes": 1477
+      },
+      {
+        "path": "tests/test_smoke.py",
+        "hash": "d9d5359fc78bfe3cba7e4de604a930f7b44c604e0d8ca0e0f69a670c2d1bbc47",
+        "bytes": 835
+      }
+    ],
+    "file_count": 51,
+    "hash": "e1adc0a86c0cfc1f85bb97b11e674667a6b62ca360511bb878cd4964a6287887",
+    "created_at": 1798688392.964931,
+    "node_id": "N9",
+    "node_name": "T5 「身份认证与角色权限」接口实现",
+    "task_id": "T5",
+    "task_kind": "implementation",
+    "executor": "tool",
+    "mode": "llm"
+  }
+}

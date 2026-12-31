@@ -1,0 +1,125 @@
+[
+  {
+    "id": "audit_e89c9585b041",
+    "action": "schedule.create",
+    "actorId": "admin1",
+    "actorRole": "admin",
+    "targetType": "schedule",
+    "targetId": "sch-3dbe2569735b",
+    "detail": {
+      "id": "sch-3dbe2569735b",
+      "doctorId": "d1",
+      "departmentId": "dept1",
+      "date": "2030-03-05",
+      "startTime": "09:00",
+      "endTime": "09:30",
+      "capacity": 1,
+      "bookedCount": 0,
+      "createdAt": "2030-03-05T08:00:00+08:00"
+    },
+    "createdAt": "2030-03-05T08:00:00+08:00"
+  },
+  {
+    "id": "audit_d5b95404b2e0",
+    "action": "schedule.create",
+    "actorId": "admin1",
+    "actorRole": "admin",
+    "targetType": "schedule",
+    "targetId": "sch-c1b4fae6904b",
+    "detail": {
+      "id": "sch-c1b4fae6904b",
+      "doctorId": "d2",
+      "departmentId": "dept2",
+      "date": "2030-03-05",
+      "startTime": "09:15",
+      "endTime": "09:45",
+      "capacity": 1,
+      "bookedCount": 0,
+      "createdAt": "2030-03-05T08:00:00+08:00"
+    },
+    "createdAt": "2030-03-05T08:00:00+08:00"
+  },
+  {
+    "id": "log_9926091eed1e",
+    "action": "appointment.create",
+    "actorId": "u-patient-1",
+    "actorRole": "patient",
+    "targetId": "appt_fb6a2a5ae3cb",
+    "detail": {
+      "scheduleId": "sch-3dbe2569735b",
+      "doctorId": "d1"
+    },
+    "createdAt": "2030-03-05T08:00:00+08:00"
+  },
+  {
+    "id": "log-4",
+    "action": "waitlist.join",
+    "actorId": "u-patient-2",
+    "actorRole": "patient",
+    "detail": {
+      "waitlistId": "w-1",
+      "scheduleId": "sch-3dbe2569735b",
+      "position": 1
+    },
+    "createdAt": "2030-03-05T08:00:00+08:00"
+  },
+  {
+    "id": "log_58fa4e34a1f5",
+    "action": "appointment.create",
+    "actorId": "u-patient-2",
+    "actorRole": "patient",
+    "targetId": "appt_7b5f770344f1",
+    "detail": {
+      "scheduleId": "sch-c1b4fae6904b",
+      "doctorId": "d2"
+    },
+    "createdAt": "2030-03-05T08:00:00+08:00"
+  },
+  {
+    "id": "log-6",
+    "action": "waitlist.join",
+    "actorId": "u-patient-3",
+    "actorRole": "patient",
+    "detail": {
+      "waitlistId": "w-2",
+      "scheduleId": "sch-3dbe2569735b",
+      "position": 2
+    },
+    "createdAt": "2030-03-05T08:00:00+08:00"
+  },
+  {
+    "id": "log_86e3a491bc9c",
+    "action": "appointment.cancel",
+    "actorId": "u-patient-1",
+    "actorRole": "patient",
+    "targetId": "appt_fb6a2a5ae3cb",
+    "detail": {
+      "scheduleId": "sch-3dbe2569735b",
+      "patientId": "u-patient-1"
+    },
+    "createdAt": "2030-03-05T08:00:00+08:00"
+  },
+  {
+    "id": "log-8",
+    "action": "waitlist.promote",
+    "actorId": "u-patient-3",
+    "actorRole": "patient",
+    "detail": {
+      "waitlistId": "w-2",
+      "scheduleId": "sch-3dbe2569735b",
+      "appointmentId": "a-1"
+    },
+    "createdAt": "2030-03-05T08:00:00+08:00"
+  },
+  {
+    "id": "log-0d92198bc130432291da94c475fd8382",
+    "action": "appointment.complete",
+    "actorId": "d1",
+    "actorRole": "doctor",
+    "targetId": "a-1",
+    "detail": {
+      "note": "演示病例，已完成问诊"
+    },
+    "createdAt": "2030-03-05T08:00:00+08:00"
+  }
+]
