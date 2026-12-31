@@ -1,0 +1,30 @@
+{
+  "artifact": "test-v1",
+  "run_id": "RUN-20261231-BCEF",
+  "node_id": "N57",
+  "attempt": 8,
+  "summary": {
+    "passed": 0,
+    "failed": 0,
+    "skipped": 0,
+    "collect_errors": 0
+  },
+  "cases": [],
+  "coverage": [],
+  "uncovered_acceptance": [],
+  "manual_pending": [],
+  "command": "C:\\Users\\21860\\Doubao\\chats\\2026-12-07\\new-chat-1\\rj-Teamwork\\autflow-fixed\\data\\workspaces\\RUN-20261231-BCEF\\.venv\\Scripts\\python.exe -m pytest -q",
+  "output_tail": "...............F.......FFF......EEEEE",
+  "runtime_verified": true,
+  "execution": {
+    "kind": "real",
+    "runner": "pytest",
+    "real_tests": true,
+    "runtime_verified": true,
+    "mock": false,
+    "demo": false,
+    "executed_cases": 0
+  },
+  "error_code": "E-REVIEW",
+  "failure_signature": "...............F.......FFF......EEEEE"
+}

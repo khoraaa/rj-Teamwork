@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>校园二手商品竞价交易平台</title>
+  <style>
+    :root { --primary: #2f6fed; --ink: #1f2329; --muted: #6b7280; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; display: grid; place-items: center;
+      background: linear-gradient(135deg, #eef4ff 0%, #ffffff 60%);
+      font-family: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      color: var(--ink);
+    }
+    .card {
+      width: min(460px, 92vw); background: #fff; border-radius: 16px;
+      padding: 36px 34px; box-shadow: 0 12px 40px rgba(31, 35, 41, .08);
+    }
+    h1 { font-size: 21px; margin: 0 0 6px; text-align: center; }
+    .sub { color: var(--muted); font-size: 13px; line-height: 1.7; margin: 0 0 22px; text-align: center; }
+    label { display: block; font-size: 13px; color: var(--muted); margin: 12px 0 6px; }
+    input {
+      width: 100%; padding: 10px 12px; border: 1px solid #d7dbe3; border-radius: 8px;
+      font-size: 14px; outline: none;
+    }
+    input:focus { border-color: var(--primary); }
+    .btn {
+      width: 100%; margin-top: 20px; background: var(--primary); color: #fff; border: 0;
+      padding: 11px 0; border-radius: 8px; font-size: 15px; cursor: pointer;
+    }
+    .btn:hover { filter: brightness(1.05); }
+    .btn[disabled] { opacity: .6; cursor: not-allowed; }
+    .msg { margin-top: 14px; font-size: 13px; min-height: 18px; text-align: center; }
+    .msg.err { color: #d93025; }
+    .msg.ok { color: #1a7f37; }
+    .links { margin-top: 18px; display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+    .links a { font-size: 13px; color: var(--primary); text-decoration: none; }
+    .meta { margin-top: 16px; font-size: 12px; color: #9aa3af; text-align: center; line-height: 1.7; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <h1>校园二手商品竞价交易平台</h1>
+    <p class="sub">学生发布闲置、管理员审核、竞价拍卖、订单支付、评价与争议处理一站式闭环。</p>
+
+    <form id="login-form" autocomplete="off">
+      <label for="username">用户名</label>
+      <input id="username" name="username" type="text" placeholder="student1 / admin" required />
+      <label for="password">密码</label>
+      <input id="password" name="password" type="password" placeholder="请输入密码" required />
+      <button class="btn" type="submit" id="login-btn">登录</button>
+    </form>
+
+    <div class="msg" id="msg"></div>
+
+    <div class="links">
+      <a href="/student/market">学生集市</a>
+      <a href="/student/orders">我的订单</a>
+      <a href="/admin/review">管理员工作台</a>
+    </div>
+    <div class="meta">服务运行于 127.0.0.1:3000 · 默认账号 student1 / student1pass（管理员 admin / adminpass）</div>
+  </main>
+
+  <script>
+    (function () {
+      var form = document.getElementById('login-form');
+      var msg = document.getElementById('msg');
+      var btn = document.getElementById('login-btn');
+
+      function show(text, kind) {
+        msg.textContent = text;
+        msg.className = 'msg' + (kind ? ' ' + kind : '');
+      }
+
+      form.addEventListener('submit', function (ev) {
+        ev.preventDefault();
+        var username = document.getElementById('username').value.trim();
+        var password = document.getElementById('password').value;
+        if (!username || !password) {
+          show('请输入用户名和密码', 'err');
+          return;
+        }
+        btn.disabled = true;
+        show('正在登录…', '');
+        fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({ username: username, password: password })
+        }).then(function (res) {
+          return res.json().then(function (data) { return { status: res.status, data: data }; });
+        }).then(function (r) {
+          if (r.status !== 200) {
+            var m = (r.data && r.data.error && r.data.error.message) || '登录失败，请检查账号密码';
+            show(m, 'err');
+            btn.disabled = false;
+            return;
+          }
+          var user = (r.data && r.data.user) || {};
+          var role = user.role || '';
+          show('登录成功，正在进入工作台…', 'ok');
+          window.location.href = role === 'ADMIN' ? '/admin/review' : '/student/market';
+        }).catch(function () {
+          show('网络异常，请稍后重试', 'err');
+          btn.disabled = false;
+        });
+      });
+    })();
+  </script>
+</body>
+</html>

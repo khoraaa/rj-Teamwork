@@ -1,0 +1,1199 @@
+{
+  "version": 1,
+  "modules": {
+    "m3": {
+      "title": "「商品浏览、筛选与详情」方案与接口设计",
+      "files": [
+        "docs/design-m3.md"
+      ],
+      "public_api": [
+        "src.m3.models.ItemCard",
+        "src.m3.models.ItemDetail",
+        "src.m3.models.BidRecord",
+        "src.m3.models.ItemListResponse",
+        "src.m3.models.ItemDetailResponse",
+        "src.m3.service.list_items(keyword: str | None = None, category: str | None = None, min_price_cents: int | None = None, max_price_cents: int | None = None, status: str | None = None, sort: str = 'endTimeAsc', page: int = 1, page_size: int = 12, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m3.service.get_item_detail(item_id: str, viewer_id: str | None = None, viewer_role: str | None = None, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.api.m3.handle_request(method: str, path: str, query: dict | None = None, body: dict | None = None, session: dict | None = None, data_dir: str | None = None, now: str | None = None) -> tuple[int, dict]"
+      ],
+      "endpoints": [
+        {
+          "id": "M3-GET-ITEMS",
+          "method": "GET",
+          "path": "/api/items",
+          "success_status": 200,
+          "error_statuses": [
+            400
+          ],
+          "request": {
+            "query": {
+              "keyword": {
+                "type": "string",
+                "required": false,
+                "description": "标题/描述关键词，大小写不敏感包含匹配"
+              },
+              "category": {
+                "type": "string",
+                "required": false,
+                "enum": [
+                  "BOOK",
+                  "ELECTRONICS",
+                  "DAILY",
+                  "OTHER"
+                ]
+              },
+              "minPriceCents": {
+                "type": "integer",
+                "required": false,
+                "minimum": 0
+              },
+              "maxPriceCents": {
+                "type": "integer",
+                "required": false,
+                "minimum": 0
+              },
+              "status": {
+                "type": "string",
+                "required": false,
+                "enum": [
+                  "PENDING",
+                  "BIDDING",
+                  "ENDED",
+                  "SOLD",
+                  "REJECTED"
+                ]
+              },
+              "sort": {
+                "type": "string",
+                "required": false,
+                "enum": [
+                  "endTimeAsc",
+                  "endTimeDesc",
+                  "currentPriceAsc",
+                  "currentPriceDesc",
+                  "createdAtDesc"
+                ],
+                "default": "endTimeAsc"
+              },
+              "page": {
+                "type": "integer",
+                "required": false,
+                "minimum": 1,
+                "default": 1
+              },
+              "pageSize": {
+                "type": "integer",
+                "required": false,
+                "minimum": 1,
+                "maximum": 100,
+                "default": 12
+              }
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "items": "ItemCard[]",
+              "page": "integer",
+              "pageSize": "integer",
+              "total": "integer",
+              "totalPages": "integer"
+            }
+          }
+        },
+        {
+          "id": "M3-GET-ITEM-DETAIL",
+          "method": "GET",
+          "path": "/api/items/{param}",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            404
+          ],
+          "request": {
+            "path": {
+              "param": {
+                "type": "string",
+                "required": true,
+                "description": "商品 id"
+              }
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "item": "ItemDetail",
+              "bids": "BidRecord[]",
+              "bidCount": "integer",
+              "canBid": "boolean",
+              "minNextBidCents": "integer"
+            }
+          }
+        }
+      ]
+    },
+    "m2": {
+      "title": "「商品发布与审核」方案与接口设计",
+      "files": [
+        "docs/design-m2.md"
+      ],
+      "public_api": [
+        "src.m2.models.Item",
+        "src.m2.models.Audit",
+        "src.m2.service.create_item(owner_id: str, payload: dict, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m2.service.list_items(status: str | None = None, page: int = 1, page_size: int = 50, viewer_id: str | None = None, viewer_role: str | None = None, data_dir: str | None = None) -> dict",
+        "src.m2.service.get_item(item_id: str, viewer_id: str | None = None, viewer_role: str | None = None, data_dir: str | None = None) -> dict",
+        "src.m2.service.list_admin_items(status: str | None = None, page: int = 1, page_size: int = 50, data_dir: str | None = None) -> dict",
+        "src.m2.service.approve_item(item_id: str, admin_id: str, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m2.service.reject_item(item_id: str, admin_id: str, reason: str | None, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.api.m2.handle_request(method: str, path: str, body: dict | None = None, session: dict | None = None, data_dir: str | None = None, now: str | None = None) -> tuple[int, dict]"
+      ],
+      "endpoints": [
+        {
+          "id": "EP-M2-01",
+          "method": "POST",
+          "path": "/api/items",
+          "success_status": 201,
+          "error_statuses": [
+            400,
+            401
+          ],
+          "request": {
+            "session": "Cookie 会话，必须为学生角色",
+            "body": {
+              "title": "string，必填，1-100 字符",
+              "description": "string，必填，1-2000 字符",
+              "category": "string，必填，枚举 BOOK/ELECTRONICS/DAILY/OTHER",
+              "startPriceCents": "integer，必填，正整数",
+              "minIncrementCents": "integer，必填，正整数",
+              "endTime": "string，必填，ISO 时间，必须晚于 APP_NOW"
+            }
+          },
+          "response": {
+            "status": 201,
+            "body": "Item 实体（含 id、ownerId、title、description、category、startPriceCents、minIncrementCents、endTime、status=PENDING、rejectReason=null、createdAt、updatedAt）"
+          }
+        },
+        {
+          "id": "EP-M2-02",
+          "method": "GET",
+          "path": "/api/items",
+          "success_status": 200,
+          "error_statuses": [
+            400
+          ],
+          "request": {
+            "query": {
+              "status": "可选，枚举 PENDING/BIDDING/CLOSED/REJECTED/ALL；ALL 表示当前用户可见范围的全部状态",
+              "page": "可选，默认 1",
+              "pageSize": "可选，默认 50"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": "dict：{items: Item[], page: int, pageSize: int, total: int}"
+          }
+        },
+        {
+          "id": "EP-M2-03",
+          "method": "GET",
+          "path": "/api/items/{param}",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            404
+          ],
+          "request": {
+            "path": {
+              "param": "商品 id"
+            },
+            "session": "Cookie 会话"
+          },
+          "response": {
+            "status": 200,
+            "body": "Item 实体；普通学生访问他人 PENDING/REJECTED 商品返回 404 且不泄露标题等字段"
+          }
+        },
+        {
+          "id": "EP-M2-04",
+          "method": "GET",
+          "path": "/api/admin/items",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            403
+          ],
+          "request": {
+            "query": {
+              "status": "可选，枚举 PENDING/BIDDING/CLOSED/REJECTED/ALL",
+              "page": "可选，默认 1",
+              "pageSize": "可选，默认 50"
+            },
+            "session": "Cookie 会话，必须为管理员角色"
+          },
+          "response": {
+            "status": 200,
+            "body": "dict：{items: Item[], page: int, pageSize: int, total: int}"
+          }
+        },
+        {
+          "id": "EP-M2-05",
+          "method": "POST",
+          "path": "/api/admin/items/{param}/approve",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            403,
+            409
+          ],
+          "request": {
+            "path": {
+              "param": "商品 id"
+            },
+            "session": "Cookie 会话，必须为管理员角色"
+          },
+          "response": {
+            "status": 200,
+            "body": "Item 实体，status=BIDDING"
+          }
+        },
+        {
+          "id": "EP-M2-06",
+          "method": "POST",
+          "path": "/api/admin/items/{param}/reject",
+          "success_status": 200,
+          "error_statuses": [
+            400,
+            401,
+            403
+          ],
+          "request": {
+            "path": {
+              "param": "商品 id"
+            },
+            "session": "Cookie 会话，必须为管理员角色",
+            "body": {
+              "reason": "string，必填，非空"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": "Item 实体，status=REJECTED，rejectReason 非空"
+          }
+        }
+      ]
+    },
+    "m4": {
+      "title": "「竞价出价与并发控制」方案与接口设计",
+      "files": [
+        "docs/design-m4.md"
+      ],
+      "public_api": [
+        "src.m4.models.Bid",
+        "src.m4.models.Item",
+        "src.m4.models.BidListResponse",
+        "src.m4.models.BidCreateResponse",
+        "src.m4.service.list_bids(item_id: str, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m4.service.place_bid(item_id: str, bidder_id: str, amount_cents: int, data_dir: str | None = None, now: str | None = None) -> dict"
+      ],
+      "endpoints": [
+        {
+          "id": "M4-GET-BIDS",
+          "method": "GET",
+          "path": "/api/items/{param}/bids",
+          "success_status": 200,
+          "error_statuses": [
+            401
+          ],
+          "request": {
+            "path": {
+              "param": "string，商品 id，必填"
+            },
+            "query": {},
+            "body": null
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "itemId": "string",
+              "bids": "Bid[]，按 amountCents 升序、createdAt 升序排列"
+            }
+          }
+        },
+        {
+          "id": "M4-POST-BIDS",
+          "method": "POST",
+          "path": "/api/items/{param}/bids",
+          "success_status": 201,
+          "error_statuses": [
+            401,
+            403,
+            409
+          ],
+          "request": {
+            "path": {
+              "param": "string，商品 id，必填"
+            },
+            "body": {
+              "amountCents": "integer，必填，正整数，单位分"
+            }
+          },
+          "response": {
+            "status": 201,
+            "body": {
+              "bid": "Bid",
+              "item": "Item"
+            }
+          }
+        }
+      ]
+    },
+    "m5": {
+      "title": "「拍卖延时与到期扫描」方案与接口设计",
+      "files": [
+        "docs/design-m5.md"
+      ],
+      "public_api": [
+        "src.m5.models.Item",
+        "src.m5.models.Bid",
+        "src.m5.models.Extension",
+        "src.m5.models.AuctionScan",
+        "src.m5.models.Audit",
+        "src.m5.service.list_extensions(item_id: str, data_dir: str | None = None) -> dict",
+        "src.m5.service.extend_auction_if_needed(item_id: str, bid_id: str, now: str | None = None, data_dir: str | None = None) -> dict",
+        "src.m5.service.scan_expired_auctions(now: str | None = None, data_dir: str | None = None) -> dict",
+        "src.m5.service.handle_request(method: str, path: str, query: dict | None = None, body: dict | None = None, session: dict | None = None, data_dir: str | None = None, now: str | None = None) -> tuple[int, dict]"
+      ],
+      "endpoints": [
+        {
+          "id": "EP-M5-01",
+          "method": "GET",
+          "path": "/api/items/{param}/extensions",
+          "success_status": 200,
+          "error_statuses": [
+            401
+          ],
+          "request": {
+            "path_params": {
+              "param": {
+                "type": "string",
+                "required": true,
+                "description": "商品 ID"
+              }
+            },
+            "query": {},
+            "body": null
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "itemId": "string",
+              "extensions": [
+                {
+                  "id": "string",
+                  "itemId": "string",
+                  "bidId": "string",
+                  "previousEndTime": "string",
+                  "newEndTime": "string",
+                  "extendedSeconds": "integer",
+                  "createdAt": "string"
+                }
+              ],
+              "total": "integer"
+            }
+          }
+        },
+        {
+          "id": "EP-M5-02",
+          "method": "POST",
+          "path": "/api/admin/auctions/scan",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            403
+          ],
+          "request": {
+            "path_params": {},
+            "query": {},
+            "body": null
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "scanId": "string",
+              "scannedAt": "string",
+              "scannedCount": "integer",
+              "closedCount": "integer",
+              "unchangedCount": "integer",
+              "results": [
+                {
+                  "itemId": "string",
+                  "status": "string",
+                  "winnerId": "string|null",
+                  "winningBidId": "string|null",
+                  "winningPriceCents": "integer|null",
+                  "changed": "boolean"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "m6": {
+      "title": "「订单与模拟支付」方案与接口设计",
+      "files": [
+        "docs/design-m6.md"
+      ],
+      "public_api": [
+        "src.m6.models.Order",
+        "src.m6.models.OrderListResponse",
+        "src.m6.models.OrderCreateRequest",
+        "src.m6.models.OrderPayRequest",
+        "src.m6.service.list_orders(user_id: str, status: str | None = None, page: int = 1, page_size: int = 20, data_dir: str | None = None) -> dict",
+        "src.m6.service.create_order(user_id: str, item_id: str, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m6.service.get_order(user_id: str, order_id: str, data_dir: str | None = None) -> dict",
+        "src.m6.service.pay_order(user_id: str, order_id: str, payment_method: str = \"SIMULATED\", data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m6.service.cancel_expired_orders(data_dir: str | None = None, now: str | None = None) -> dict"
+      ],
+      "endpoints": [
+        {
+          "id": "EP-M6-01",
+          "method": "GET",
+          "path": "/api/orders",
+          "success_status": 200,
+          "error_statuses": [
+            401
+          ],
+          "request": {
+            "query": {
+              "status": "可选，订单状态筛选，枚举 PENDING_PAYMENT/PAID/CANCELLED/REFUNDED/COMPLETED",
+              "page": "可选，正整数，默认 1",
+              "pageSize": "可选，正整数，默认 20，最大 100"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "items": "Order[]，当前登录学生作为买家的订单列表，按 createdAt 倒序",
+              "total": "integer，满足筛选条件的订单总数",
+              "page": "integer，当前页码",
+              "pageSize": "integer，每页数量"
+            }
+          }
+        },
+        {
+          "id": "EP-M6-02",
+          "method": "POST",
+          "path": "/api/orders",
+          "success_status": 201,
+          "error_statuses": [
+            401,
+            403,
+            409
+          ],
+          "request": {
+            "body": {
+              "itemId": "string，必填，已关闭且存在中标者的商品 ID"
+            }
+          },
+          "response": {
+            "status": 201,
+            "body": {
+              "id": "string，订单 ID",
+              "itemId": "string，商品 ID",
+              "buyerId": "string，中标者用户 ID",
+              "sellerId": "string，卖家用户 ID",
+              "amountCents": "integer，成交价，等于商品最高出价金额",
+              "status": "string，固定为 PENDING_PAYMENT",
+              "paymentDeadline": "string，ISO 8601 时间，等于创建时 APP_NOW + 24 小时",
+              "createdAt": "string，ISO 8601 时间",
+              "paidAt": "string|null，未支付时为 null"
+            }
+          }
+        },
+        {
+          "id": "EP-M6-03",
+          "method": "GET",
+          "path": "/api/orders/{param}",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            404
+          ],
+          "request": {
+            "path": {
+              "param": "string，订单 ID"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "id": "string，订单 ID",
+              "itemId": "string，商品 ID",
+              "buyerId": "string，中标者用户 ID",
+              "sellerId": "string，卖家用户 ID",
+              "amountCents": "integer，成交价",
+              "status": "string，订单状态",
+              "paymentDeadline": "string，ISO 8601 时间",
+              "createdAt": "string，ISO 8601 时间",
+              "paidAt": "string|null，支付时间"
+            }
+          }
+        },
+        {
+          "id": "EP-M6-04",
+          "method": "POST",
+          "path": "/api/orders/{param}/pay",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            403,
+            409
+          ],
+          "request": {
+            "path": {
+              "param": "string，订单 ID"
+            },
+            "body": {
+              "paymentMethod": "可选，string，模拟支付方式，默认 SIMULATED"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "id": "string，订单 ID",
+              "itemId": "string，商品 ID",
+              "buyerId": "string，中标者用户 ID",
+              "sellerId": "string，卖家用户 ID",
+              "amountCents": "integer，成交价",
+              "status": "string，固定为 PAID",
+              "paymentDeadline": "string，ISO 8601 时间",
+              "createdAt": "string，ISO 8601 时间",
+              "paidAt": "string，ISO 8601 时间，等于支付时 APP_NOW"
+            }
+          }
+        }
+      ]
+    },
+    "m9": {
+      "title": "「前端界面与交互规范」方案与接口设计",
+      "files": [
+        "docs/design-m9.md"
+      ],
+      "public_api": [],
+      "endpoints": []
+    },
+    "m1": {
+      "title": "「身份认证与角色隔离」方案与接口设计",
+      "files": [
+        "docs/design-m1.md"
+      ],
+      "public_api": [
+        "src.m1.models.User",
+        "src.m1.models.Session",
+        "src.m1.models.Item",
+        "src.m1.models.Bid",
+        "src.m1.models.Extension",
+        "src.m1.models.Order",
+        "src.m1.models.Review",
+        "src.m1.models.Dispute",
+        "src.m1.models.Audit",
+        "src.m1.models.AuctionScan",
+        "src.m1.models.AdminStats",
+        "src.m1.service.login(username: str, password: str, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m1.service.logout(session_id: str | None, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m1.service.get_me(session_id: str | None, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m1.service.list_items(keyword: str | None = None, category: str | None = None, min_price_cents: int | None = None, max_price_cents: int | None = None, status: str | None = None, sort: str | None = None, page: int = 1, page_size: int = 12, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m1.service.create_item(session_id: str | None, payload: dict, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m1.service.get_item(session_id: str | None, item_id: str, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m1.service.list_item_bids(session_id: str | None, item_id: str, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m1.service.create_bid(session_id: str | None, item_id: str, payload: dict, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m1.service.list_item_extensions(session_id: str | None, item_id: str, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m1.service.list_student_items(session_id: str | None, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m1.service.list_orders(session_id: str | None, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m1.service.create_order(session_id: str | None, payload: dict, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m1.service.get_order(session_id: str | None, order_id: str, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m1.service.pay_order(session_id: str | None, order_id: str, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m1.service.create_review(session_id: str | None, order_id: str, payload: dict, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m1.service.create_dispute(session_id: str | None, order_id: str, payload: dict, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m1.service.list_admin_items(session_id: str | None, status: str | None = None, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m1.service.approve_item(session_id: str | None, item_id: str, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m1.service.reject_item(session_id: str | None, item_id: str, payload: dict, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m1.service.scan_auctions(session_id: str | None, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m1.service.list_admin_disputes(session_id: str | None, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m1.service.get_admin_dispute(session_id: str | None, dispute_id: str, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m1.service.resolve_dispute(session_id: str | None, dispute_id: str, payload: dict, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m1.service.get_admin_stats(session_id: str | None, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m1.service.list_admin_audits(session_id: str | None, actor_id: str | None = None, action: str | None = None, from_time: str | None = None, to_time: str | None = None, page: int = 1, page_size: int = 20, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.api.m1.handle_request(method: str, path: str, query: dict | None = None, body: dict | None = None, session_id: str | None = None, data_dir: str | None = None, now: str | None = None) -> tuple[int, dict]"
+      ],
+      "endpoints": [
+        {
+          "id": "auth_login",
+          "method": "POST",
+          "path": "/api/auth/login",
+          "success_status": 200,
+          "error_statuses": [
+            400
+          ],
+          "request": {
+            "body": {
+              "username": "string，必填，1-50 字符",
+              "password": "string，必填，1-100 字符"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "user": "User（字段集合与实体 User 完全一致）",
+              "role": "string，枚举 STUDENT/ADMIN，与 user.role 相同",
+              "redirectTo": "string，STUDENT 为 /student/market，ADMIN 为 /admin/review"
+            }
+          }
+        },
+        {
+          "id": "auth_logout",
+          "method": "POST",
+          "path": "/api/auth/logout",
+          "success_status": 200,
+          "error_statuses": [
+            401
+          ],
+          "request": {
+            "body": {}
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "ok": "boolean，固定 true"
+            }
+          }
+        },
+        {
+          "id": "me_get",
+          "method": "GET",
+          "path": "/api/me",
+          "success_status": 200,
+          "error_statuses": [
+            401
+          ],
+          "request": {
+            "query": {}
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "user": "User（字段集合与实体 User 完全一致）",
+              "role": "string，枚举 STUDENT/ADMIN",
+              "redirectTo": "string，STUDENT 为 /student/market，ADMIN 为 /admin/review"
+            }
+          }
+        },
+        {
+          "id": "items_list",
+          "method": "GET",
+          "path": "/api/items",
+          "success_status": 200,
+          "error_statuses": [
+            400
+          ],
+          "request": {
+            "query": {
+              "keyword": "string，可选",
+              "category": "string，可选，枚举 BOOK/ELECTRONICS/DAILY/OTHER",
+              "minPriceCents": "integer，可选，>=0",
+              "maxPriceCents": "integer，可选，>=0",
+              "status": "string，可选，枚举 PENDING/BIDDING/ENDED/REJECTED/SOLD",
+              "sort": "string，可选，枚举 newest/endingSoon/priceAsc/priceDesc",
+              "page": "integer，可选，>=1，默认 1",
+              "pageSize": "integer，可选，1-100，默认 12"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "items": "Item[]（字段集合与实体 Item 完全一致）",
+              "total": "integer",
+              "page": "integer",
+              "pageSize": "integer"
+            }
+          }
+        },
+        {
+          "id": "items_create",
+          "method": "POST",
+          "path": "/api/items",
+          "success_status": 201,
+          "error_statuses": [
+            400,
+            401
+          ],
+          "request": {
+            "body": {
+              "title": "string，必填，1-100 字符",
+              "description": "string，必填，1-2000 字符",
+              "category": "string，必填，枚举 BOOK/ELECTRONICS/DAILY/OTHER",
+              "startPriceCents": "integer，必填，正整数",
+              "minIncrementCents": "integer，必填，正整数",
+              "endTime": "string，必填，ISO-8601 时间，必须晚于 APP_NOW"
+            }
+          },
+          "response": {
+            "status": 201,
+            "body": {
+              "item": "Item（字段集合与实体 Item 完全一致）"
+            }
+          }
+        },
+        {
+          "id": "items_detail",
+          "method": "GET",
+          "path": "/api/items/{param}",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            404
+          ],
+          "request": {
+            "path": {
+              "param": "string，商品 id"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "item": "Item（字段集合与实体 Item 完全一致）"
+            }
+          }
+        },
+        {
+          "id": "item_bids_list",
+          "method": "GET",
+          "path": "/api/items/{param}/bids",
+          "success_status": 200,
+          "error_statuses": [
+            401
+          ],
+          "request": {
+            "path": {
+              "param": "string，商品 id"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "bids": "Bid[]（字段集合与实体 Bid 完全一致）"
+            }
+          }
+        },
+        {
+          "id": "item_bids_create",
+          "method": "POST",
+          "path": "/api/items/{param}/bids",
+          "success_status": 201,
+          "error_statuses": [
+            401,
+            403,
+            409
+          ],
+          "request": {
+            "path": {
+              "param": "string，商品 id"
+            },
+            "body": {
+              "amountCents": "integer，必填，正整数"
+            }
+          },
+          "response": {
+            "status": 201,
+            "body": {
+              "bid": "Bid（字段集合与实体 Bid 完全一致）"
+            }
+          }
+        },
+        {
+          "id": "item_extensions_list",
+          "method": "GET",
+          "path": "/api/items/{param}/extensions",
+          "success_status": 200,
+          "error_statuses": [
+            401
+          ],
+          "request": {
+            "path": {
+              "param": "string，商品 id"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "extensions": "Extension[]（字段集合与实体 Extension 完全一致）"
+            }
+          }
+        },
+        {
+          "id": "student_items_list",
+          "method": "GET",
+          "path": "/api/student/items",
+          "success_status": 200,
+          "error_statuses": [
+            401
+          ],
+          "request": {
+            "query": {}
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "items": "Item[]（字段集合与实体 Item 完全一致）"
+            }
+          }
+        },
+        {
+          "id": "orders_list",
+          "method": "GET",
+          "path": "/api/orders",
+          "success_status": 200,
+          "error_statuses": [
+            401
+          ],
+          "request": {
+            "query": {}
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "orders": "Order[]（字段集合与实体 Order 完全一致）"
+            }
+          }
+        },
+        {
+          "id": "orders_create",
+          "method": "POST",
+          "path": "/api/orders",
+          "success_status": 201,
+          "error_statuses": [
+            401,
+            403,
+            409
+          ],
+          "request": {
+            "body": {
+              "itemId": "string，必填，商品 id"
+            }
+          },
+          "response": {
+            "status": 201,
+            "body": {
+              "order": "Order（字段集合与实体 Order 完全一致）"
+            }
+          }
+        },
+        {
+          "id": "orders_detail",
+          "method": "GET",
+          "path": "/api/orders/{param}",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            404
+          ],
+          "request": {
+            "path": {
+              "param": "string，订单 id"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "order": "Order（字段集合与实体 Order 完全一致）"
+            }
+          }
+        },
+        {
+          "id": "orders_pay",
+          "method": "POST",
+          "path": "/api/orders/{param}/pay",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            403,
+            409
+          ],
+          "request": {
+            "path": {
+              "param": "string，订单 id"
+            },
+            "body": {}
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "order": "Order（字段集合与实体 Order 完全一致）"
+            }
+          }
+        },
+        {
+          "id": "orders_review_create",
+          "method": "POST",
+          "path": "/api/orders/{param}/reviews",
+          "success_status": 201,
+          "error_statuses": [
+            400,
+            401,
+            403,
+            409
+          ],
+          "request": {
+            "path": {
+              "param": "string，订单 id"
+            },
+            "body": {
+              "rating": "integer，必填，1-5",
+              "content": "string，必填，1-500 字符"
+            }
+          },
+          "response": {
+            "status": 201,
+            "body": {
+              "review": "Review（字段集合与实体 Review 完全一致）"
+            }
+          }
+        },
+        {
+          "id": "orders_dispute_create",
+          "method": "POST",
+          "path": "/api/orders/{param}/disputes",
+          "success_status": 201,
+          "error_statuses": [
+            401,
+            403,
+            409
+          ],
+          "request": {
+            "path": {
+              "param": "string，订单 id"
+            },
+            "body": {
+              "reason": "string，必填，1-500 字符"
+            }
+          },
+          "response": {
+            "status": 201,
+            "body": {
+              "dispute": "Dispute（字段集合与实体 Dispute 完全一致）"
+            }
+          }
+        },
+        {
+          "id": "admin_items_list",
+          "method": "GET",
+          "path": "/api/admin/items",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            403
+          ],
+          "request": {
+            "query": {
+              "status": "string，可选，枚举 PENDING/BIDDING/ENDED/REJECTED/SOLD"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "items": "Item[]（字段集合与实体 Item 完全一致）"
+            }
+          }
+        },
+        {
+          "id": "admin_item_approve",
+          "method": "POST",
+          "path": "/api/admin/items/{param}/approve",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            403,
+            409
+          ],
+          "request": {
+            "path": {
+              "param": "string，商品 id"
+            },
+            "body": {}
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "item": "Item（字段集合与实体 Item 完全一致）"
+            }
+          }
+        },
+        {
+          "id": "admin_item_reject",
+          "method": "POST",
+          "path": "/api/admin/items/{param}/reject",
+          "success_status": 200,
+          "error_statuses": [
+            400,
+            401,
+            403
+          ],
+          "request": {
+            "path": {
+              "param": "string，商品 id"
+            },
+            "body": {
+              "reason": "string，必填，1-500 字符"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "item": "Item（字段集合与实体 Item 完全一致）"
+            }
+          }
+        },
+        {
+          "id": "admin_auctions_scan",
+          "method": "POST",
+          "path": "/api/admin/auctions/scan",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            403
+          ],
+          "request": {
+            "body": {}
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "scan": "AuctionScan（字段集合与实体 AuctionScan 完全一致）"
+            }
+          }
+        },
+        {
+          "id": "admin_disputes_list",
+          "method": "GET",
+          "path": "/api/admin/disputes",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            403
+          ],
+          "request": {
+            "query": {}
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "disputes": "Dispute[]（字段集合与实体 Dispute 完全一致）"
+            }
+          }
+        },
+        {
+          "id": "admin_disputes_detail",
+          "method": "GET",
+          "path": "/api/admin/disputes/{param}",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            403
+          ],
+          "request": {
+            "path": {
+              "param": "string，争议 id"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "dispute": "Dispute（字段集合与实体 Dispute 完全一致）"
+            }
+          }
+        },
+        {
+          "id": "admin_disputes_resolve",
+          "method": "POST",
+          "path": "/api/admin/disputes/{param}/resolve",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            403,
+            409
+          ],
+          "request": {
+            "path": {
+              "param": "string，争议 id"
+            },
+            "body": {
+              "resolution": "string，必填，枚举 REFUND/RELEASE/REJECT",
+              "note": "string，可选，0-500 字符"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "dispute": "Dispute（字段集合与实体 Dispute 完全一致）"
+            }
+          }
+        },
+        {
+          "id": "admin_stats_get",
+          "method": "GET",
+          "path": "/api/admin/stats",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            403
+          ],
+          "request": {
+            "query": {}
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "userCount": "integer",
+              "itemStatusDistribution": "object，键为商品状态，值为 integer",
+              "orderStatusDistribution": "object，键为订单状态，值为 integer",
+              "openDisputeCount": "integer",
+              "activeAuctionCount": "integer"
+            }
+          }
+        },
+        {
+          "id": "admin_audits_list",
+          "method": "GET",
+          "path": "/api/admin/audits",
+          "success_status": 200,
+          "error_statuses": [
+            400,
+            401,
+            403
+          ],
+          "request": {
+            "query": {
+              "actorId": "string，可选",
+              "action": "string，可选",
+              "from": "string，可选，ISO-8601 时间",
+              "to": "string，可选，ISO-8601 时间",
+              "page": "integer，可选，>=1，默认 1",
+              "pageSize": "integer，可选，1-100，默认 20"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "audits": "Audit[]（字段集合与实体 Audit 完全一致）",
+              "total": "integer",
+              "page": "integer",
+              "pageSize": "integer"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

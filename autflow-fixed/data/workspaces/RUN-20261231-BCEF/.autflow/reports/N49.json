@@ -1,0 +1,399 @@
+{
+  "summary": {
+    "passed": 1,
+    "failed": 0,
+    "skipped": 0,
+    "collect_errors": 0
+  },
+  "cases": [
+    {
+      "id": "tests.test_m8_ac1::test_ac1_case",
+      "case_id": "test_ac1_case",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    }
+  ],
+  "coverage": [
+    {
+      "acceptance_id": "AC-1",
+      "status": "covered",
+      "case_id": "test_ac1_case"
+    }
+  ],
+  "uncovered_acceptance": [],
+  "manual_pending": [],
+  "command": "'C:\\Users\\21860\\Doubao\\chats\\2026-12-07\\new-chat-1\\rj-Teamwork\\autflow-fixed\\data\\workspaces\\RUN-20261231-BCEF\\.venv\\Scripts\\python.exe' -m pytest -q -rA '--junitxml=C:\\Users\\21860\\Doubao\\chats\\2026-12-07\\new-chat-1\\rj-Teamwork\\autflow-fixed\\data\\workspaces\\RUN-20261231-BCEF\\.autflow\\test_exec\\exec-q56p8dpo\\.autflow\\junit-N49.xml' tests/test_m8_ac1.py::test_ac1_case",
+  "exit_code": 0,
+  "duration_ms": 1038,
+  "timeout": 60,
+  "runner": "pytest",
+  "env": {
+    "venv": "C:\\Users\\21860\\Doubao\\chats\\2026-12-07\\new-chat-1\\rj-Teamwork\\autflow-fixed\\data\\workspaces\\RUN-20261231-BCEF\\.venv\\Scripts\\python.exe",
+    "created": false,
+    "installed": [],
+    "requirements": "",
+    "template": "C:\\Users\\21860\\.autflow-venv\\3.13"
+  },
+  "selected_tests": [
+    "tests/test_m8_ac1.py::test_ac1_case"
+  ],
+  "output_tail": ".                                                                        [100%]\n=================================== PASSES ====================================\n=========================== short test summary info ===========================\nPASSED tests/test_m8_ac1.py::test_ac1_case\n1 passed in 0.24s",
+  "execution": {
+    "kind": "real",
+    "runner": "pytest",
+    "mock": false,
+    "demo": false,
+    "real_tests": true,
+    "runtime_verified": true,
+    "executed_cases": 1
+  },
+  "runtime_verified": true,
+  "mock": false,
+  "demo": false,
+  "candidate": {
+    "id": "N48-att33",
+    "kind": "workspace-snapshot",
+    "root": ".autflow/code-candidates/N48-att33",
+    "root_abs": "C:\\Users\\21860\\Doubao\\chats\\2026-12-07\\new-chat-1\\rj-Teamwork\\autflow-fixed\\data\\workspaces\\RUN-20261231-BCEF\\.autflow\\code-candidates\\N48-att33",
+    "files": [
+      {
+        "path": "requirements.txt",
+        "hash": "8004a972c3d5c274d8c808e8d8afe03b9aca8af8eebf3df4298f114d8008b754",
+        "bytes": 7
+      },
+      {
+        "path": "test_report.json",
+        "hash": "d7ef83ecd78b29d2ed2c615902e944e183b92301d4a14c423aeea2ecb3e2f3b7",
+        "bytes": 3440
+      },
+      {
+        "path": ".pytest_cache/.gitignore",
+        "hash": "3ed731b65d06150c138e2dadb0be0697550888a6b47eb8c45ecc9adba8b8e9bd",
+        "bytes": 37
+      },
+      {
+        "path": ".pytest_cache/CACHEDIR.TAG",
+        "hash": "37dc88ef9a0abeddbe81053a6dd8fdfb13afb613045ea1eb4a5c815a74a3bde4",
+        "bytes": 191
+      },
+      {
+        "path": ".pytest_cache/README.md",
+        "hash": "73fd6fccdd802c419a6b2d983d6c3173b7da97558ac4b589edec2dfe443db9ad",
+        "bytes": 302
+      },
+      {
+        "path": ".pytest_cache/v/cache/lastfailed",
+        "hash": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        "bytes": 2
+      },
+      {
+        "path": ".pytest_cache/v/cache/nodeids",
+        "hash": "86f9302f32d540e01c867f676952356f2045ca4b83f808fa86f57c55f6a09788",
+        "bytes": 5360
+      },
+      {
+        "path": "data/db.json",
+        "hash": "c04efd6ea160c1b8b70705416a2e64f6aa79b99d3d2460c42ad8bf6e844408d4",
+        "bytes": 3588
+      },
+      {
+        "path": "docs/design-m1.md",
+        "hash": "7471acdcb37b0ab7bd22de823baa46afb29d28ac4afc5ff7be5428e9666f694e",
+        "bytes": 25115
+      },
+      {
+        "path": "docs/design-m2.md",
+        "hash": "cbf23c25d687af662a455737ea47f862c44323c7c51659ba8dbbd5fa01c0779e",
+        "bytes": 8655
+      },
+      {
+        "path": "docs/design-m3.md",
+        "hash": "104d9e74695b94b63a29ea73930bf507c4566ccadbc739c3eea62d03e6249ca5",
+        "bytes": 7414
+      },
+      {
+        "path": "docs/design-m4.md",
+        "hash": "dccab5fdf8b7b3458489f74d15f3a29f0fcfa91f362c51cce0137ed365f59baa",
+        "bytes": 7935
+      },
+      {
+        "path": "docs/design-m5.md",
+        "hash": "3a1e794b58fcfe652e48dd0198eda5f27c3203b2cf3b2626b8a70c1de91ac098",
+        "bytes": 7011
+      },
+      {
+        "path": "docs/design-m6.md",
+        "hash": "96efa29203f09bca304ea673ddf0f20e54ebdb002f29ca9bfc33af71b3b10184",
+        "bytes": 7667
+      },
+      {
+        "path": "docs/design-m7.md",
+        "hash": "7738c6c06c0ad3d1fb95885635b0e4a88d12ad55aa7016efe2c0d40f1dece03f",
+        "bytes": 7898
+      },
+      {
+        "path": "docs/design-m9.md",
+        "hash": "26e9c656b06204818c4cc6e2ce724b53da0343bdb796d890e49ccc44c7893059",
+        "bytes": 7431
+      },
+      {
+        "path": "src/__init__.py",
+        "hash": "4bd7d57235c549dc94996af0a91ddb349b7dd71baaa61cff2b9aa65113ff5e62",
+        "bytes": 403
+      },
+      {
+        "path": "src/api/__init__.py",
+        "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      {
+        "path": "src/api/m1.py",
+        "hash": "87a344379c1cef1bd058265119fcfecd769340ffc64ea6cfb657e33cda4eb1c4",
+        "bytes": 7111
+      },
+      {
+        "path": "src/api/m2.py",
+        "hash": "08223cc997e48d02e2cb9016bc436ac13e2b6ce8fc89b9ff53c243caec28ec63",
+        "bytes": 5638
+      },
+      {
+        "path": "src/api/m3.py",
+        "hash": "48f66a36a6715c671352dbf44bfbde9e14b715d04d38fa129a89b09a45e0a087",
+        "bytes": 14983
+      },
+      {
+        "path": "src/api/m7.py",
+        "hash": "d5b561cf633d9a4630fb6601ab9c19c40cc653edada84c04ffbca9c6e3cb1e5f",
+        "bytes": 7457
+      },
+      {
+        "path": "src/api/m8.py",
+        "hash": "0062e255a1cd71b5f68459c2c17785766a892ea63dff122eff02f77d123f4258",
+        "bytes": 5874
+      },
+      {
+        "path": "src/m1/__init__.py",
+        "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      {
+        "path": "src/m1/models.py",
+        "hash": "dc498ce81c721852339060adb401a0647123fef4062dd41ad426033139dd7043",
+        "bytes": 15360
+      },
+      {
+        "path": "src/m1/service.py",
+        "hash": "33b0866cd168a4a38b64e6665476d0364ad75163471c498238dfae007a30ed5b",
+        "bytes": 40339
+      },
+      {
+        "path": "src/m2/__init__.py",
+        "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      {
+        "path": "src/m2/models.py",
+        "hash": "2a2f64135f51fedabadc079b55c280736f3b4cf1cbcf69f3ce151bd43aaa59bd",
+        "bytes": 8216
+      },
+      {
+        "path": "src/m2/service.py",
+        "hash": "cd322129cc4ce5a102a1b1f62a0d196a8f1dc2a8d1b754a59fb2f5c3bc8f0f20",
+        "bytes": 12852
+      },
+      {
+        "path": "src/m3/__init__.py",
+        "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      {
+        "path": "src/m3/models.py",
+        "hash": "0d442250129b66088d94e7ea49ea8b72caa53984dd7743fb5b2e42116bd381c3",
+        "bytes": 15470
+      },
+      {
+        "path": "src/m3/service.py",
+        "hash": "dc6ad2afcccf9bfe76d9f6475d798a56b348a42052168108e078df3413717adb",
+        "bytes": 13084
+      },
+      {
+        "path": "src/m4/__init__.py",
+        "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      {
+        "path": "src/m4/models.py",
+        "hash": "24f33c80326c503684726c5b0e4c89f55be48d5254115a90b0f4ba60b07913a2",
+        "bytes": 6830
+      },
+      {
+        "path": "src/m4/service.py",
+        "hash": "2a3ee9b0c1bdf8881d721b7f92522bd1a473ed4a66e51f49fc5432b68e697bfd",
+        "bytes": 14185
+      },
+      {
+        "path": "src/m5/__init__.py",
+        "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      {
+        "path": "src/m5/models.py",
+        "hash": "68245518c055e14c1913e39c26c50274e7dde79788cae8bb714e67c4f6ad1fe2",
+        "bytes": 5855
+      },
+      {
+        "path": "src/m5/service.py",
+        "hash": "682106823afc5909af5a572859bf19b7fa13af729a6b17f7dd911be4956bb30d",
+        "bytes": 17726
+      },
+      {
+        "path": "src/m6/__init__.py",
+        "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      {
+        "path": "src/m6/models.py",
+        "hash": "a706067dcb1fb5c4dad42db156346a033e9dbdccd49896652edfe1864c887a8e",
+        "bytes": 6768
+      },
+      {
+        "path": "src/m6/service.py",
+        "hash": "c6fa0622762f92420c62ea50aa9e745cae277f19227229ba4f6e3e608cdc1741",
+        "bytes": 19809
+      },
+      {
+        "path": "src/m7/__init__.py",
+        "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      {
+        "path": "src/m7/models.py",
+        "hash": "3e77739adc73f0f02eafbb438a19e9a07397bebf1b349524270be21c4a0dc529",
+        "bytes": 12930
+      },
+      {
+        "path": "src/m7/service.py",
+        "hash": "1ae07382753e27d2bc3c2782e8e780727277d61e60fde79e5816bb91299de1f0",
+        "bytes": 20980
+      },
+      {
+        "path": "src/m8/__init__.py",
+        "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      {
+        "path": "src/m8/models.py",
+        "hash": "2d070623fd25e57ae9afeffda20f8202800b53e83cbbab6eb4f57906091ab24c",
+        "bytes": 11512
+      },
+      {
+        "path": "src/m8/service.py",
+        "hash": "b0a3af83c9b26f29634779ec9df6c42e9329ebb4a0634fa41688cec6eb5f4f9b",
+        "bytes": 11771
+      },
+      {
+        "path": "src/m9/__init__.py",
+        "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      {
+        "path": "src/m9/models.py",
+        "hash": "22c469748cb66389f3cdedcb3de2fd74fb1daf3d5bd5976ec602249d58796c1f",
+        "bytes": 13252
+      },
+      {
+        "path": "src/m9/service.py",
+        "hash": "d5d0c8ed4fe71bb3482e80bd8257696f721031a41d4b0b94c2b28b5bb83b0880",
+        "bytes": 69095
+      },
+      {
+        "path": "tests/__init__.py",
+        "hash": "29233df2c7fba403469fb27228b16ce2b0ba706cae40af14fb71db94e9a8e7c0",
+        "bytes": 31
+      },
+      {
+        "path": "tests/test_m1.py",
+        "hash": "c9988cd6c83bf799df339de59f1a25bde1b7db223e22f628905212fb8dcbc1e0",
+        "bytes": 20708
+      },
+      {
+        "path": "tests/test_m2_ac1.py",
+        "hash": "968006cc39796097f9ecdb6e6f2b533cc4d39577038ec1ace725a7095a06ca7e",
+        "bytes": 10411
+      },
+      {
+        "path": "tests/test_m3_ac1.py",
+        "hash": "e6ab53e9ff90e68ed5fac51696dc50614a8f9bfc77b58d89d9c3babcc6a3d6a9",
+        "bytes": 14264
+      },
+      {
+        "path": "tests/test_m4_ac1.py",
+        "hash": "56de80030ac57096284e7c0a5740ed9339eed12db98b5e0b6472c87cce8b30b1",
+        "bytes": 12938
+      },
+      {
+        "path": "tests/test_m5_ac1.py",
+        "hash": "f11a79183f19608f63b19170a4b1dd8256402c564677804ded4482cf7719ea2f",
+        "bytes": 13587
+      },
+      {
+        "path": "tests/test_m6_ac1.py",
+        "hash": "0130b1a38feb83b22942134c256e23892bc9a79c26a3ff08864451b84b5d8ec4",
+        "bytes": 14080
+      },
+      {
+        "path": "tests/test_m7_ac1.py",
+        "hash": "f4c6c294625aa6c4d5e1dc65387d982b5b0441044b6ad0ef98f4b017c5ea532c",
+        "bytes": 10075
+      },
+      {
+        "path": "tests/test_m8_ac1.py",
+        "hash": "abfac5a1f2f56ea75135b35f6176a8028af59140140a940545eaaf54bdd8c911",
+        "bytes": 8130
+      },
+      {
+        "path": "tests/test_m9_ac1.py",
+        "hash": "c28d6f097eba1fc5bdd7d57a11bd859a2015f0d8e0a398601182cebce2fca0e8",
+        "bytes": 1543
+      },
+      {
+        "path": "tests/test_m9_ac2.py",
+        "hash": "09babca16ad470d7c398ba62706dcc13ef309fb1d0f8a2c2375adf2c62f2d2ee",
+        "bytes": 1520
+      },
+      {
+        "path": "tests/test_m9_ac3.py",
+        "hash": "4aa9c2362aabb182116901added4f53a524135d20264ffe91495eb730bba3994",
+        "bytes": 1566
+      },
+      {
+        "path": "tests/test_m9_ac4.py",
+        "hash": "16b33d285de66321f892eb5b4853f40d1a6b5248dc4e93f52eb4ee862c76fcf4",
+        "bytes": 1679
+      },
+      {
+        "path": "tests/test_smoke.py",
+        "hash": "2391d778d2febe4760d461bb1f68c93b6e0336f3efa488fbca15bedd8b09dfca",
+        "bytes": 918
+      },
+      {
+        "path": "tests/ui_check.py",
+        "hash": "8d1ce02a762f2e13c0bdc9267f64ead51e9d6275400db7f86a224af22ade245d",
+        "bytes": 12289
+      }
+    ],
+    "file_count": 65,
+    "hash": "c19d714ceaa73ccd07eb03ad8ac13340ba8fb7ac17dd6dc733e74de30523ca2f",
+    "created_at": 1798716365.786459,
+    "node_id": "N48",
+    "node_name": "T44 「统计与审计」接口实现",
+    "task_id": "T44",
+    "task_kind": "implementation",
+    "executor": "tool",
+    "mode": "llm"
+  }
+}

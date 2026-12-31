@@ -1,0 +1,45 @@
+{
+  "users": [
+    {
+      "displayName": "平台管理员",
+      "password": "adminpass",
+      "id": "u_admin1",
+      "username": "admin",
+      "role": "ADMIN",
+      "createdAt": "2025-01-01T00:00:00.000Z"
+    },
+    {
+      "displayName": "学生一号",
+      "password": "student1pass",
+      "id": "u_student1",
+      "username": "student1",
+      "role": "STUDENT",
+      "createdAt": "2025-01-01T00:00:00.000Z"
+    },
+    {
+      "displayName": "学生二号",
+      "password": "student2pass",
+      "id": "u_student2",
+      "username": "student2",
+      "role": "STUDENT",
+      "createdAt": "2025-01-01T00:00:00.000Z"
+    },
+    {
+      "displayName": "学生三号",
+      "password": "student3pass",
+      "id": "u_student3",
+      "username": "student3",
+      "role": "STUDENT",
+      "createdAt": "2025-01-01T00:00:00.000Z"
+    }
+  ],
+  "sessions": [],
+  "items": [],
+  "bids": [],
+  "extensions": [],
+  "orders": [],
+  "reviews": [],
+  "disputes": [],
+  "audits": [],
+  "auctionScans": []
+}

@@ -1,0 +1,5 @@
+# 校园二手商品竞价交易平台 —— 依赖清单
+# 运行期仅使用 Python 标准库（wsgiref / json / http），不依赖数据库驱动、
+# 第三方支付 SDK 或对象存储 SDK；本地数据保存在 data/db.json。
+# 以下仅为测试期依赖。
+pytest
