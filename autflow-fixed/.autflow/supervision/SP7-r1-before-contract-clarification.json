@@ -1,0 +1,629 @@
+{
+  "id": "SP7",
+  "name": "多租户工单与 SLA 管理平台需求草案（编排修正）",
+  "summary": "为企业内部与外包服务台提供多租户隔离的工单受理、协作、SLA 计算、告警、统计、审计和角色化浏览器工作台。",
+  "body": "# 多租户工单与 SLA 管理平台需求草案\n\n为企业内部与外包服务台提供多租户隔离的工单受理、协作、SLA 计算、告警、统计、审计和角色化浏览器工作台。\n\n## 范围与不做的事\n\n- 这次不做：真实短信、邮件通知\n- 这次不做：第三方工单系统集成\n- 这次不做：真实支付或计费\n- 这次不做：多实例部署和分布式锁\n- 这次不做：移动端原生应用\n- 这次不做：复杂权限矩阵，仅实现平台管理员、租户管理员、租户坐席、甲方员工四类角色的基本权限\n- 这次不做：多语言和国际化\n\n## 模块与验收\n\n### M1 租户、账号与鉴权（P0）\n\n目标：登录用户获得租户与角色上下文；同一用户名可在不同租户下独立存在；未登录返回 401；跨租户读取返回 404 且不泄露对象存在性。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-1.1 | 同一用户名可在不同租户下作为独立账号登录：平台管理员 POST /api/tenants 返回 201 创建 tenant-a 与 tenant-b；POST /api/tenants/{tenantId}/users 返回 201 分别创建 username=alice；两个 alice 分别 POST /api/auth/login 返回 200，随后 GET /api/auth/me 返回 200 且 tenant_id 不同。 | 用平台管理员会话依次调用 POST /api/tenants 两次，记录两个 tenantId；分别调用 POST /api/tenants/{tenantId}/users 创建 username=alice、password=Passw0rd!；分别调用 POST /api/auth/login，检查 HTTP 状态码 200 且响应体 has tenant_id；分别用各自登录 Cookie 调用 GET /api/auth/me，检查 HTTP 状态码 200 且两个 tenant_id 分别等于两个 tenantId。 | — | 来自构想：同一账号名在不同租户下可以被视为不同账号；所有登录用户必须有租户上下文。 |\n| AC-1.2 | 未登录访问受保护接口返回 401：无会话 Cookie 调用 GET /api/tickets 返回 401 且 JSON error.code=UNAUTHENTICATED；无会话 Cookie 调用 GET /api/auth/me 返回 401。 | 清空 Cookie 后执行 GET /api/tickets，检查 HTTP 状态码 401、Content-Type 包含 application/json、error.code 等于 UNAUTHENTICATED；再执行 GET /api/auth/me，检查 HTTP 状态码 401。 | — | 来自构想：未登录访问需要鉴权的接口要返回 401。 |\n| AC-1.3 | 租户 A 账号读取租户 B 工单返回 404 且不泄露存在性：tenant-b 员工登录后 POST /api/tickets 返回 201 得到 ticketId；tenant-a 坐席登录后 GET /api/tickets/{ticketId} 返回 404，响应 JSON 不含该工单 title 与 description；GET /api/tickets 返回 200 且 items 中不含该 ticketId。 | 在 tenant-b 以员工登录调用 POST /api/tickets 创建 title=tenant-b-secret 的工单，记录 ticketId；以 tenant-a 坐席登录调用 GET /api/tickets/{ticketId}，检查 HTTP 状态码 404、响应体不包含字符串 tenant-b-secret；再调用 GET /api/tickets，检查 HTTP 状态码 200 且 items 数组无 id 等于该 ticketId 的元素。 | — | 来自构想：租户 A 的账号读取或修改租户 B 的工单时应返回 404；列表里只能出现当前租户的数据。 |\n\n### M2 工单创建与期限展示（P0）\n\n目标：甲方员工可提交 P1-P4 工单；创建响应返回首次响应期限与解决期限；优先级默认时长可查询。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-2.1 | 员工创建工单返回 201 并包含首次响应期限与解决期限：以员工登录调用 POST /api/tickets 提交 title=printer-down、description=无法打印、priority=P1，返回 201 且 ticket 对象含 id、status=new、first_response_due_at、resolution_due_at、version。 | 在 APP_NOW=2025-01-06T09:00:00Z、工作日 09:00-18:00、无节假日的租户中，以员工登录调用 POST /api/tickets，检查 HTTP 状态码 201；检查响应 JSON 的 status 等于 new，first_response_due_at 与 resolution_due_at 均为 UTC ISO8601 字符串并以 Z 结尾，version 为整数且大于等于 1。 | — | 来自构想：甲方员工提交工单，填写标题、描述、优先级 P1 到 P4；提交后会得到首次响应期限和解决期限。 |\n| AC-2.2 | 优先级默认时长可查询：租户管理员登录 GET /api/sla-policies 返回 200，包含 P1 的 first_response_minutes=30、resolution_minutes=240，以及 P2/P3/P4 的配置项。 | 以租户管理员登录调用 GET /api/sla-policies，检查 HTTP 状态码 200；检查响应 JSON 中存在 priority=P1 且 first_response_minutes 等于 30、resolution_minutes 等于 240；同时检查 P2、P3、P4 三个 priority 均存在且 first_response_minutes 与 resolution_minutes 为整数。 | — | 来自构想：优先级对应时长和工作时间可以先用配置值。 |\n\n### M3 工单流转、版本冲突与并发解决（P0）\n\n目标：状态流转严格遵循 new→open→pending↔open→resolved→closed 及 resolved/closed→open；解决必须带说明；并发解决只有一个成功；旧版本更新返回 409。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-3.1 | 完整合法流转可执行：租户管理员对 new 工单调用 POST /api/tickets/{ticketId}/assign 返回 200；坐席调用 POST /api/tickets/{ticketId}/suspend 返回 200；POST /api/tickets/{ticketId}/resume 返回 200；带 resolution_note 调用 POST /api/tickets/{ticketId}/resolve 返回 200；租户管理员调用 POST /api/tickets/{ticketId}/close 返回 200；调用 POST /api/tickets/{ticketId}/reopen 返回 200。 | 按顺序调用上述接口，每个接口均检查 HTTP 状态码 200；每次调用后调用 GET /api/tickets/{ticketId} 检查 status 依次为 open、pending、open、resolved、closed、open；resolve 请求体包含 resolution_note=已更换硒鼓。 | — | 来自构想：状态流转必须严格；解决时必须有解决说明。 |\n| AC-3.2 | 不合法流转返回 409：对 new 工单直接调用 POST /api/tickets/{ticketId}/resolve 返回 409，error.code=INVALID_TRANSITION；对 new 工单调用 POST /api/tickets/{ticketId}/close 返回 409。 | 创建一张 new 工单，记录 ticketId；调用 POST /api/tickets/{ticketId}/resolve 并带 resolution_note=test，检查 HTTP 状态码 409 且 error.code 等于 INVALID_TRANSITION；调用 POST /api/tickets/{ticketId}/close，检查 HTTP 状态码 409。 | — | 来自构想：不合法的流转返回 409。 |\n| AC-3.3 | 解决缺少说明返回 400：坐席对自己负责且状态为 open 的工单调用 POST /api/tickets/{ticketId}/resolve，请求体不带 resolution_note，返回 400 且 error.code=VALIDATION_ERROR。 | 先创建工单并指派给坐席，坐席评论后使 status=open；调用 POST /api/tickets/{ticketId}/resolve 且请求体为空对象，检查 HTTP 状态码 400 且 error.code 等于 VALIDATION_ERROR。 | — | 来自构想：解决时必须有解决说明。 |\n| AC-3.4 | 同一工单并发解决只能一个成功：对同一 open 工单并行发起两个 POST /api/tickets/{ticketId}/resolve 请求，返回状态码集合为 {200,409}，且 GET /api/tickets/{ticketId} 最终 status=resolved。 | 使用两个并行 curl 请求同时调用 POST /api/tickets/{ticketId}/resolve，两个请求均带 resolution_note=并发解决 且基于同一 version；检查两个 HTTP 状态码排序后等于 200 和 409；再调用 GET /api/tickets/{ticketId}，检查 status 等于 resolved 且 version 只增加 1。 | — | 来自构想：同一工单被多个请求同时解决时，只能有一个成功，其余应返回冲突。 |\n| AC-3.5 | 旧版本更新返回 409：坐席读取工单得到 version=1 后，另一请求先 PATCH /api/tickets/{ticketId} 更新为 version=2，随后第一个请求仍以 version=1 调用 PATCH /api/tickets/{ticketId}，返回 409 且 error.code=VERSION_CONFLICT。 | 调用 GET /api/tickets/{ticketId} 记录 version；调用 PATCH /api/tickets/{ticketId} 带 version=原 version 和 title=更新一，检查 HTTP 状态码 200；再次调用 PATCH /api/tickets/{ticketId} 仍带原 version 和 title=更新二，检查 HTTP 状态码 409 且 error.code 等于 VERSION_CONFLICT；调用 GET /api/tickets/{ticketId} 检查 title 等于 更新一。 | — | 来自构想：工单更新要带版本号，防止旧页面覆盖新数据。 |\n\n### M4 评论、首次响应与客户可见性（P0）\n\n目标：坐席首次评论记录首次响应时间；员工可追加补充说明；员工看不到内部评论；普通客户不能解决工单。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-4.1 | 坐席首次评论记录首次响应时间：坐席对指派给自己的工单调用 POST /api/tickets/{ticketId}/comments 返回 201，随后 GET /api/tickets/{ticketId} 返回 200 且 first_response_at 非空。 | 创建并指派工单给坐席，记录创建后 GET /api/tickets/{ticketId} 的 first_response_at 为 null；坐席调用 POST /api/tickets/{ticketId}/comments 提交 body=已收到，检查 HTTP 状态码 201；再调用 GET /api/tickets/{ticketId}，检查 first_response_at 为 UTC ISO8601 字符串且不等于 null。 | — | 来自构想：坐席第一次评论视为首次响应，记录首次响应时间。 |\n| AC-4.2 | 员工看不到内部评论：坐席调用 POST /api/tickets/{ticketId}/comments 提交 visibility=internal、body=internal-note 返回 201；该工单提交员工调用 GET /api/tickets/{ticketId} 返回 200，响应 JSON 不包含字符串 internal-note。 | 以坐席登录调用 POST /api/tickets/{ticketId}/comments，请求体包含 visibility=internal、body=internal-note，检查 HTTP 状态码 201；以该工单提交员工登录调用 GET /api/tickets/{ticketId}，检查 HTTP 状态码 200 且响应体文本不包含 internal-note。 | — | 来自构想：甲方员工看不到内部评论。 |\n| AC-4.3 | 员工不能解决工单：员工对自己提交的工单调用 POST /api/tickets/{ticketId}/resolve 返回 403 且 error.code=FORBIDDEN。 | 以员工登录创建工单，记录 ticketId；以同一员工调用 POST /api/tickets/{ticketId}/resolve 并带 resolution_note=客户自行解决，检查 HTTP 状态码 403 且 error.code 等于 FORBIDDEN。 | — | 来自构想：普通客户不能代替坐席回复内部评论或解决工单。 |\n\n### M5 SLA 工作日历、节假日与扫描告警（P0）\n\n目标：SLA 按优先级时长、租户工作时间和节假日计算；挂起默认不暂停计时；扫描任务产生快到期的与已超期告警。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-5.1 | 节假日不推进 SLA：租户管理员 PUT /api/work-hours 返回 200 配置周一至周五 09:00-18:00；POST /api/holidays 返回 201 配置 2025-01-07；在 APP_NOW=2025-01-06T17:45:00Z 创建 P1 工单返回 201，GET /api/tickets/{ticketId} 返回 200 且 first_response_due_at=2025-01-08T09:15:00Z。 | 以租户管理员调用 PUT /api/work-hours，请求体设置 weekdays=1,2,3,4,5、start=09:00、end=18:00，检查 HTTP 状态码 200；调用 POST /api/holidays 设置 date=2025-01-07，检查 HTTP 状态码 201；在 APP_NOW=2025-01-06T17:45:00Z 以员工调用 POST /api/tickets 创建 priority=P1 工单，检查 HTTP 状态码 201；调用 GET /api/tickets/{ticketId}，检查 first_response_due_at 字符串等于 2025-01-08T09:15:00Z。 | — | 来自构想：SLA 根据工单优先级、租户的工作日历和工作时间计算；周末和租户配置的节假日不应该推进 SLA 计时。 |\n| AC-5.2 | 挂起默认不暂停 SLA：P1 工单在 APP_NOW=2025-01-06T09:00:00Z 创建后 first_response_due_at=2025-01-06T09:30:00Z；坐席在 09:10 调用 POST /api/tickets/{ticketId}/suspend 返回 200，再调用 POST /api/tickets/{ticketId}/resume 返回 200；GET /api/tickets/{ticketId} 返回 200，first_response_due_at 仍等于 2025-01-06T09:30:00Z。 | 在 APP_NOW=2025-01-06T09:00:00Z 创建 P1 工单，记录 first_response_due_at；将 APP_NOW 设为 2025-01-06T09:10:00Z 后调用 POST /api/tickets/{ticketId}/suspend，检查 HTTP 状态码 200；将 APP_NOW 设为 2025-01-06T09:20:00Z 后调用 POST /api/tickets/{ticketId}/resume，检查 HTTP 状态码 200；调用 GET /api/tickets/{ticketId}，检查 first_response_due_at 等于 2025-01-06T09:30:00Z。 | — | 来自构想：挂起状态是否暂停 SLA 需要讨论；本草案按默认值不暂停验收。 |\n| AC-5.3 | 扫描产生已超期告警：在 APP_NOW=2025-01-06T09:00:00Z 创建 P1 工单，APP_NOW=2025-01-06T10:00:00Z 时租户管理员调用 POST /api/sla/scan 返回 200；GET /api/sla/alerts 返回 200 且包含该 ticketId 的 alert_type=OVERDUE。 | 在 APP_NOW=2025-01-06T09:00:00Z 创建 P1 工单，记录 ticketId；将 APP_NOW 设为 2025-01-06T10:00:00Z，以租户管理员调用 POST /api/sla/scan，检查 HTTP 状态码 200；调用 GET /api/sla/alerts，检查 HTTP 状态码 200 且 alerts 数组中存在 ticket_id 等于该 ticketId 且 alert_type 等于 OVERDUE 的元素。 | — | 来自构想：每天有一次扫描任务，检查快到期和已超期的工单，并产生告警。 |\n\n### M6 角色权限边界与平台隔离（P0）\n\n目标：租户坐席只能处理指派给自己的工单；租户管理员只能管理本租户；平台管理员不能读取租户工单正文；员工只能查看自己的工单。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-6.1 | 同租户未指派坐席不能处理该工单：租户管理员将工单指派给 agent1 后，agent2 调用 POST /api/tickets/{ticketId}/suspend 返回 403 且 error.code=FORBIDDEN。 | 在同一租户创建 agent1 与 agent2；租户管理员调用 POST /api/tickets/{ticketId}/assign 指派给 agent1，检查 HTTP 状态码 200；以 agent2 登录调用 POST /api/tickets/{ticketId}/suspend，检查 HTTP 状态码 403 且 error.code 等于 FORBIDDEN。 | — | 来自构想：坐席只能处理被指派给自己或本租户管理员允许的工单。 |\n| AC-6.2 | 租户管理员不能创建平台租户：租户管理员调用 POST /api/tenants 返回 403 且 error.code=FORBIDDEN。 | 以租户管理员登录调用 POST /api/tenants，请求体包含 name=illegal-tenant，检查 HTTP 状态码 403 且 error.code 等于 FORBIDDEN。 | — | 来自构想：租户管理员只能管理本租户。 |\n| AC-6.3 | 平台管理员不能读取租户工单正文：平台管理员调用 GET /api/tickets/{ticketId} 返回 403 且 error.code=FORBIDDEN，响应 JSON 不含该工单 title。 | 在任一租户创建 title=tenant-private 的工单，记录 ticketId；以平台管理员登录调用 GET /api/tickets/{ticketId}，检查 HTTP 状态码 403 且响应体文本不包含 tenant-private。 | — | 来自构想：平台管理员能管理租户，但不能直接读某租户的工单内容。 |\n| AC-6.4 | 员工不能查看同租户其他员工工单：员工 employee2 调用 GET /api/tickets/{ticketId} 读取 employee1 创建的工单，返回 404 且响应 JSON 不含该工单 title。 | 以 employee1 登录调用 POST /api/tickets 创建 title=employee1-private，检查 HTTP 状态码 201 并记录 ticketId；以 employee2 登录调用 GET /api/tickets/{ticketId}，检查 HTTP 状态码 404 且响应体文本不包含 employee1-private。 | — | 来自构想：普通客户只能查看自己提交的工单；本草案按默认值不可见同租户其他员工工单。 |\n\n### M7 统计、审计与平台管理（P1）\n\n目标：租户管理员查看本租户工单列表、状态统计、SLA 超时和审计日志；平台管理员查看租户列表与汇总指标并管理平台账号。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-7.1 | 租户统计返回状态计数与超时计数：租户管理员调用 GET /api/stats/overview 返回 200，响应 JSON 含 total、by_status、sla_overdue 三个字段；by_status 至少含 new、open、pending、resolved、closed 五个键。 | 在该租户存在至少 1 张 new 工单、1 张 open 工单与 1 张 resolved 工单后，以租户管理员登录调用 GET /api/stats/overview，检查 HTTP 状态码 200；检查 total 为整数且大于等于 3，by_status 为对象且包含 new、open、pending、resolved、closed 五个键，sla_overdue 为整数且大于等于 0。 | — | 来自构想：租户管理员或管理员能看到本租户的工单列表、状态统计、SLA 超时情况。 |\n| AC-7.2 | 审计日志记录关键操作：租户管理员调用 GET /api/audit-logs 返回 200，返回的 entries 至少包含 action=ASSIGN 与 action=RESOLVE 两条记录，且均含 actor_id、ticket_id、created_at。 | 先执行一次指派和一次解决；以租户管理员登录调用 GET /api/audit-logs，检查 HTTP 状态码 200；检查 entries 数组至少存在 action 等于 ASSIGN 和 action 等于 RESOLVE 的元素各 1 条；每条记录含 actor_id、ticket_id、created_at 字段且 created_at 以 Z 结尾。 | — | 来自构想：系统要记录关键操作的审计日志。 |\n| AC-7.3 | 平台管理员查看租户列表与汇总指标且不含工单正文：平台管理员 GET /api/tenants 返回 200，items 中每个租户含 id、name、ticket_count，响应 JSON 不含任何工单 title 或 description；平台管理员 POST /api/platform/users 返回 201。 | 以平台管理员登录调用 GET /api/tenants，检查 HTTP 状态码 200；检查 items 数组长度大于等于 2，每个元素存在 id、name、ticket_count；检查响应体文本不包含字符串 tenant-private；调用 POST /api/platform/users 创建 username=platform-op、password=Passw0rd!、role=platform_admin，检查 HTTP 状态码 201。 | — | 来自构想：平台管理员能管理租户；能看到租户列表和汇总指标，但不能进入某个租户读取工单正文。 |\n\n### M8 浏览器角色工作台隔离（P0）\n\n目标：四类角色登录后默认首页、导航菜单、列表范围、可见字段与操作按钮按角色区分；页面级隔离不是仅按钮置灰。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-8.1 | 甲方员工工作台页面只出现我的工单与新建工单：员工登录后 GET /app/employee 返回 200，HTML 包含“我的工单”和“新建工单”，不包含“统计”、“审计”、“待处理队列”、“租户管理”。 | 以员工会话执行 GET /app/employee，检查 HTTP 状态码 200；对响应体执行 grep，要求同时包含字符串 我的工单 与 新建工单，且不包含 统计、审计、待处理队列、租户管理 四个字符串，grep 检查退出码为 0。 | — | 来自构想：甲方员工登录后是“我的工单 + 新建工单”，看不到内部评论、指派、挂起、解决、统计和审计。 |\n| AC-8.2 | 租户坐席工作台页面只出现待处理队列与我负责的工单：坐席登录后 GET /app/agent 返回 200，HTML 包含“待处理队列”和“我负责的工单”，不包含“租户管理”、“全局配置”、“审计”。 | 以坐席会话执行 GET /app/agent，检查 HTTP 状态码 200；对响应体执行 grep，要求同时包含字符串 待处理队列 与 我负责的工单，且不包含 租户管理、全局配置、审计 三个字符串，grep 检查退出码为 0。 | — | 来自构想：租户坐席登录后是“待处理队列 + 我负责的工单”。 |\n| AC-8.3 | 租户管理员工作台页面出现本租户工单、成员、SLA 策略、统计、审计：租户管理员登录后 GET /app/tenant-admin 返回 200，HTML 包含“本租户工单”、“成员”、“SLA 策略”、“统计”、“审计”，不包含“平台账号”。 | 以租户管理员会话执行 GET /app/tenant-admin，检查 HTTP 状态码 200；对响应体执行 grep，要求同时包含字符串 本租户工单、成员、SLA 策略、统计、审计，且不包含 平台账号，grep 检查退出码为 0。 | — | 来自构想：租户管理员登录后是“本租户工单 + 成员 + SLA 策略/节假日 + 统计 + 审计”。 |\n| AC-8.4 | 平台管理员工作台页面出现租户管理、平台账号、全局配置：平台管理员登录后 GET /app/platform-admin 返回 200，HTML 包含“租户管理”、“平台账号”、“全局配置”，不包含“待处理队列”。 | 以平台管理员会话执行 GET /app/platform-admin，检查 HTTP 状态码 200；对响应体执行 grep，要求同时包含字符串 租户管理、平台账号、全局配置，且不包含 待处理队列，grep 检查退出码为 0。 | — | 来自构想：平台管理员登录后是“租户管理 + 平台账号 + 全局配置”。 |\n\n### M9 本地 JSON 持久化与并发安全（P1）\n\n目标：数据保存在本地 JSON 文件；并发写不丢失工单且写入原子化；列表接口支持分页与筛选。\n\n| 验收编号 | 验收条款 | 验证方式 | 探针 | 来源 |\n| --- | --- | --- | --- | --- |\n| AC-9.1 | 并发创建工单不丢失：以员工会话并行发起 10 个 POST /api/tickets 请求，10 个请求均返回 201；随后 GET /api/tickets?page=1&page_size=100 返回 200，items 数量比创建前增加 10。 | 创建前调用 GET /api/tickets?page=1&page_size=100 记录 items 数量 n；对同一员工会话并行执行 10 个 curl 调用 POST /api/tickets，检查每个 HTTP 状态码均等于 201；再次调用 GET /api/tickets?page=1&page_size=100，检查 HTTP 状态码 200 且 items 数量等于 n+10。 | — | 来自构想：不能用真实数据库或外部服务，数据先放本地 JSON 文件，但要有并发控制和原子写入。 |\n| AC-9.2 | JSON 文件保持可解析：并发创建后执行 jq empty data/tickets.json 退出码为 0，文件含全部新建 ticketId。 | 在 10 个并发 POST /api/tickets 全部返回 201 后执行命令 jq empty data/tickets.json，检查退出码等于 0；执行 grep 检查 data/tickets.json 中出现的 10 个新建 ticketId 字符串数量等于 10。 | — | 来自构想：本地 JSON 文件要有并发控制和原子写入。 |\n| AC-9.3 | 列表分页与筛选生效：GET /api/tickets?page=1&page_size=2&status=open 返回 200，items 长度小于等于 2，meta.page 等于 1，meta.page_size 等于 2，且所有 items 的 status 等于 open。 | 在存在至少 3 张 open 工单时调用 GET /api/tickets?page=1&page_size=2&status=open，检查 HTTP 状态码 200；检查响应 JSON 的 meta.page 等于 1、meta.page_size 等于 2、items 数组长度小于等于 2；逐个检查 items 元素的 status 等于 open。 | — | 来自构想：接口要统一返回 JSON，列表要有分页和筛选。 |\n\n## 接口约定\n\n- POST /api/auth/login（成功 200；凭证错误 401）\n- GET /api/auth/me（成功 200；未登录 401）\n- POST /api/tenants（成功 201；未登录 401；非平台管理员 403）\n- GET /api/tenants（成功 200；未登录 401；非平台管理员 403）\n- POST /api/tenants/{tenantId}/users（成功 201；未登录 401；非平台管理员或本租户管理员 403；跨租户 404）\n- GET /api/tenants/{tenantId}/users（成功 200；未登录 401；非平台管理员或本租户管理员 403；跨租户 404）\n- POST /api/platform/users（成功 201；未登录 401；非平台管理员 403）\n- GET /api/platform/users（成功 200；未登录 401；非平台管理员 403）\n- POST /api/tickets（成功 201；未登录 401；无权限 403）\n- GET /api/tickets（成功 200；未登录 401）\n- GET /api/tickets/{ticketId}（成功 200；未登录 401；跨租户或不存在 404；无权限 403）\n- PATCH /api/tickets/{ticketId}（成功 200；未登录 401；版本冲突 409；跨租户 404；无权限 403）\n- POST /api/tickets/{ticketId}/assign（成功 200；未登录 401；跨租户 404；无权限 403；非法状态 409）\n- POST /api/tickets/{ticketId}/comments（成功 201；未登录 401；跨租户 404；无权限 403）\n- POST /api/tickets/{ticketId}/suspend（成功 200；未登录 401；跨租户 404；无权限 403；非法状态 409）\n- POST /api/tickets/{ticketId}/resume（成功 200；未登录 401；跨租户 404；无权限 403；非法状态 409）\n- POST /api/tickets/{ticketId}/resolve（成功 200；未登录 401；缺少解决说明 400；无权限 403；跨租户 404；非法状态或并发冲突 409）\n- POST /api/tickets/{ticketId}/close（成功 200；未登录 401；无权限 403；跨租户 404；非法状态 409）\n- POST /api/tickets/{ticketId}/reopen（成功 200；未登录 401；无权限 403；跨租户 404；非法状态 409）\n- GET /api/sla-policies（成功 200；未登录 401）\n- PUT /api/sla-policies/{priority}（成功 200；未登录 401；非本租户管理员 403）\n- GET /api/work-hours（成功 200；未登录 401）\n- PUT /api/work-hours（成功 200；未登录 401；非本租户管理员 403）\n- POST /api/holidays（成功 201；未登录 401；非本租户管理员 403）\n- GET /api/holidays（成功 200；未登录 401）\n- POST /api/sla/scan（成功 200；未登录 401；非平台管理员或本租户管理员 403）\n- GET /api/sla/alerts（成功 200；未登录 401；无权限 403）\n- GET /api/stats/overview（成功 200；未登录 401；非本租户管理员 403）\n- GET /api/audit-logs（成功 200；未登录 401；非本租户管理员 403）\n- GET /app/employee（成功 200；未登录 302）\n- GET /app/agent（成功 200；未登录 302）\n- GET /app/tenant-admin（成功 200；未登录 302）\n- GET /app/platform-admin（成功 200；未登录 302）\n\n## 全局约束\n\n- C1：除 /app/* 页面路由外，所有 /api/* 接口统一返回 JSON，错误响应包含固定 error.code。（验证：无 Cookie 调用 GET /api/tickets，检查 HTTP 状态码 401、Content-Type 包含 application/json、响应 JSON 存在 error.code 且等于 UNAUTHENTICATED；调用 GET /api/tickets/{不存在的id}，检查 404 且 error.code 等于 NOT_FOUND。）\n- C2：所有 SLA 时间使用统一业务时间 APP_NOW（存在时），以 UTC ISO8601 存储和返回。（验证：设置 APP_NOW=2025-01-06T09:00:00Z 后创建 P1 工单，检查 GET /api/tickets/{ticketId} 的 first_response_due_at 等于 2025-01-06T09:30:00Z 且字符串以 Z 结尾；resolution_due_at 等于 2025-01-06T13:00:00Z。）\n- C3：运行期只读写本地 data/ 目录下的 JSON 文件，不连接真实数据库或外部服务。（验证：创建一张工单后检查 data/tickets.json 存在且 jq empty data/tickets.json 退出码为 0；检查进程配置文件中不存在 mongodb://、mysql://、postgres://、redis:// 连接串。）\n- C4：单进程下并发写必须使用版本号/冲突检测与原子写入，不能产生半写文件或覆盖丢单。（验证：并行发起 10 个 POST /api/tickets 均返回 201 后，执行 jq empty data/tickets.json 退出码为 0，且 GET /api/tickets?page=1&page_size=100 的 items 数量比创建前增加 10。）\n\n## 已确定的决策\n\n- 同用户名跨租户共存但登录接口缺少租户判别字段，给定契约下预期输出不唯一。；另外：冷读：验证只给出 username=alice、password=Passw0rd! 分别登录，但 API-1 未定义租户标识或租户选择参数；两个租户存在同名同密码账号时，执行者无法区分两次 POST /api/auth/login 各自要登录哪个租户，也就无法按断言获得两个不同 tenant_id 的会话。 → 在 API-1 明确登录请求体如何指定租户（如 tenant_slug/tenant_id），并在 AC-1.1 验证中写出两次登录请求体的具体差异及预期 tenant_id 断言。（人工，18:27:45）\n- 依赖系统时钟的 SLA 期限断言缺少可注入时钟的前置约定，测试不可复现。 → 在接口约定中新增时钟注入契约（如测试环境配置项 app.now 或仅测试环境启用的请求头），并在各 AC 前置条件写明设置方式、生效范围与隔离要求。（人工，18:27:45）\n- 非法流转用例缺少调用者身份与前置授权条件，409 与其他错误分支无法区分。 → 在验证中固定调用者（如租户管理员或已指派坐席并说明授权方式），明确 resolve 请求体含 resolution_note，并在断言中同时检查 error.code=INVALID_TRANSITION，排除 403/400 先行命中。（人工，18:27:45）\n- 并发断言缺少可控并发手段与冲突码的期望值，测试结果不确定且可能放过错误的冲突类型。 → 规定并发发起方式（如两个进程带同一 start_at 时刻或用测试钩子锁定事务），明确两请求必须带同一 version，并在断言中写明 409 的 error.code 取值及 version 只增 1 的具体期望值。（人工，18:27:45）\n- 首次响应时间被证明较弱的断言仅检查非空，无法验证记录的是评论发生时刻而非其他时间源。 → 在验证中固定 APP_NOW 后创建工单并评论，断言 first_response_at 精确等于评论时刻的期望时间戳；并写明评论 visibility 的默认取值。（人工，18:27:45）\n- 冷读：AC-5.2 要求对刚创建、未指派且状态仍为 new 的 P1 工单直接调用 POST /api/tickets/{ticketId}/suspend 返回 200；但 API-15 规定非法状态返回 409，M3/AC-3.1 又要求流转严格遵循 new→open 后才能 suspend，AC-6.1 还要求坐席只能处理指派给自己的工单。照做会与这些条款冲突。 → 验证前先由租户管理员调用 POST /api/tickets/{ticketId}/assign 指派给该坐席，确认状态为 open 后再在 APP_NOW=2025-01-06T09:10:00Z 调用 suspend；或把 AC-5.2 的初始条件改为已指派且 open 的工单。（人工，18:27:45）\n- 冷读：同租户 employee2 读取 employee1 的工单，不是跨租户或不存在。按 API-11 的『无权限 403』应返回 403，但 AC-6.4 要求返回 404；同一场景的状态码互相矛盾，执行者无法同时满足。 → 统一语义：若要求隐藏对象存在性而返回 404，则在 API-11 增补『同租户非本人且无查看权限返回 404』；否则把 AC-6.4 的期望改为 403 且 error.code=FORBIDDEN。（人工，18:27:45）\n- 工单挂起期间 SLA 是否暂停计时？ → 不暂停（默认）（人工，18:27:45）\n- 节假日是按租户自定义节假日加周末，还是只排除周末？ → 租户自定义节假日加周末（默认）（人工，18:27:45）\n- 租户管理员是否可以被指派为工单处理人？ → 不可以（默认）（人工，18:27:45）\n- 普通客户是否可以看到同租户其他客户提交的工单？ → 不可以，返回 404（默认）（人工，18:27:45）\n- P1 至 P4 的默认 SLA 时长是否采用构想给出的配置值？ → 采用给定值（默认）（人工，18:27:45）\n- SLA 计算使用哪个时区的工作时间？ → UTC（默认）（人工，18:27:45）\n\n## 这份文档是怎么来的\n\n- 机器门禁：通过（无未关闭阻断批注；30 条验收都有可执行验证方式；无待确认问题）\n- 机器门禁只保证「能实施、能验收」，不保证业务判断正确；业务正确性由上面「已确定的决策」和批注记录里的人签字负责。\n- 版本：v1",
+  "modules": [
+    {
+      "id": "M1",
+      "name": "租户、账号与鉴权",
+      "goal": "登录用户获得租户与角色上下文；同一用户名可在不同租户下独立存在；未登录返回 401；跨租户读取返回 404 且不泄露对象存在性。",
+      "priority": "P0",
+      "acceptance": [
+        "同一用户名可在不同租户下作为独立账号登录：平台管理员 POST /api/tenants 返回 201 创建 tenant-a 与 tenant-b；POST /api/tenants/{tenantId}/users 返回 201 分别创建 username=alice；两个 alice 分别 POST /api/auth/login 返回 200，随后 GET /api/auth/me 返回 200 且 tenant_id 不同。；验证：用平台管理员会话依次调用 POST /api/tenants 两次，记录两个 tenantId；分别调用 POST /api/tenants/{tenantId}/users 创建 username=alice、password=Passw0rd!；分别调用 POST /api/auth/login，检查 HTTP 状态码 200 且响应体 has tenant_id；分别用各自登录 Cookie 调用 GET /api/auth/me，检查 HTTP 状态码 200 且两个 tenant_id 分别等于两个 tenantId。",
+        "未登录访问受保护接口返回 401：无会话 Cookie 调用 GET /api/tickets 返回 401 且 JSON error.code=UNAUTHENTICATED；无会话 Cookie 调用 GET /api/auth/me 返回 401。；验证：清空 Cookie 后执行 GET /api/tickets，检查 HTTP 状态码 401、Content-Type 包含 application/json、error.code 等于 UNAUTHENTICATED；再执行 GET /api/auth/me，检查 HTTP 状态码 401。",
+        "租户 A 账号读取租户 B 工单返回 404 且不泄露存在性：tenant-b 员工登录后 POST /api/tickets 返回 201 得到 ticketId；tenant-a 坐席登录后 GET /api/tickets/{ticketId} 返回 404，响应 JSON 不含该工单 title 与 description；GET /api/tickets 返回 200 且 items 中不含该 ticketId。；验证：在 tenant-b 以员工登录调用 POST /api/tickets 创建 title=tenant-b-secret 的工单，记录 ticketId；以 tenant-a 坐席登录调用 GET /api/tickets/{ticketId}，检查 HTTP 状态码 404、响应体不包含字符串 tenant-b-secret；再调用 GET /api/tickets，检查 HTTP 状态码 200 且 items 数组无 id 等于该 ticketId 的元素。"
+      ],
+      "deps": []
+    },
+    {
+      "id": "M2",
+      "name": "工单创建与期限展示",
+      "goal": "甲方员工可提交 P1-P4 工单；创建响应返回首次响应期限与解决期限；优先级默认时长可查询。",
+      "priority": "P0",
+      "acceptance": [
+        "员工创建工单返回 201 并包含首次响应期限与解决期限：以员工登录调用 POST /api/tickets 提交 title=printer-down、description=无法打印、priority=P1，返回 201 且 ticket 对象含 id、status=new、first_response_due_at、resolution_due_at、version。；验证：在 APP_NOW=2025-01-06T09:00:00Z、工作日 09:00-18:00、无节假日的租户中，以员工登录调用 POST /api/tickets，检查 HTTP 状态码 201；检查响应 JSON 的 status 等于 new，first_response_due_at 与 resolution_due_at 均为 UTC ISO8601 字符串并以 Z 结尾，version 为整数且大于等于 1。",
+        "优先级默认时长可查询：租户管理员登录 GET /api/sla-policies 返回 200，包含 P1 的 first_response_minutes=30、resolution_minutes=240，以及 P2/P3/P4 的配置项。；验证：以租户管理员登录调用 GET /api/sla-policies，检查 HTTP 状态码 200；检查响应 JSON 中存在 priority=P1 且 first_response_minutes 等于 30、resolution_minutes 等于 240；同时检查 P2、P3、P4 三个 priority 均存在且 first_response_minutes 与 resolution_minutes 为整数。"
+      ],
+      "deps": []
+    },
+    {
+      "id": "M3",
+      "name": "工单流转、版本冲突与并发解决",
+      "goal": "状态流转严格遵循 new→open→pending↔open→resolved→closed 及 resolved/closed→open；解决必须带说明；并发解决只有一个成功；旧版本更新返回 409。",
+      "priority": "P0",
+      "acceptance": [
+        "完整合法流转可执行：租户管理员对 new 工单调用 POST /api/tickets/{ticketId}/assign 返回 200；坐席调用 POST /api/tickets/{ticketId}/suspend 返回 200；POST /api/tickets/{ticketId}/resume 返回 200；带 resolution_note 调用 POST /api/tickets/{ticketId}/resolve 返回 200；租户管理员调用 POST /api/tickets/{ticketId}/close 返回 200；调用 POST /api/tickets/{ticketId}/reopen 返回 200。；验证：按顺序调用上述接口，每个接口均检查 HTTP 状态码 200；每次调用后调用 GET /api/tickets/{ticketId} 检查 status 依次为 open、pending、open、resolved、closed、open；resolve 请求体包含 resolution_note=已更换硒鼓。",
+        "不合法流转返回 409：对 new 工单直接调用 POST /api/tickets/{ticketId}/resolve 返回 409，error.code=INVALID_TRANSITION；对 new 工单调用 POST /api/tickets/{ticketId}/close 返回 409。；验证：创建一张 new 工单，记录 ticketId；调用 POST /api/tickets/{ticketId}/resolve 并带 resolution_note=test，检查 HTTP 状态码 409 且 error.code 等于 INVALID_TRANSITION；调用 POST /api/tickets/{ticketId}/close，检查 HTTP 状态码 409。",
+        "解决缺少说明返回 400：坐席对自己负责且状态为 open 的工单调用 POST /api/tickets/{ticketId}/resolve，请求体不带 resolution_note，返回 400 且 error.code=VALIDATION_ERROR。；验证：先创建工单并指派给坐席，坐席评论后使 status=open；调用 POST /api/tickets/{ticketId}/resolve 且请求体为空对象，检查 HTTP 状态码 400 且 error.code 等于 VALIDATION_ERROR。",
+        "同一工单并发解决只能一个成功：对同一 open 工单并行发起两个 POST /api/tickets/{ticketId}/resolve 请求，返回状态码集合为 {200,409}，且 GET /api/tickets/{ticketId} 最终 status=resolved。；验证：使用两个并行 curl 请求同时调用 POST /api/tickets/{ticketId}/resolve，两个请求均带 resolution_note=并发解决 且基于同一 version；检查两个 HTTP 状态码排序后等于 200 和 409；再调用 GET /api/tickets/{ticketId}，检查 status 等于 resolved 且 version 只增加 1。",
+        "旧版本更新返回 409：坐席读取工单得到 version=1 后，另一请求先 PATCH /api/tickets/{ticketId} 更新为 version=2，随后第一个请求仍以 version=1 调用 PATCH /api/tickets/{ticketId}，返回 409 且 error.code=VERSION_CONFLICT。；验证：调用 GET /api/tickets/{ticketId} 记录 version；调用 PATCH /api/tickets/{ticketId} 带 version=原 version 和 title=更新一，检查 HTTP 状态码 200；再次调用 PATCH /api/tickets/{ticketId} 仍带原 version 和 title=更新二，检查 HTTP 状态码 409 且 error.code 等于 VERSION_CONFLICT；调用 GET /api/tickets/{ticketId} 检查 title 等于 更新一。"
+      ],
+      "deps": []
+    },
+    {
+      "id": "M4",
+      "name": "评论、首次响应与客户可见性",
+      "goal": "坐席首次评论记录首次响应时间；员工可追加补充说明；员工看不到内部评论；普通客户不能解决工单。",
+      "priority": "P0",
+      "acceptance": [
+        "坐席首次评论记录首次响应时间：坐席对指派给自己的工单调用 POST /api/tickets/{ticketId}/comments 返回 201，随后 GET /api/tickets/{ticketId} 返回 200 且 first_response_at 非空。；验证：创建并指派工单给坐席，记录创建后 GET /api/tickets/{ticketId} 的 first_response_at 为 null；坐席调用 POST /api/tickets/{ticketId}/comments 提交 body=已收到，检查 HTTP 状态码 201；再调用 GET /api/tickets/{ticketId}，检查 first_response_at 为 UTC ISO8601 字符串且不等于 null。",
+        "员工看不到内部评论：坐席调用 POST /api/tickets/{ticketId}/comments 提交 visibility=internal、body=internal-note 返回 201；该工单提交员工调用 GET /api/tickets/{ticketId} 返回 200，响应 JSON 不包含字符串 internal-note。；验证：以坐席登录调用 POST /api/tickets/{ticketId}/comments，请求体包含 visibility=internal、body=internal-note，检查 HTTP 状态码 201；以该工单提交员工登录调用 GET /api/tickets/{ticketId}，检查 HTTP 状态码 200 且响应体文本不包含 internal-note。",
+        "员工不能解决工单：员工对自己提交的工单调用 POST /api/tickets/{ticketId}/resolve 返回 403 且 error.code=FORBIDDEN。；验证：以员工登录创建工单，记录 ticketId；以同一员工调用 POST /api/tickets/{ticketId}/resolve 并带 resolution_note=客户自行解决，检查 HTTP 状态码 403 且 error.code 等于 FORBIDDEN。"
+      ],
+      "deps": []
+    },
+    {
+      "id": "M5",
+      "name": "SLA 工作日历、节假日与扫描告警",
+      "goal": "SLA 按优先级时长、租户工作时间和节假日计算；挂起默认不暂停计时；扫描任务产生快到期的与已超期告警。",
+      "priority": "P0",
+      "acceptance": [
+        "节假日不推进 SLA：租户管理员 PUT /api/work-hours 返回 200 配置周一至周五 09:00-18:00；POST /api/holidays 返回 201 配置 2025-01-07；在 APP_NOW=2025-01-06T17:45:00Z 创建 P1 工单返回 201，GET /api/tickets/{ticketId} 返回 200 且 first_response_due_at=2025-01-08T09:15:00Z。；验证：以租户管理员调用 PUT /api/work-hours，请求体设置 weekdays=1,2,3,4,5、start=09:00、end=18:00，检查 HTTP 状态码 200；调用 POST /api/holidays 设置 date=2025-01-07，检查 HTTP 状态码 201；在 APP_NOW=2025-01-06T17:45:00Z 以员工调用 POST /api/tickets 创建 priority=P1 工单，检查 HTTP 状态码 201；调用 GET /api/tickets/{ticketId}，检查 first_response_due_at 字符串等于 2025-01-08T09:15:00Z。",
+        "挂起默认不暂停 SLA：P1 工单在 APP_NOW=2025-01-06T09:00:00Z 创建后 first_response_due_at=2025-01-06T09:30:00Z；坐席在 09:10 调用 POST /api/tickets/{ticketId}/suspend 返回 200，再调用 POST /api/tickets/{ticketId}/resume 返回 200；GET /api/tickets/{ticketId} 返回 200，first_response_due_at 仍等于 2025-01-06T09:30:00Z。；验证：在 APP_NOW=2025-01-06T09:00:00Z 创建 P1 工单，记录 first_response_due_at；将 APP_NOW 设为 2025-01-06T09:10:00Z 后调用 POST /api/tickets/{ticketId}/suspend，检查 HTTP 状态码 200；将 APP_NOW 设为 2025-01-06T09:20:00Z 后调用 POST /api/tickets/{ticketId}/resume，检查 HTTP 状态码 200；调用 GET /api/tickets/{ticketId}，检查 first_response_due_at 等于 2025-01-06T09:30:00Z。",
+        "扫描产生已超期告警：在 APP_NOW=2025-01-06T09:00:00Z 创建 P1 工单，APP_NOW=2025-01-06T10:00:00Z 时租户管理员调用 POST /api/sla/scan 返回 200；GET /api/sla/alerts 返回 200 且包含该 ticketId 的 alert_type=OVERDUE。；验证：在 APP_NOW=2025-01-06T09:00:00Z 创建 P1 工单，记录 ticketId；将 APP_NOW 设为 2025-01-06T10:00:00Z，以租户管理员调用 POST /api/sla/scan，检查 HTTP 状态码 200；调用 GET /api/sla/alerts，检查 HTTP 状态码 200 且 alerts 数组中存在 ticket_id 等于该 ticketId 且 alert_type 等于 OVERDUE 的元素。"
+      ],
+      "deps": []
+    },
+    {
+      "id": "M6",
+      "name": "角色权限边界与平台隔离",
+      "goal": "租户坐席只能处理指派给自己的工单；租户管理员只能管理本租户；平台管理员不能读取租户工单正文；员工只能查看自己的工单。",
+      "priority": "P0",
+      "acceptance": [
+        "同租户未指派坐席不能处理该工单：租户管理员将工单指派给 agent1 后，agent2 调用 POST /api/tickets/{ticketId}/suspend 返回 403 且 error.code=FORBIDDEN。；验证：在同一租户创建 agent1 与 agent2；租户管理员调用 POST /api/tickets/{ticketId}/assign 指派给 agent1，检查 HTTP 状态码 200；以 agent2 登录调用 POST /api/tickets/{ticketId}/suspend，检查 HTTP 状态码 403 且 error.code 等于 FORBIDDEN。",
+        "租户管理员不能创建平台租户：租户管理员调用 POST /api/tenants 返回 403 且 error.code=FORBIDDEN。；验证：以租户管理员登录调用 POST /api/tenants，请求体包含 name=illegal-tenant，检查 HTTP 状态码 403 且 error.code 等于 FORBIDDEN。",
+        "平台管理员不能读取租户工单正文：平台管理员调用 GET /api/tickets/{ticketId} 返回 403 且 error.code=FORBIDDEN，响应 JSON 不含该工单 title。；验证：在任一租户创建 title=tenant-private 的工单，记录 ticketId；以平台管理员登录调用 GET /api/tickets/{ticketId}，检查 HTTP 状态码 403 且响应体文本不包含 tenant-private。",
+        "员工不能查看同租户其他员工工单：员工 employee2 调用 GET /api/tickets/{ticketId} 读取 employee1 创建的工单，返回 404 且响应 JSON 不含该工单 title。；验证：以 employee1 登录调用 POST /api/tickets 创建 title=employee1-private，检查 HTTP 状态码 201 并记录 ticketId；以 employee2 登录调用 GET /api/tickets/{ticketId}，检查 HTTP 状态码 404 且响应体文本不包含 employee1-private。"
+      ],
+      "deps": []
+    },
+    {
+      "id": "M7",
+      "name": "统计、审计与平台管理",
+      "goal": "租户管理员查看本租户工单列表、状态统计、SLA 超时和审计日志；平台管理员查看租户列表与汇总指标并管理平台账号。",
+      "priority": "P1",
+      "acceptance": [
+        "租户统计返回状态计数与超时计数：租户管理员调用 GET /api/stats/overview 返回 200，响应 JSON 含 total、by_status、sla_overdue 三个字段；by_status 至少含 new、open、pending、resolved、closed 五个键。；验证：在该租户存在至少 1 张 new 工单、1 张 open 工单与 1 张 resolved 工单后，以租户管理员登录调用 GET /api/stats/overview，检查 HTTP 状态码 200；检查 total 为整数且大于等于 3，by_status 为对象且包含 new、open、pending、resolved、closed 五个键，sla_overdue 为整数且大于等于 0。",
+        "审计日志记录关键操作：租户管理员调用 GET /api/audit-logs 返回 200，返回的 entries 至少包含 action=ASSIGN 与 action=RESOLVE 两条记录，且均含 actor_id、ticket_id、created_at。；验证：先执行一次指派和一次解决；以租户管理员登录调用 GET /api/audit-logs，检查 HTTP 状态码 200；检查 entries 数组至少存在 action 等于 ASSIGN 和 action 等于 RESOLVE 的元素各 1 条；每条记录含 actor_id、ticket_id、created_at 字段且 created_at 以 Z 结尾。",
+        "平台管理员查看租户列表与汇总指标且不含工单正文：平台管理员 GET /api/tenants 返回 200，items 中每个租户含 id、name、ticket_count，响应 JSON 不含任何工单 title 或 description；平台管理员 POST /api/platform/users 返回 201。；验证：以平台管理员登录调用 GET /api/tenants，检查 HTTP 状态码 200；检查 items 数组长度大于等于 2，每个元素存在 id、name、ticket_count；检查响应体文本不包含字符串 tenant-private；调用 POST /api/platform/users 创建 username=platform-op、password=Passw0rd!、role=platform_admin，检查 HTTP 状态码 201。"
+      ],
+      "deps": []
+    },
+    {
+      "id": "M8",
+      "name": "浏览器角色工作台隔离",
+      "goal": "四类角色登录后默认首页、导航菜单、列表范围、可见字段与操作按钮按角色区分；页面级隔离不是仅按钮置灰。",
+      "priority": "P0",
+      "acceptance": [
+        "甲方员工工作台页面只出现我的工单与新建工单：员工登录后 GET /app/employee 返回 200，HTML 包含“我的工单”和“新建工单”，不包含“统计”、“审计”、“待处理队列”、“租户管理”。；验证：以员工会话执行 GET /app/employee，检查 HTTP 状态码 200；对响应体执行 grep，要求同时包含字符串 我的工单 与 新建工单，且不包含 统计、审计、待处理队列、租户管理 四个字符串，grep 检查退出码为 0。",
+        "租户坐席工作台页面只出现待处理队列与我负责的工单：坐席登录后 GET /app/agent 返回 200，HTML 包含“待处理队列”和“我负责的工单”，不包含“租户管理”、“全局配置”、“审计”。；验证：以坐席会话执行 GET /app/agent，检查 HTTP 状态码 200；对响应体执行 grep，要求同时包含字符串 待处理队列 与 我负责的工单，且不包含 租户管理、全局配置、审计 三个字符串，grep 检查退出码为 0。",
+        "租户管理员工作台页面出现本租户工单、成员、SLA 策略、统计、审计：租户管理员登录后 GET /app/tenant-admin 返回 200，HTML 包含“本租户工单”、“成员”、“SLA 策略”、“统计”、“审计”，不包含“平台账号”。；验证：以租户管理员会话执行 GET /app/tenant-admin，检查 HTTP 状态码 200；对响应体执行 grep，要求同时包含字符串 本租户工单、成员、SLA 策略、统计、审计，且不包含 平台账号，grep 检查退出码为 0。",
+        "平台管理员工作台页面出现租户管理、平台账号、全局配置：平台管理员登录后 GET /app/platform-admin 返回 200，HTML 包含“租户管理”、“平台账号”、“全局配置”，不包含“待处理队列”。；验证：以平台管理员会话执行 GET /app/platform-admin，检查 HTTP 状态码 200；对响应体执行 grep，要求同时包含字符串 租户管理、平台账号、全局配置，且不包含 待处理队列，grep 检查退出码为 0。"
+      ],
+      "deps": []
+    },
+    {
+      "id": "M9",
+      "name": "本地 JSON 持久化与并发安全",
+      "goal": "数据保存在本地 JSON 文件；并发写不丢失工单且写入原子化；列表接口支持分页与筛选。",
+      "priority": "P1",
+      "acceptance": [
+        "并发创建工单不丢失：以员工会话并行发起 10 个 POST /api/tickets 请求，10 个请求均返回 201；随后 GET /api/tickets?page=1&page_size=100 返回 200，items 数量比创建前增加 10。；验证：创建前调用 GET /api/tickets?page=1&page_size=100 记录 items 数量 n；对同一员工会话并行执行 10 个 curl 调用 POST /api/tickets，检查每个 HTTP 状态码均等于 201；再次调用 GET /api/tickets?page=1&page_size=100，检查 HTTP 状态码 200 且 items 数量等于 n+10。",
+        "JSON 文件保持可解析：并发创建后执行 jq empty data/tickets.json 退出码为 0，文件含全部新建 ticketId。；验证：在 10 个并发 POST /api/tickets 全部返回 201 后执行命令 jq empty data/tickets.json，检查退出码等于 0；执行 grep 检查 data/tickets.json 中出现的 10 个新建 ticketId 字符串数量等于 10。",
+        "列表分页与筛选生效：GET /api/tickets?page=1&page_size=2&status=open 返回 200，items 长度小于等于 2，meta.page 等于 1，meta.page_size 等于 2，且所有 items 的 status 等于 open。；验证：在存在至少 3 张 open 工单时调用 GET /api/tickets?page=1&page_size=2&status=open，检查 HTTP 状态码 200；检查响应 JSON 的 meta.page 等于 1、meta.page_size 等于 2、items 数组长度小于等于 2；逐个检查 items 元素的 status 等于 open。"
+      ],
+      "deps": []
+    }
+  ],
+  "constraints": [
+    "除 /app/* 页面路由外，所有 /api/* 接口统一返回 JSON，错误响应包含固定 error.code。（验证：无 Cookie 调用 GET /api/tickets，检查 HTTP 状态码 401、Content-Type 包含 application/json、响应 JSON 存在 error.code 且等于 UNAUTHENTICATED；调用 GET /api/tickets/{不存在的id}，检查 404 且 error.code 等于 NOT_FOUND。）",
+    "所有 SLA 时间使用统一业务时间 APP_NOW（存在时），以 UTC ISO8601 存储和返回。（验证：设置 APP_NOW=2025-01-06T09:00:00Z 后创建 P1 工单，检查 GET /api/tickets/{ticketId} 的 first_response_due_at 等于 2025-01-06T09:30:00Z 且字符串以 Z 结尾；resolution_due_at 等于 2025-01-06T13:00:00Z。）",
+    "运行期只读写本地 data/ 目录下的 JSON 文件，不连接真实数据库或外部服务。（验证：创建一张工单后检查 data/tickets.json 存在且 jq empty data/tickets.json 退出码为 0；检查进程配置文件中不存在 mongodb://、mysql://、postgres://、redis:// 连接串。）",
+    "单进程下并发写必须使用版本号/冲突检测与原子写入，不能产生半写文件或覆盖丢单。（验证：并行发起 10 个 POST /api/tickets 均返回 201 后，执行 jq empty data/tickets.json 退出码为 0，且 GET /api/tickets?page=1&page_size=100 的 items 数量比创建前增加 10。）"
+  ],
+  "requirements": {
+    "status": "frozen",
+    "version": 1,
+    "gate": "machine_precheck",
+    "frozen_at": "2027-01-01 18:27:45",
+    "frozen_by": "AI 讨论 + 人工决策",
+    "decisions": [
+      {
+        "id": "D1",
+        "question": "同用户名跨租户共存但登录接口缺少租户判别字段，给定契约下预期输出不唯一。；另外：冷读：验证只给出 username=alice、password=Passw0rd! 分别登录，但 API-1 未定义租户标识或租户选择参数；两个租户存在同名同密码账号时，执行者无法区分两次 POST /api/auth/login 各自要登录哪个租户，也就无法按断言获得两个不同 tenant_id 的会话。",
+        "choice": "在 API-1 明确登录请求体如何指定租户（如 tenant_slug/tenant_id），并在 AC-1.1 验证中写出两次登录请求体的具体差异及预期 tenant_id 断言。",
+        "by": "人工",
+        "at": "18:27:45",
+        "note": ""
+      },
+      {
+        "id": "D2",
+        "question": "依赖系统时钟的 SLA 期限断言缺少可注入时钟的前置约定，测试不可复现。",
+        "choice": "在接口约定中新增时钟注入契约（如测试环境配置项 app.now 或仅测试环境启用的请求头），并在各 AC 前置条件写明设置方式、生效范围与隔离要求。",
+        "by": "人工",
+        "at": "18:27:45",
+        "note": ""
+      },
+      {
+        "id": "D3",
+        "question": "非法流转用例缺少调用者身份与前置授权条件，409 与其他错误分支无法区分。",
+        "choice": "在验证中固定调用者（如租户管理员或已指派坐席并说明授权方式），明确 resolve 请求体含 resolution_note，并在断言中同时检查 error.code=INVALID_TRANSITION，排除 403/400 先行命中。",
+        "by": "人工",
+        "at": "18:27:45",
+        "note": ""
+      },
+      {
+        "id": "D4",
+        "question": "并发断言缺少可控并发手段与冲突码的期望值，测试结果不确定且可能放过错误的冲突类型。",
+        "choice": "规定并发发起方式（如两个进程带同一 start_at 时刻或用测试钩子锁定事务），明确两请求必须带同一 version，并在断言中写明 409 的 error.code 取值及 version 只增 1 的具体期望值。",
+        "by": "人工",
+        "at": "18:27:45",
+        "note": ""
+      },
+      {
+        "id": "D5",
+        "question": "首次响应时间被证明较弱的断言仅检查非空，无法验证记录的是评论发生时刻而非其他时间源。",
+        "choice": "在验证中固定 APP_NOW 后创建工单并评论，断言 first_response_at 精确等于评论时刻的期望时间戳；并写明评论 visibility 的默认取值。",
+        "by": "人工",
+        "at": "18:27:45",
+        "note": ""
+      },
+      {
+        "id": "D6",
+        "question": "冷读：AC-5.2 要求对刚创建、未指派且状态仍为 new 的 P1 工单直接调用 POST /api/tickets/{ticketId}/suspend 返回 200；但 API-15 规定非法状态返回 409，M3/AC-3.1 又要求流转严格遵循 new→open 后才能 suspend，AC-6.1 还要求坐席只能处理指派给自己的工单。照做会与这些条款冲突。",
+        "choice": "验证前先由租户管理员调用 POST /api/tickets/{ticketId}/assign 指派给该坐席，确认状态为 open 后再在 APP_NOW=2025-01-06T09:10:00Z 调用 suspend；或把 AC-5.2 的初始条件改为已指派且 open 的工单。",
+        "by": "人工",
+        "at": "18:27:45",
+        "note": ""
+      },
+      {
+        "id": "D7",
+        "question": "冷读：同租户 employee2 读取 employee1 的工单，不是跨租户或不存在。按 API-11 的『无权限 403』应返回 403，但 AC-6.4 要求返回 404；同一场景的状态码互相矛盾，执行者无法同时满足。",
+        "choice": "统一语义：若要求隐藏对象存在性而返回 404，则在 API-11 增补『同租户非本人且无查看权限返回 404』；否则把 AC-6.4 的期望改为 403 且 error.code=FORBIDDEN。",
+        "by": "人工",
+        "at": "18:27:45",
+        "note": ""
+      },
+      {
+        "id": "D8",
+        "question": "工单挂起期间 SLA 是否暂停计时？",
+        "choice": "不暂停（默认）",
+        "by": "人工",
+        "at": "18:27:45",
+        "note": ""
+      },
+      {
+        "id": "D9",
+        "question": "节假日是按租户自定义节假日加周末，还是只排除周末？",
+        "choice": "租户自定义节假日加周末（默认）",
+        "by": "人工",
+        "at": "18:27:45",
+        "note": ""
+      },
+      {
+        "id": "D10",
+        "question": "租户管理员是否可以被指派为工单处理人？",
+        "choice": "不可以（默认）",
+        "by": "人工",
+        "at": "18:27:45",
+        "note": ""
+      },
+      {
+        "id": "D11",
+        "question": "普通客户是否可以看到同租户其他客户提交的工单？",
+        "choice": "不可以，返回 404（默认）",
+        "by": "人工",
+        "at": "18:27:45",
+        "note": ""
+      },
+      {
+        "id": "D12",
+        "question": "P1 至 P4 的默认 SLA 时长是否采用构想给出的配置值？",
+        "choice": "采用给定值（默认）",
+        "by": "人工",
+        "at": "18:27:45",
+        "note": ""
+      },
+      {
+        "id": "D13",
+        "question": "SLA 计算使用哪个时区的工作时间？",
+        "choice": "UTC（默认）",
+        "by": "人工",
+        "at": "18:27:45",
+        "note": ""
+      }
+    ],
+    "acceptance_total": 30,
+    "gate_counts": {
+      "open_blocking": 0,
+      "acceptance_total": 30,
+      "acceptance_bad": 0,
+      "open_questions": 0,
+      "decision_conflict": 0
+    },
+    "reopen_history": [],
+    "reopened_at": "",
+    "edited_at": "",
+    "draft": {
+      "name": "多租户工单与 SLA 管理平台需求草案",
+      "summary": "为企业内部与外包服务台提供多租户隔离的工单受理、协作、SLA 计算、告警、统计、审计和角色化浏览器工作台。",
+      "modules": [
+        {
+          "id": "M1",
+          "name": "租户、账号与鉴权",
+          "goal": "登录用户获得租户与角色上下文；同一用户名可在不同租户下独立存在；未登录返回 401；跨租户读取返回 404 且不泄露对象存在性。",
+          "priority": "P0",
+          "acceptance": [
+            {
+              "id": "AC-1.1",
+              "text": "同一用户名可在不同租户下作为独立账号登录：平台管理员 POST /api/tenants 返回 201 创建 tenant-a 与 tenant-b；POST /api/tenants/{tenantId}/users 返回 201 分别创建 username=alice；两个 alice 分别 POST /api/auth/login 返回 200，随后 GET /api/auth/me 返回 200 且 tenant_id 不同。",
+              "measure": "用平台管理员会话依次调用 POST /api/tenants 两次，记录两个 tenantId；分别调用 POST /api/tenants/{tenantId}/users 创建 username=alice、password=Passw0rd!；分别调用 POST /api/auth/login，检查 HTTP 状态码 200 且响应体 has tenant_id；分别用各自登录 Cookie 调用 GET /api/auth/me，检查 HTTP 状态码 200 且两个 tenant_id 分别等于两个 tenantId。",
+              "probe": "",
+              "source": "来自构想：同一账号名在不同租户下可以被视为不同账号；所有登录用户必须有租户上下文。"
+            },
+            {
+              "id": "AC-1.2",
+              "text": "未登录访问受保护接口返回 401：无会话 Cookie 调用 GET /api/tickets 返回 401 且 JSON error.code=UNAUTHENTICATED；无会话 Cookie 调用 GET /api/auth/me 返回 401。",
+              "measure": "清空 Cookie 后执行 GET /api/tickets，检查 HTTP 状态码 401、Content-Type 包含 application/json、error.code 等于 UNAUTHENTICATED；再执行 GET /api/auth/me，检查 HTTP 状态码 401。",
+              "probe": "",
+              "source": "来自构想：未登录访问需要鉴权的接口要返回 401。"
+            },
+            {
+              "id": "AC-1.3",
+              "text": "租户 A 账号读取租户 B 工单返回 404 且不泄露存在性：tenant-b 员工登录后 POST /api/tickets 返回 201 得到 ticketId；tenant-a 坐席登录后 GET /api/tickets/{ticketId} 返回 404，响应 JSON 不含该工单 title 与 description；GET /api/tickets 返回 200 且 items 中不含该 ticketId。",
+              "measure": "在 tenant-b 以员工登录调用 POST /api/tickets 创建 title=tenant-b-secret 的工单，记录 ticketId；以 tenant-a 坐席登录调用 GET /api/tickets/{ticketId}，检查 HTTP 状态码 404、响应体不包含字符串 tenant-b-secret；再调用 GET /api/tickets，检查 HTTP 状态码 200 且 items 数组无 id 等于该 ticketId 的元素。",
+              "probe": "",
+              "source": "来自构想：租户 A 的账号读取或修改租户 B 的工单时应返回 404；列表里只能出现当前租户的数据。"
+            }
+          ]
+        },
+        {
+          "id": "M2",
+          "name": "工单创建与 SLA 期限",
+          "goal": "甲方员工可提交 P1-P4 工单；创建响应返回首次响应期限与解决期限；优先级默认时长可查询。",
+          "priority": "P0",
+          "acceptance": [
+            {
+              "id": "AC-2.1",
+              "text": "员工创建工单返回 201 并包含首次响应期限与解决期限：以员工登录调用 POST /api/tickets 提交 title=printer-down、description=无法打印、priority=P1，返回 201 且 ticket 对象含 id、status=new、first_response_due_at、resolution_due_at、version。",
+              "measure": "在 APP_NOW=2025-01-06T09:00:00Z、工作日 09:00-18:00、无节假日的租户中，以员工登录调用 POST /api/tickets，检查 HTTP 状态码 201；检查响应 JSON 的 status 等于 new，first_response_due_at 与 resolution_due_at 均为 UTC ISO8601 字符串并以 Z 结尾，version 为整数且大于等于 1。",
+              "probe": "",
+              "source": "来自构想：甲方员工提交工单，填写标题、描述、优先级 P1 到 P4；提交后会得到首次响应期限和解决期限。"
+            },
+            {
+              "id": "AC-2.2",
+              "text": "优先级默认时长可查询：租户管理员登录 GET /api/sla-policies 返回 200，包含 P1 的 first_response_minutes=30、resolution_minutes=240，以及 P2/P3/P4 的配置项。",
+              "measure": "以租户管理员登录调用 GET /api/sla-policies，检查 HTTP 状态码 200；检查响应 JSON 中存在 priority=P1 且 first_response_minutes 等于 30、resolution_minutes 等于 240；同时检查 P2、P3、P4 三个 priority 均存在且 first_response_minutes 与 resolution_minutes 为整数。",
+              "probe": "",
+              "source": "来自构想：优先级对应时长和工作时间可以先用配置值。"
+            }
+          ]
+        },
+        {
+          "id": "M3",
+          "name": "工单流转、版本冲突与并发解决",
+          "goal": "状态流转严格遵循 new→open→pending↔open→resolved→closed 及 resolved/closed→open；解决必须带说明；并发解决只有一个成功；旧版本更新返回 409。",
+          "priority": "P0",
+          "acceptance": [
+            {
+              "id": "AC-3.1",
+              "text": "完整合法流转可执行：租户管理员对 new 工单调用 POST /api/tickets/{ticketId}/assign 返回 200；坐席调用 POST /api/tickets/{ticketId}/suspend 返回 200；POST /api/tickets/{ticketId}/resume 返回 200；带 resolution_note 调用 POST /api/tickets/{ticketId}/resolve 返回 200；租户管理员调用 POST /api/tickets/{ticketId}/close 返回 200；调用 POST /api/tickets/{ticketId}/reopen 返回 200。",
+              "measure": "按顺序调用上述接口，每个接口均检查 HTTP 状态码 200；每次调用后调用 GET /api/tickets/{ticketId} 检查 status 依次为 open、pending、open、resolved、closed、open；resolve 请求体包含 resolution_note=已更换硒鼓。",
+              "probe": "",
+              "source": "来自构想：状态流转必须严格；解决时必须有解决说明。"
+            },
+            {
+              "id": "AC-3.2",
+              "text": "不合法流转返回 409：对 new 工单直接调用 POST /api/tickets/{ticketId}/resolve 返回 409，error.code=INVALID_TRANSITION；对 new 工单调用 POST /api/tickets/{ticketId}/close 返回 409。",
+              "measure": "创建一张 new 工单，记录 ticketId；调用 POST /api/tickets/{ticketId}/resolve 并带 resolution_note=test，检查 HTTP 状态码 409 且 error.code 等于 INVALID_TRANSITION；调用 POST /api/tickets/{ticketId}/close，检查 HTTP 状态码 409。",
+              "probe": "",
+              "source": "来自构想：不合法的流转返回 409。"
+            },
+            {
+              "id": "AC-3.3",
+              "text": "解决缺少说明返回 400：坐席对自己负责且状态为 open 的工单调用 POST /api/tickets/{ticketId}/resolve，请求体不带 resolution_note，返回 400 且 error.code=VALIDATION_ERROR。",
+              "measure": "先创建工单并指派给坐席，坐席评论后使 status=open；调用 POST /api/tickets/{ticketId}/resolve 且请求体为空对象，检查 HTTP 状态码 400 且 error.code 等于 VALIDATION_ERROR。",
+              "probe": "",
+              "source": "来自构想：解决时必须有解决说明。"
+            },
+            {
+              "id": "AC-3.4",
+              "text": "同一工单并发解决只能一个成功：对同一 open 工单并行发起两个 POST /api/tickets/{ticketId}/resolve 请求，返回状态码集合为 {200,409}，且 GET /api/tickets/{ticketId} 最终 status=resolved。",
+              "measure": "使用两个并行 curl 请求同时调用 POST /api/tickets/{ticketId}/resolve，两个请求均带 resolution_note=并发解决 且基于同一 version；检查两个 HTTP 状态码排序后等于 200 和 409；再调用 GET /api/tickets/{ticketId}，检查 status 等于 resolved 且 version 只增加 1。",
+              "probe": "",
+              "source": "来自构想：同一工单被多个请求同时解决时，只能有一个成功，其余应返回冲突。"
+            },
+            {
+              "id": "AC-3.5",
+              "text": "旧版本更新返回 409：坐席读取工单得到 version=1 后，另一请求先 PATCH /api/tickets/{ticketId} 更新为 version=2，随后第一个请求仍以 version=1 调用 PATCH /api/tickets/{ticketId}，返回 409 且 error.code=VERSION_CONFLICT。",
+              "measure": "调用 GET /api/tickets/{ticketId} 记录 version；调用 PATCH /api/tickets/{ticketId} 带 version=原 version 和 title=更新一，检查 HTTP 状态码 200；再次调用 PATCH /api/tickets/{ticketId} 仍带原 version 和 title=更新二，检查 HTTP 状态码 409 且 error.code 等于 VERSION_CONFLICT；调用 GET /api/tickets/{ticketId} 检查 title 等于 更新一。",
+              "probe": "",
+              "source": "来自构想：工单更新要带版本号，防止旧页面覆盖新数据。"
+            }
+          ]
+        },
+        {
+          "id": "M4",
+          "name": "评论、首次响应与客户可见性",
+          "goal": "坐席首次评论记录首次响应时间；员工可追加补充说明；员工看不到内部评论；普通客户不能解决工单。",
+          "priority": "P0",
+          "acceptance": [
+            {
+              "id": "AC-4.1",
+              "text": "坐席首次评论记录首次响应时间：坐席对指派给自己的工单调用 POST /api/tickets/{ticketId}/comments 返回 201，随后 GET /api/tickets/{ticketId} 返回 200 且 first_response_at 非空。",
+              "measure": "创建并指派工单给坐席，记录创建后 GET /api/tickets/{ticketId} 的 first_response_at 为 null；坐席调用 POST /api/tickets/{ticketId}/comments 提交 body=已收到，检查 HTTP 状态码 201；再调用 GET /api/tickets/{ticketId}，检查 first_response_at 为 UTC ISO8601 字符串且不等于 null。",
+              "probe": "",
+              "source": "来自构想：坐席第一次评论视为首次响应，记录首次响应时间。"
+            },
+            {
+              "id": "AC-4.2",
+              "text": "员工看不到内部评论：坐席调用 POST /api/tickets/{ticketId}/comments 提交 visibility=internal、body=internal-note 返回 201；该工单提交员工调用 GET /api/tickets/{ticketId} 返回 200，响应 JSON 不包含字符串 internal-note。",
+              "measure": "以坐席登录调用 POST /api/tickets/{ticketId}/comments，请求体包含 visibility=internal、body=internal-note，检查 HTTP 状态码 201；以该工单提交员工登录调用 GET /api/tickets/{ticketId}，检查 HTTP 状态码 200 且响应体文本不包含 internal-note。",
+              "probe": "",
+              "source": "来自构想：甲方员工看不到内部评论。"
+            },
+            {
+              "id": "AC-4.3",
+              "text": "员工不能解决工单：员工对自己提交的工单调用 POST /api/tickets/{ticketId}/resolve 返回 403 且 error.code=FORBIDDEN。",
+              "measure": "以员工登录创建工单，记录 ticketId；以同一员工调用 POST /api/tickets/{ticketId}/resolve 并带 resolution_note=客户自行解决，检查 HTTP 状态码 403 且 error.code 等于 FORBIDDEN。",
+              "probe": "",
+              "source": "来自构想：普通客户不能代替坐席回复内部评论或解决工单。"
+            }
+          ]
+        },
+        {
+          "id": "M5",
+          "name": "SLA 工作日历、节假日与扫描告警",
+          "goal": "SLA 按优先级时长、租户工作时间和节假日计算；挂起默认不暂停计时；扫描任务产生快到期的与已超期告警。",
+          "priority": "P0",
+          "acceptance": [
+            {
+              "id": "AC-5.1",
+              "text": "节假日不推进 SLA：租户管理员 PUT /api/work-hours 返回 200 配置周一至周五 09:00-18:00；POST /api/holidays 返回 201 配置 2025-01-07；在 APP_NOW=2025-01-06T17:45:00Z 创建 P1 工单返回 201，GET /api/tickets/{ticketId} 返回 200 且 first_response_due_at=2025-01-08T09:15:00Z。",
+              "measure": "以租户管理员调用 PUT /api/work-hours，请求体设置 weekdays=1,2,3,4,5、start=09:00、end=18:00，检查 HTTP 状态码 200；调用 POST /api/holidays 设置 date=2025-01-07，检查 HTTP 状态码 201；在 APP_NOW=2025-01-06T17:45:00Z 以员工调用 POST /api/tickets 创建 priority=P1 工单，检查 HTTP 状态码 201；调用 GET /api/tickets/{ticketId}，检查 first_response_due_at 字符串等于 2025-01-08T09:15:00Z。",
+              "probe": "",
+              "source": "来自构想：SLA 根据工单优先级、租户的工作日历和工作时间计算；周末和租户配置的节假日不应该推进 SLA 计时。"
+            },
+            {
+              "id": "AC-5.2",
+              "text": "挂起默认不暂停 SLA：P1 工单在 APP_NOW=2025-01-06T09:00:00Z 创建后 first_response_due_at=2025-01-06T09:30:00Z；坐席在 09:10 调用 POST /api/tickets/{ticketId}/suspend 返回 200，再调用 POST /api/tickets/{ticketId}/resume 返回 200；GET /api/tickets/{ticketId} 返回 200，first_response_due_at 仍等于 2025-01-06T09:30:00Z。",
+              "measure": "在 APP_NOW=2025-01-06T09:00:00Z 创建 P1 工单，记录 first_response_due_at；将 APP_NOW 设为 2025-01-06T09:10:00Z 后调用 POST /api/tickets/{ticketId}/suspend，检查 HTTP 状态码 200；将 APP_NOW 设为 2025-01-06T09:20:00Z 后调用 POST /api/tickets/{ticketId}/resume，检查 HTTP 状态码 200；调用 GET /api/tickets/{ticketId}，检查 first_response_due_at 等于 2025-01-06T09:30:00Z。",
+              "probe": "",
+              "source": "来自构想：挂起状态是否暂停 SLA 需要讨论；本草案按默认值不暂停验收。"
+            },
+            {
+              "id": "AC-5.3",
+              "text": "扫描产生已超期告警：在 APP_NOW=2025-01-06T09:00:00Z 创建 P1 工单，APP_NOW=2025-01-06T10:00:00Z 时租户管理员调用 POST /api/sla/scan 返回 200；GET /api/sla/alerts 返回 200 且包含该 ticketId 的 alert_type=OVERDUE。",
+              "measure": "在 APP_NOW=2025-01-06T09:00:00Z 创建 P1 工单，记录 ticketId；将 APP_NOW 设为 2025-01-06T10:00:00Z，以租户管理员调用 POST /api/sla/scan，检查 HTTP 状态码 200；调用 GET /api/sla/alerts，检查 HTTP 状态码 200 且 alerts 数组中存在 ticket_id 等于该 ticketId 且 alert_type 等于 OVERDUE 的元素。",
+              "probe": "",
+              "source": "来自构想：每天有一次扫描任务，检查快到期和已超期的工单，并产生告警。"
+            }
+          ]
+        },
+        {
+          "id": "M6",
+          "name": "角色权限边界与平台隔离",
+          "goal": "租户坐席只能处理指派给自己的工单；租户管理员只能管理本租户；平台管理员不能读取租户工单正文；员工只能查看自己的工单。",
+          "priority": "P0",
+          "acceptance": [
+            {
+              "id": "AC-6.1",
+              "text": "同租户未指派坐席不能处理该工单：租户管理员将工单指派给 agent1 后，agent2 调用 POST /api/tickets/{ticketId}/suspend 返回 403 且 error.code=FORBIDDEN。",
+              "measure": "在同一租户创建 agent1 与 agent2；租户管理员调用 POST /api/tickets/{ticketId}/assign 指派给 agent1，检查 HTTP 状态码 200；以 agent2 登录调用 POST /api/tickets/{ticketId}/suspend，检查 HTTP 状态码 403 且 error.code 等于 FORBIDDEN。",
+              "probe": "",
+              "source": "来自构想：坐席只能处理被指派给自己或本租户管理员允许的工单。"
+            },
+            {
+              "id": "AC-6.2",
+              "text": "租户管理员不能创建平台租户：租户管理员调用 POST /api/tenants 返回 403 且 error.code=FORBIDDEN。",
+              "measure": "以租户管理员登录调用 POST /api/tenants，请求体包含 name=illegal-tenant，检查 HTTP 状态码 403 且 error.code 等于 FORBIDDEN。",
+              "probe": "",
+              "source": "来自构想：租户管理员只能管理本租户。"
+            },
+            {
+              "id": "AC-6.3",
+              "text": "平台管理员不能读取租户工单正文：平台管理员调用 GET /api/tickets/{ticketId} 返回 403 且 error.code=FORBIDDEN，响应 JSON 不含该工单 title。",
+              "measure": "在任一租户创建 title=tenant-private 的工单，记录 ticketId；以平台管理员登录调用 GET /api/tickets/{ticketId}，检查 HTTP 状态码 403 且响应体文本不包含 tenant-private。",
+              "probe": "",
+              "source": "来自构想：平台管理员能管理租户，但不能直接读某租户的工单内容。"
+            },
+            {
+              "id": "AC-6.4",
+              "text": "员工不能查看同租户其他员工工单：员工 employee2 调用 GET /api/tickets/{ticketId} 读取 employee1 创建的工单，返回 404 且响应 JSON 不含该工单 title。",
+              "measure": "以 employee1 登录调用 POST /api/tickets 创建 title=employee1-private，检查 HTTP 状态码 201 并记录 ticketId；以 employee2 登录调用 GET /api/tickets/{ticketId}，检查 HTTP 状态码 404 且响应体文本不包含 employee1-private。",
+              "probe": "",
+              "source": "来自构想：普通客户只能查看自己提交的工单；本草案按默认值不可见同租户其他员工工单。"
+            }
+          ]
+        },
+        {
+          "id": "M7",
+          "name": "统计、审计与平台管理",
+          "goal": "租户管理员查看本租户工单列表、状态统计、SLA 超时和审计日志；平台管理员查看租户列表与汇总指标并管理平台账号。",
+          "priority": "P1",
+          "acceptance": [
+            {
+              "id": "AC-7.1",
+              "text": "租户统计返回状态计数与超时计数：租户管理员调用 GET /api/stats/overview 返回 200，响应 JSON 含 total、by_status、sla_overdue 三个字段；by_status 至少含 new、open、pending、resolved、closed 五个键。",
+              "measure": "在该租户存在至少 1 张 new 工单、1 张 open 工单与 1 张 resolved 工单后，以租户管理员登录调用 GET /api/stats/overview，检查 HTTP 状态码 200；检查 total 为整数且大于等于 3，by_status 为对象且包含 new、open、pending、resolved、closed 五个键，sla_overdue 为整数且大于等于 0。",
+              "probe": "",
+              "source": "来自构想：租户管理员或管理员能看到本租户的工单列表、状态统计、SLA 超时情况。"
+            },
+            {
+              "id": "AC-7.2",
+              "text": "审计日志记录关键操作：租户管理员调用 GET /api/audit-logs 返回 200，返回的 entries 至少包含 action=ASSIGN 与 action=RESOLVE 两条记录，且均含 actor_id、ticket_id、created_at。",
+              "measure": "先执行一次指派和一次解决；以租户管理员登录调用 GET /api/audit-logs，检查 HTTP 状态码 200；检查 entries 数组至少存在 action 等于 ASSIGN 和 action 等于 RESOLVE 的元素各 1 条；每条记录含 actor_id、ticket_id、created_at 字段且 created_at 以 Z 结尾。",
+              "probe": "",
+              "source": "来自构想：系统要记录关键操作的审计日志。"
+            },
+            {
+              "id": "AC-7.3",
+              "text": "平台管理员查看租户列表与汇总指标且不含工单正文：平台管理员 GET /api/tenants 返回 200，items 中每个租户含 id、name、ticket_count，响应 JSON 不含任何工单 title 或 description；平台管理员 POST /api/platform/users 返回 201。",
+              "measure": "以平台管理员登录调用 GET /api/tenants，检查 HTTP 状态码 200；检查 items 数组长度大于等于 2，每个元素存在 id、name、ticket_count；检查响应体文本不包含字符串 tenant-private；调用 POST /api/platform/users 创建 username=platform-op、password=Passw0rd!、role=platform_admin，检查 HTTP 状态码 201。",
+              "probe": "",
+              "source": "来自构想：平台管理员能管理租户；能看到租户列表和汇总指标，但不能进入某个租户读取工单正文。"
+            }
+          ]
+        },
+        {
+          "id": "M8",
+          "name": "浏览器角色工作台隔离",
+          "goal": "四类角色登录后默认首页、导航菜单、列表范围、可见字段与操作按钮按角色区分；页面级隔离不是仅按钮置灰。",
+          "priority": "P0",
+          "acceptance": [
+            {
+              "id": "AC-8.1",
+              "text": "甲方员工工作台页面只出现我的工单与新建工单：员工登录后 GET /app/employee 返回 200，HTML 包含“我的工单”和“新建工单”，不包含“统计”、“审计”、“待处理队列”、“租户管理”。",
+              "measure": "以员工会话执行 GET /app/employee，检查 HTTP 状态码 200；对响应体执行 grep，要求同时包含字符串 我的工单 与 新建工单，且不包含 统计、审计、待处理队列、租户管理 四个字符串，grep 检查退出码为 0。",
+              "probe": "",
+              "source": "来自构想：甲方员工登录后是“我的工单 + 新建工单”，看不到内部评论、指派、挂起、解决、统计和审计。"
+            },
+            {
+              "id": "AC-8.2",
+              "text": "租户坐席工作台页面只出现待处理队列与我负责的工单：坐席登录后 GET /app/agent 返回 200，HTML 包含“待处理队列”和“我负责的工单”，不包含“租户管理”、“全局配置”、“审计”。",
+              "measure": "以坐席会话执行 GET /app/agent，检查 HTTP 状态码 200；对响应体执行 grep，要求同时包含字符串 待处理队列 与 我负责的工单，且不包含 租户管理、全局配置、审计 三个字符串，grep 检查退出码为 0。",
+              "probe": "",
+              "source": "来自构想：租户坐席登录后是“待处理队列 + 我负责的工单”。"
+            },
+            {
+              "id": "AC-8.3",
+              "text": "租户管理员工作台页面出现本租户工单、成员、SLA 策略、统计、审计：租户管理员登录后 GET /app/tenant-admin 返回 200，HTML 包含“本租户工单”、“成员”、“SLA 策略”、“统计”、“审计”，不包含“平台账号”。",
+              "measure": "以租户管理员会话执行 GET /app/tenant-admin，检查 HTTP 状态码 200；对响应体执行 grep，要求同时包含字符串 本租户工单、成员、SLA 策略、统计、审计，且不包含 平台账号，grep 检查退出码为 0。",
+              "probe": "",
+              "source": "来自构想：租户管理员登录后是“本租户工单 + 成员 + SLA 策略/节假日 + 统计 + 审计”。"
+            },
+            {
+              "id": "AC-8.4",
+              "text": "平台管理员工作台页面出现租户管理、平台账号、全局配置：平台管理员登录后 GET /app/platform-admin 返回 200，HTML 包含“租户管理”、“平台账号”、“全局配置”，不包含“待处理队列”。",
+              "measure": "以平台管理员会话执行 GET /app/platform-admin，检查 HTTP 状态码 200；对响应体执行 grep，要求同时包含字符串 租户管理、平台账号、全局配置，且不包含 待处理队列，grep 检查退出码为 0。",
+              "probe": "",
+              "source": "来自构想：平台管理员登录后是“租户管理 + 平台账号 + 全局配置”。"
+            }
+          ]
+        },
+        {
+          "id": "M9",
+          "name": "本地 JSON 持久化与并发安全",
+          "goal": "数据保存在本地 JSON 文件；并发写不丢失工单且写入原子化；列表接口支持分页与筛选。",
+          "priority": "P1",
+          "acceptance": [
+            {
+              "id": "AC-9.1",
+              "text": "并发创建工单不丢失：以员工会话并行发起 10 个 POST /api/tickets 请求，10 个请求均返回 201；随后 GET /api/tickets?page=1&page_size=100 返回 200，items 数量比创建前增加 10。",
+              "measure": "创建前调用 GET /api/tickets?page=1&page_size=100 记录 items 数量 n；对同一员工会话并行执行 10 个 curl 调用 POST /api/tickets，检查每个 HTTP 状态码均等于 201；再次调用 GET /api/tickets?page=1&page_size=100，检查 HTTP 状态码 200 且 items 数量等于 n+10。",
+              "probe": "",
+              "source": "来自构想：不能用真实数据库或外部服务，数据先放本地 JSON 文件，但要有并发控制和原子写入。"
+            },
+            {
+              "id": "AC-9.2",
+              "text": "JSON 文件保持可解析：并发创建后执行 jq empty data/tickets.json 退出码为 0，文件含全部新建 ticketId。",
+              "measure": "在 10 个并发 POST /api/tickets 全部返回 201 后执行命令 jq empty data/tickets.json，检查退出码等于 0；执行 grep 检查 data/tickets.json 中出现的 10 个新建 ticketId 字符串数量等于 10。",
+              "probe": "",
+              "source": "来自构想：本地 JSON 文件要有并发控制和原子写入。"
+            },
+            {
+              "id": "AC-9.3",
+              "text": "列表分页与筛选生效：GET /api/tickets?page=1&page_size=2&status=open 返回 200，items 长度小于等于 2，meta.page 等于 1，meta.page_size 等于 2，且所有 items 的 status 等于 open。",
+              "measure": "在存在至少 3 张 open 工单时调用 GET /api/tickets?page=1&page_size=2&status=open，检查 HTTP 状态码 200；检查响应 JSON 的 meta.page 等于 1、meta.page_size 等于 2、items 数组长度小于等于 2；逐个检查 items 元素的 status 等于 open。",
+              "probe": "",
+              "source": "来自构想：接口要统一返回 JSON，列表要有分页和筛选。"
+            }
+          ]
+        }
+      ],
+      "apis": [
+        "POST /api/auth/login（成功 200；凭证错误 401）",
+        "GET /api/auth/me（成功 200；未登录 401）",
+        "POST /api/tenants（成功 201；未登录 401；非平台管理员 403）",
+        "GET /api/tenants（成功 200；未登录 401；非平台管理员 403）",
+        "POST /api/tenants/{tenantId}/users（成功 201；未登录 401；非平台管理员或本租户管理员 403；跨租户 404）",
+        "GET /api/tenants/{tenantId}/users（成功 200；未登录 401；非平台管理员或本租户管理员 403；跨租户 404）",
+        "POST /api/platform/users（成功 201；未登录 401；非平台管理员 403）",
+        "GET /api/platform/users（成功 200；未登录 401；非平台管理员 403）",
+        "POST /api/tickets（成功 201；未登录 401；无权限 403）",
+        "GET /api/tickets（成功 200；未登录 401）",
+        "GET /api/tickets/{ticketId}（成功 200；未登录 401；跨租户或不存在 404；无权限 403）",
+        "PATCH /api/tickets/{ticketId}（成功 200；未登录 401；版本冲突 409；跨租户 404；无权限 403）",
+        "POST /api/tickets/{ticketId}/assign（成功 200；未登录 401；跨租户 404；无权限 403；非法状态 409）",
+        "POST /api/tickets/{ticketId}/comments（成功 201；未登录 401；跨租户 404；无权限 403）",
+        "POST /api/tickets/{ticketId}/suspend（成功 200；未登录 401；跨租户 404；无权限 403；非法状态 409）",
+        "POST /api/tickets/{ticketId}/resume（成功 200；未登录 401；跨租户 404；无权限 403；非法状态 409）",
+        "POST /api/tickets/{ticketId}/resolve（成功 200；未登录 401；缺少解决说明 400；无权限 403；跨租户 404；非法状态或并发冲突 409）",
+        "POST /api/tickets/{ticketId}/close（成功 200；未登录 401；无权限 403；跨租户 404；非法状态 409）",
+        "POST /api/tickets/{ticketId}/reopen（成功 200；未登录 401；无权限 403；跨租户 404；非法状态 409）",
+        "GET /api/sla-policies（成功 200；未登录 401）",
+        "PUT /api/sla-policies/{priority}（成功 200；未登录 401；非本租户管理员 403）",
+        "GET /api/work-hours（成功 200；未登录 401）",
+        "PUT /api/work-hours（成功 200；未登录 401；非本租户管理员 403）",
+        "POST /api/holidays（成功 201；未登录 401；非本租户管理员 403）",
+        "GET /api/holidays（成功 200；未登录 401）",
+        "POST /api/sla/scan（成功 200；未登录 401；非平台管理员或本租户管理员 403）",
+        "GET /api/sla/alerts（成功 200；未登录 401；无权限 403）",
+        "GET /api/stats/overview（成功 200；未登录 401；非本租户管理员 403）",
+        "GET /api/audit-logs（成功 200；未登录 401；非本租户管理员 403）",
+        "GET /app/employee（成功 200；未登录 302）",
+        "GET /app/agent（成功 200；未登录 302）",
+        "GET /app/tenant-admin（成功 200；未登录 302）",
+        "GET /app/platform-admin（成功 200；未登录 302）"
+      ],
+      "constraints": [
+        {
+          "id": "C1",
+          "text": "除 /app/* 页面路由外，所有 /api/* 接口统一返回 JSON，错误响应包含固定 error.code。",
+          "measure": "无 Cookie 调用 GET /api/tickets，检查 HTTP 状态码 401、Content-Type 包含 application/json、响应 JSON 存在 error.code 且等于 UNAUTHENTICATED；调用 GET /api/tickets/{不存在的id}，检查 404 且 error.code 等于 NOT_FOUND。"
+        },
+        {
+          "id": "C2",
+          "text": "所有 SLA 时间使用统一业务时间 APP_NOW（存在时），以 UTC ISO8601 存储和返回。",
+          "measure": "设置 APP_NOW=2025-01-06T09:00:00Z 后创建 P1 工单，检查 GET /api/tickets/{ticketId} 的 first_response_due_at 等于 2025-01-06T09:30:00Z 且字符串以 Z 结尾；resolution_due_at 等于 2025-01-06T13:00:00Z。"
+        },
+        {
+          "id": "C3",
+          "text": "运行期只读写本地 data/ 目录下的 JSON 文件，不连接真实数据库或外部服务。",
+          "measure": "创建一张工单后检查 data/tickets.json 存在且 jq empty data/tickets.json 退出码为 0；检查进程配置文件中不存在 mongodb://、mysql://、postgres://、redis:// 连接串。"
+        },
+        {
+          "id": "C4",
+          "text": "单进程下并发写必须使用版本号/冲突检测与原子写入，不能产生半写文件或覆盖丢单。",
+          "measure": "并行发起 10 个 POST /api/tickets 均返回 201 后，执行 jq empty data/tickets.json 退出码为 0，且 GET /api/tickets?page=1&page_size=100 的 items 数量比创建前增加 10。"
+        }
+      ],
+      "out_of_scope": [
+        {
+          "id": "OOS1",
+          "text": "真实短信、邮件通知"
+        },
+        {
+          "id": "OOS2",
+          "text": "第三方工单系统集成"
+        },
+        {
+          "id": "OOS3",
+          "text": "真实支付或计费"
+        },
+        {
+          "id": "OOS4",
+          "text": "多实例部署和分布式锁"
+        },
+        {
+          "id": "OOS5",
+          "text": "移动端原生应用"
+        },
+        {
+          "id": "OOS6",
+          "text": "复杂权限矩阵，仅实现平台管理员、租户管理员、租户坐席、甲方员工四类角色的基本权限"
+        },
+        {
+          "id": "OOS7",
+          "text": "多语言和国际化"
+        }
+      ],
+      "open_questions": []
+    }
+  },
+  "created_at": "2027-01-01T18:50:47",
+  "updated_at": "2027-01-01T18:50:47",
+  "revision": 1,
+  "content_hash": "aeef42266e837d6fbb720d7e9c3f7fd638d4857ec29bacfe6d9a4b174256cddf"
+}
