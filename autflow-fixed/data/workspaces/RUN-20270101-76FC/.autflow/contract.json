@@ -1,0 +1,4791 @@
+{
+  "contract_version": "1.0",
+  "project_id": "SP7",
+  "spec_id": "SP7",
+  "spec_revision": 3,
+  "spec_hash": "45d018e99d4f8cd4a7600627e2b874f8d0d7783d2fd63e67523be1347afd4975",
+  "status": "frozen",
+  "global": {
+    "runtime": {
+      "python": "3.11",
+      "framework": "auto",
+      "entry": "src.app:create_app",
+      "start_command": "python -m src.app",
+      "test_command": "python -m pytest -q"
+    },
+    "source_forbidden_imports": [
+      "tests",
+      "tests.*"
+    ],
+    "source_forbidden_patterns": [
+      "__wrapped__",
+      "__dict__",
+      "exec(",
+      "eval("
+    ],
+    "require_compile": true,
+    "require_import_smoke": true,
+    "default_max_auto_retries": 2,
+    "status_enum": [
+      "new",
+      "open",
+      "pending",
+      "resolved",
+      "closed"
+    ],
+    "constraints": [
+      "除 /app/* 页面路由外，所有 /api/* 接口统一返回 JSON，错误响应包含固定 error.code。（验证：无 Cookie 调用 GET /api/tickets，检查 HTTP 状态码 401、Content-Type 包含 application/json、响应 JSON 存在 error.code 且等于 UNAUTHENTICATED；调用 GET /api/tickets/{不存在的id}，检查 404 且 error.code 等于 NOT_FOUND。）",
+      "所有 SLA 时间使用统一业务时间 APP_NOW（存在时），以 UTC ISO8601 存储和返回。（验证：设置 APP_NOW=2025-01-06T09:00:00Z 后创建 P1 工单，检查 GET /api/tickets/{ticketId} 的 first_response_due_at 等于 2025-01-06T09:30:00Z 且字符串以 Z 结尾；resolution_due_at 等于 2025-01-06T13:00:00Z。）",
+      "运行期只读写本地 data/ 目录下的 JSON 文件，不连接真实数据库或外部服务。（验证：创建一张工单后检查 data/tickets.json 存在且 jq empty data/tickets.json 退出码为 0；检查进程配置文件中不存在 mongodb://、mysql://、postgres://、redis:// 连接串。）",
+      "单进程下并发写必须使用版本号/冲突检测与原子写入，不能产生半写文件或覆盖丢单。（验证：并行发起 10 个 POST /api/tickets 均返回 201 后，执行 jq empty data/tickets.json 退出码为 0，且 GET /api/tickets?page=1&page_size=100 的 items 数量比创建前增加 10。）",
+      "共享认证协议：登录请求体含 tenant_id、username、password；Cookie 名 session_id。M1负责账号与会话，其他模块使用其解析后的 actor={id,user_id,tenant_id,role}，id与user_id相同，不另造认证体系。",
+      "共享工单存储：data/tickets.json 为工单对象数组；工单所属员工字段统一 created_by（值为用户ID），各模块读取写入均使用此字段；assignee_id 为坐席ID。不得分别使用 requester_id、reporter_id、creator_id。工单读写、评论、权限、统计和页面使用同一文件与字段。",
+      "共享SLA存储：data/sla.json 为按 tenant_id 索引的对象，每个租户含 work_hours、holidays、policies、alerts；work_hours={weekdays:[1,2,3,4,5],start:\"09:00\",end:\"18:00\",timezone:\"UTC\"}，holidays为日期字符串数组，policies为按P1/P2/P3/P4索引的对象，策略含first_response_minutes、resolution_minutes，alerts为告警对象数组。M2创建期限与M5配置/扫描必须读取这一份结构，禁止另读work_hours.json或创建独立默认策略副本。",
+      "共享返回结构：工单创建和详情直接返回工单对象；列表返回 {items:[],meta:{page,page_size,total}}；SLA策略列表 {items:[]}；告警列表 {alerts:[]} 且告警条目含 ticket_id、alert_type（DUE_SOON或OVERDUE）；审计列表 {entries:[]} 且条目含 action、actor_id、ticket_id、created_at。各模块和装配层必须一致，不得把 alerts/entries 替换为 items。",
+      "共享错误语义：未登录401 UNAUTHENTICATED；无权限403 FORBIDDEN；不存在或不可见404 NOT_FOUND；非法流转409 INVALID_TRANSITION；旧版本或并发解决冲突409 VERSION_CONFLICT；缺少解决说明400 VALIDATION_ERROR。各实现不得将409错误统一替换为CONFLICT。",
+      "验收覆盖：需求、设计、实现、测试必须明确覆盖 AC-M1-01~03、AC-M2-01~02、AC-M3-01~05、AC-M4-01~03、AC-M5-01~03、AC-M6-01~04、AC-M7-01~03、AC-M8-01~04、AC-M9-01~03 以及原4条全局约束。",
+      "页面认证：原接口约定的未登录访问角色页面返回302跳转到登录入口；结构化API抽取未列3xx不表示禁止302。有效会话访问对应角色页面返回200，按角色隔离内容。"
+    ],
+    "protocols": [
+      {
+        "acceptance_id": "AC-M1-01",
+        "statement": "同一用户名可在不同租户下作为独立账号登录：平台管理员 POST /api/tenants 返回 201 创建 tenant-a 与 tenant-b；POST /api/tenants/{tenantId}/users 返回 201 分别创建 username=alice；两个 alice 分别 POST /api/auth/login 返回 200，随后 GET /api/auth/me 返回 200 且 tenant_id 不同。；验证：用平台管理员会话依次调用 POST /api/tenants 两次，记录两个 tenantId；分别调用 POST /api/tenants/{tenantId}/users 创建 username=alice、password=Passw0rd!；分别调用 POST /api/auth/login，检查 HTTP 状态码 200 且响应体 has tenant_id；分别用各自登录 Cookie 调用 GET /api/auth/me，检查 HTTP 状态码 200 且两个 tenant_id 分别等于两个 tenantId。"
+      },
+      {
+        "acceptance_id": "AC-M1-02",
+        "statement": "未登录访问受保护接口返回 401：无会话 Cookie 调用 GET /api/tickets 返回 401 且 JSON error.code=UNAUTHENTICATED；无会话 Cookie 调用 GET /api/auth/me 返回 401。；验证：清空 Cookie 后执行 GET /api/tickets，检查 HTTP 状态码 401、Content-Type 包含 application/json、error.code 等于 UNAUTHENTICATED；再执行 GET /api/auth/me，检查 HTTP 状态码 401。"
+      },
+      {
+        "acceptance_id": "AC-M1-03",
+        "statement": "租户 A 账号读取租户 B 工单返回 404 且不泄露存在性：tenant-b 员工登录后 POST /api/tickets 返回 201 得到 ticketId；tenant-a 坐席登录后 GET /api/tickets/{ticketId} 返回 404，响应 JSON 不含该工单 title 与 description；GET /api/tickets 返回 200 且 items 中不含该 ticketId。；验证：在 tenant-b 以员工登录调用 POST /api/tickets 创建 title=tenant-b-secret 的工单，记录 ticketId；以 tenant-a 坐席登录调用 GET /api/tickets/{ticketId}，检查 HTTP 状态码 404、响应体不包含字符串 tenant-b-secret；再调用 GET /api/tickets，检查 HTTP 状态码 200 且 items 数组无 id 等于该 ticketId 的元素。"
+      },
+      {
+        "acceptance_id": "AC-M2-01",
+        "statement": "员工创建工单返回 201 并包含首次响应期限与解决期限：以员工登录调用 POST /api/tickets 提交 title=printer-down、description=无法打印、priority=P1，返回 201 且 ticket 对象含 id、status=new、first_response_due_at、resolution_due_at、version。；验证：在 APP_NOW=2025-01-06T09:00:00Z、工作日 09:00-18:00、无节假日的租户中，以员工登录调用 POST /api/tickets，检查 HTTP 状态码 201；检查响应 JSON 的 status 等于 new，first_response_due_at 与 resolution_due_at 均为 UTC ISO8601 字符串并以 Z 结尾，version 为整数且大于等于 1。"
+      },
+      {
+        "acceptance_id": "AC-M2-02",
+        "statement": "优先级默认时长可查询：租户管理员登录 GET /api/sla-policies 返回 200，包含 P1 的 first_response_minutes=30、resolution_minutes=240，以及 P2/P3/P4 的配置项。；验证：以租户管理员登录调用 GET /api/sla-policies，检查 HTTP 状态码 200；检查响应 JSON 中存在 priority=P1 且 first_response_minutes 等于 30、resolution_minutes 等于 240；同时检查 P2、P3、P4 三个 priority 均存在且 first_response_minutes 与 resolution_minutes 为整数。"
+      },
+      {
+        "acceptance_id": "AC-M4-02",
+        "statement": "员工看不到内部评论：坐席调用 POST /api/tickets/{ticketId}/comments 提交 visibility=internal、body=internal-note 返回 201；该工单提交员工调用 GET /api/tickets/{ticketId} 返回 200，响应 JSON 不包含字符串 internal-note。；验证：以坐席登录调用 POST /api/tickets/{ticketId}/comments，请求体包含 visibility=internal、body=internal-note，检查 HTTP 状态码 201；以该工单提交员工登录调用 GET /api/tickets/{ticketId}，检查 HTTP 状态码 200 且响应体文本不包含 internal-note。"
+      },
+      {
+        "acceptance_id": "AC-M6-03",
+        "statement": "平台管理员不能读取租户工单正文：平台管理员调用 GET /api/tickets/{ticketId} 返回 403 且 error.code=FORBIDDEN，响应 JSON 不含该工单 title。；验证：在任一租户创建 title=tenant-private 的工单，记录 ticketId；以平台管理员登录调用 GET /api/tickets/{ticketId}，检查 HTTP 状态码 403 且响应体文本不包含 tenant-private。"
+      },
+      {
+        "acceptance_id": "AC-M6-04",
+        "statement": "员工不能查看同租户其他员工工单：员工 employee2 调用 GET /api/tickets/{ticketId} 读取 employee1 创建的工单，返回 404 且响应 JSON 不含该工单 title。；验证：以 employee1 登录调用 POST /api/tickets 创建 title=employee1-private，检查 HTTP 状态码 201 并记录 ticketId；以 employee2 登录调用 GET /api/tickets/{ticketId}，检查 HTTP 状态码 404 且响应体文本不包含 employee1-private。"
+      },
+      {
+        "acceptance_id": "AC-M7-01",
+        "statement": "租户统计返回状态计数与超时计数：租户管理员调用 GET /api/stats/overview 返回 200，响应 JSON 含 total、by_status、sla_overdue 三个字段；by_status 至少含 new、open、pending、resolved、closed 五个键。；验证：在该租户存在至少 1 张 new 工单、1 张 open 工单与 1 张 resolved 工单后，以租户管理员登录调用 GET /api/stats/overview，检查 HTTP 状态码 200；检查 total 为整数且大于等于 3，by_status 为对象且包含 new、open、pending、resolved、closed 五个键，sla_overdue 为整数且大于等于 0。"
+      },
+      {
+        "acceptance_id": "AC-M7-03",
+        "statement": "平台管理员查看租户列表与汇总指标且不含工单正文：平台管理员 GET /api/tenants 返回 200，items 中每个租户含 id、name、ticket_count，响应 JSON 不含任何工单 title 或 description；平台管理员 POST /api/platform/users 返回 201。；验证：以平台管理员登录调用 GET /api/tenants，检查 HTTP 状态码 200；检查 items 数组长度大于等于 2，每个元素存在 id、name、ticket_count；检查响应体文本不包含字符串 tenant-private；调用 POST /api/platform/users 创建 username=platform-op、password=Passw0rd!、role=platform_admin，检查 HTTP 状态码 201。"
+      },
+      {
+        "acceptance_id": "AC-M8-01",
+        "statement": "甲方员工工作台页面只出现我的工单与新建工单：员工登录后 GET /app/employee 返回 200，HTML 包含“我的工单”和“新建工单”，不包含“统计”、“审计”、“待处理队列”、“租户管理”。；验证：以员工会话执行 GET /app/employee，检查 HTTP 状态码 200；对响应体执行 grep，要求同时包含字符串 我的工单 与 新建工单，且不包含 统计、审计、待处理队列、租户管理 四个字符串，grep 检查退出码为 0。"
+      },
+      {
+        "acceptance_id": "AC-M8-02",
+        "statement": "租户坐席工作台页面只出现待处理队列与我负责的工单：坐席登录后 GET /app/agent 返回 200，HTML 包含“待处理队列”和“我负责的工单”，不包含“租户管理”、“全局配置”、“审计”。；验证：以坐席会话执行 GET /app/agent，检查 HTTP 状态码 200；对响应体执行 grep，要求同时包含字符串 待处理队列 与 我负责的工单，且不包含 租户管理、全局配置、审计 三个字符串，grep 检查退出码为 0。"
+      },
+      {
+        "acceptance_id": "AC-M8-03",
+        "statement": "租户管理员工作台页面出现本租户工单、成员、SLA 策略、统计、审计：租户管理员登录后 GET /app/tenant-admin 返回 200，HTML 包含“本租户工单”、“成员”、“SLA 策略”、“统计”、“审计”，不包含“平台账号”。；验证：以租户管理员会话执行 GET /app/tenant-admin，检查 HTTP 状态码 200；对响应体执行 grep，要求同时包含字符串 本租户工单、成员、SLA 策略、统计、审计，且不包含 平台账号，grep 检查退出码为 0。"
+      },
+      {
+        "acceptance_id": "AC-M8-04",
+        "statement": "平台管理员工作台页面出现租户管理、平台账号、全局配置：平台管理员登录后 GET /app/platform-admin 返回 200，HTML 包含“租户管理”、“平台账号”、“全局配置”，不包含“待处理队列”。；验证：以平台管理员会话执行 GET /app/platform-admin，检查 HTTP 状态码 200；对响应体执行 grep，要求同时包含字符串 租户管理、平台账号、全局配置，且不包含 待处理队列，grep 检查退出码为 0。"
+      },
+      {
+        "acceptance_id": "AC-M9-01",
+        "statement": "并发创建工单不丢失：以员工会话并行发起 10 个 POST /api/tickets 请求，10 个请求均返回 201；随后 GET /api/tickets?page=1&page_size=100 返回 200，items 数量比创建前增加 10。；验证：创建前调用 GET /api/tickets?page=1&page_size=100 记录 items 数量 n；对同一员工会话并行执行 10 个 curl 调用 POST /api/tickets，检查每个 HTTP 状态码均等于 201；再次调用 GET /api/tickets?page=1&page_size=100，检查 HTTP 状态码 200 且 items 数量等于 n+10。"
+      },
+      {
+        "acceptance_id": "AC-M9-03",
+        "statement": "列表分页与筛选生效：GET /api/tickets?page=1&page_size=2&status=open 返回 200，items 长度小于等于 2，meta.page 等于 1，meta.page_size 等于 2，且所有 items 的 status 等于 open。；验证：在存在至少 3 张 open 工单时调用 GET /api/tickets?page=1&page_size=2&status=open，检查 HTTP 状态码 200；检查响应 JSON 的 meta.page 等于 1、meta.page_size 等于 2、items 数组长度小于等于 2；逐个检查 items 元素的 status 等于 open。"
+      },
+      {
+        "acceptance_id": "AC-APP-C01",
+        "statement": "除 /app/* 页面路由外，所有 /api/* 接口统一返回 JSON，错误响应包含固定 error.code。（验证：无 Cookie 调用 GET /api/tickets，检查 HTTP 状态码 401、Content-Type 包含 application/json、响应 JSON 存在 error.code 且等于 UNAUTHENTICATED；调用 GET /api/tickets/{不存在的id}，检查 404 且 error.code 等于 NOT_FOUND。）"
+      },
+      {
+        "acceptance_id": "AC-APP-C05",
+        "statement": "共享认证协议：登录请求体含 tenant_id、username、password；Cookie 名 session_id。M1负责账号与会话，其他模块使用其解析后的 actor={id,user_id,tenant_id,role}，id与user_id相同，不另造认证体系。"
+      },
+      {
+        "acceptance_id": "AC-APP-C09",
+        "statement": "共享错误语义：未登录401 UNAUTHENTICATED；无权限403 FORBIDDEN；不存在或不可见404 NOT_FOUND；非法流转409 INVALID_TRANSITION；旧版本或并发解决冲突409 VERSION_CONFLICT；缺少解决说明400 VALIDATION_ERROR。各实现不得将409错误统一替换为CONFLICT。"
+      },
+      {
+        "acceptance_id": "AC-APP-C11",
+        "statement": "页面认证：原接口约定的未登录访问角色页面返回302跳转到登录入口；结构化API抽取未列3xx不表示禁止302。有效会话访问对应角色页面返回200，按角色隔离内容。"
+      }
+    ],
+    "seed_contract": {
+      "classroom_ids": [],
+      "classroom_building": "",
+      "required_students": [],
+      "timetable_entries": [],
+      "classroom_attrs": [],
+      "other_capacity_max": null,
+      "sources": []
+    }
+  },
+  "modules": [
+    {
+      "module_id": "M1",
+      "name": "租户、账号与鉴权",
+      "kind": "shared",
+      "owned_paths": [
+        "src/m1/service.py",
+        "src/m1/models.py",
+        "src/api/m1.py"
+      ],
+      "public_api": [],
+      "depends_on": [],
+      "acceptance_ids": [
+        "AC-M1-01",
+        "AC-M1-02",
+        "AC-M1-03",
+        "AC-M1-MOD"
+      ]
+    },
+    {
+      "module_id": "M2",
+      "name": "工单创建与期限展示",
+      "kind": "shared",
+      "owned_paths": [
+        "src/m2/service.py",
+        "src/m2/models.py",
+        "src/api/m2.py"
+      ],
+      "public_api": [],
+      "depends_on": [],
+      "acceptance_ids": [
+        "AC-M2-01",
+        "AC-M2-02",
+        "AC-M2-MOD"
+      ]
+    },
+    {
+      "module_id": "M3",
+      "name": "工单流转、版本冲突与并发解决",
+      "kind": "shared",
+      "owned_paths": [
+        "src/m3/service.py",
+        "src/m3/models.py",
+        "src/api/m3.py"
+      ],
+      "public_api": [],
+      "depends_on": [],
+      "acceptance_ids": [
+        "AC-M3-01",
+        "AC-M3-02",
+        "AC-M3-03",
+        "AC-M3-04",
+        "AC-M3-05",
+        "AC-M3-MOD"
+      ]
+    },
+    {
+      "module_id": "M4",
+      "name": "评论、首次响应与客户可见性",
+      "kind": "shared",
+      "owned_paths": [
+        "src/m4/service.py",
+        "src/m4/models.py"
+      ],
+      "public_api": [],
+      "depends_on": [],
+      "acceptance_ids": [
+        "AC-M4-01",
+        "AC-M4-02",
+        "AC-M4-03",
+        "AC-M4-MOD"
+      ]
+    },
+    {
+      "module_id": "M5",
+      "name": "SLA 工作日历、节假日与扫描告警",
+      "kind": "shared",
+      "owned_paths": [
+        "src/sla/service.py",
+        "src/sla/models.py"
+      ],
+      "public_api": [],
+      "depends_on": [],
+      "acceptance_ids": [
+        "AC-M5-01",
+        "AC-M5-02",
+        "AC-M5-03",
+        "AC-M5-MOD"
+      ]
+    },
+    {
+      "module_id": "M6",
+      "name": "角色权限边界与平台隔离",
+      "kind": "shared",
+      "owned_paths": [
+        "src/m6/service.py",
+        "src/m6/models.py"
+      ],
+      "public_api": [],
+      "depends_on": [],
+      "acceptance_ids": [
+        "AC-M6-01",
+        "AC-M6-02",
+        "AC-M6-03",
+        "AC-M6-04",
+        "AC-M6-MOD"
+      ]
+    },
+    {
+      "module_id": "M7",
+      "name": "统计、审计与平台管理",
+      "kind": "shared",
+      "owned_paths": [
+        "src/m7/service.py",
+        "src/m7/models.py"
+      ],
+      "public_api": [],
+      "depends_on": [],
+      "acceptance_ids": [
+        "AC-M7-01",
+        "AC-M7-02",
+        "AC-M7-03",
+        "AC-M7-MOD"
+      ]
+    },
+    {
+      "module_id": "M8",
+      "name": "浏览器角色工作台隔离",
+      "kind": "frontend",
+      "owned_paths": [
+        "src/m8/view.js",
+        "src/m8/style.css"
+      ],
+      "public_api": [],
+      "depends_on": [],
+      "acceptance_ids": [
+        "AC-M8-01",
+        "AC-M8-02",
+        "AC-M8-03",
+        "AC-M8-04",
+        "AC-M8-MOD"
+      ]
+    },
+    {
+      "module_id": "M9",
+      "name": "本地 JSON 持久化与并发安全",
+      "kind": "shared",
+      "owned_paths": [
+        "src/json/service.py",
+        "src/json/models.py"
+      ],
+      "public_api": [],
+      "depends_on": [],
+      "acceptance_ids": [
+        "AC-M9-01",
+        "AC-M9-02",
+        "AC-M9-03",
+        "AC-M9-MOD"
+      ]
+    },
+    {
+      "module_id": "APP",
+      "name": "应用装配与运行入口",
+      "kind": "assembly",
+      "owned_paths": [
+        "src/app.py",
+        "src/server.py",
+        "start.sh",
+        "requirements.txt",
+        "static/index.html"
+      ],
+      "public_api": [
+        "create_app()"
+      ],
+      "depends_on": [
+        "M1",
+        "M2",
+        "M3",
+        "M4",
+        "M5",
+        "M6",
+        "M7",
+        "M8",
+        "M9"
+      ],
+      "acceptance_ids": [
+        "AC-APP-01",
+        "AC-APP-02",
+        "AC-APP-03",
+        "AC-INT-E2E",
+        "AC-INT-REG",
+        "AC-APP-C01",
+        "AC-APP-C02",
+        "AC-APP-C03",
+        "AC-APP-C04",
+        "AC-APP-C05",
+        "AC-APP-C06",
+        "AC-APP-C07",
+        "AC-APP-C08",
+        "AC-APP-C09",
+        "AC-APP-C10",
+        "AC-APP-C11"
+      ]
+    },
+    {
+      "module_id": "INT",
+      "name": "集成联调与整体验收",
+      "kind": "integration",
+      "owned_paths": [
+        "tests/test_integration.py"
+      ],
+      "public_api": [],
+      "depends_on": [
+        "APP"
+      ],
+      "acceptance_ids": []
+    }
+  ],
+  "tasks": [
+    {
+      "task_id": "T1",
+      "node_id": "N5",
+      "title": "工程骨架与环境搭建",
+      "kind": "coding",
+      "module_id": null,
+      "phase": "P1",
+      "depends_on": [],
+      "allowed_write": [
+        "src/__init__.py",
+        "tests/__init__.py",
+        "tests/test_smoke.py"
+      ],
+      "readonly": [
+        "app/**",
+        "static/**"
+      ],
+      "allowed_imports": [
+        "src.*",
+        "app.*",
+        "flask",
+        "sqlite3",
+        "pytest",
+        "docs/*",
+        "tests.test_smoke"
+      ],
+      "forbidden_imports": [
+        "tests",
+        "tests.*"
+      ],
+      "verifies_task_id": null,
+      "acceptance_ids": [],
+      "test_scope": null,
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T2",
+      "node_id": "N6",
+      "title": "固定数据文件与种子数据准备",
+      "kind": "coding",
+      "module_id": null,
+      "phase": "P1",
+      "depends_on": [
+        "T1"
+      ],
+      "allowed_write": [
+        "data/tickets.json",
+        "data/sla.json"
+      ],
+      "readonly": [
+        "tests/**",
+        "src/**",
+        "app/**",
+        "static/**"
+      ],
+      "allowed_imports": [
+        "src.*",
+        "app.*",
+        "flask",
+        "sqlite3",
+        "pytest",
+        "docs/*",
+        "tests.test_smoke"
+      ],
+      "forbidden_imports": [
+        "tests",
+        "tests.*"
+      ],
+      "verifies_task_id": null,
+      "acceptance_ids": [
+        "AC-M1-01",
+        "AC-M1-02",
+        "AC-M1-03",
+        "AC-M2-01",
+        "AC-M2-02",
+        "AC-M3-01",
+        "AC-M3-02",
+        "AC-M3-03",
+        "AC-M3-04",
+        "AC-M3-05",
+        "AC-M4-01",
+        "AC-M4-02",
+        "AC-M4-03",
+        "AC-M5-01",
+        "AC-M5-02",
+        "AC-M5-03",
+        "AC-M6-01",
+        "AC-M6-02",
+        "AC-M6-03",
+        "AC-M6-04",
+        "AC-M7-01",
+        "AC-M7-02",
+        "AC-M7-03",
+        "AC-M8-01",
+        "AC-M8-02",
+        "AC-M8-03",
+        "AC-M8-04",
+        "AC-M9-01",
+        "AC-M9-02",
+        "AC-M9-03",
+        "AC-APP-01",
+        "AC-APP-02",
+        "AC-APP-03",
+        "AC-INT-E2E",
+        "AC-INT-REG",
+        "AC-APP-C01",
+        "AC-APP-C02",
+        "AC-APP-C03",
+        "AC-APP-C04",
+        "AC-APP-C05",
+        "AC-APP-C06",
+        "AC-APP-C07",
+        "AC-APP-C08",
+        "AC-APP-C09",
+        "AC-APP-C10",
+        "AC-APP-C11",
+        "AC-M1-MOD",
+        "AC-M2-MOD",
+        "AC-M3-MOD",
+        "AC-M4-MOD",
+        "AC-M5-MOD",
+        "AC-M6-MOD",
+        "AC-M7-MOD",
+        "AC-M8-MOD",
+        "AC-M9-MOD"
+      ],
+      "test_scope": null,
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T3",
+      "node_id": "N7",
+      "title": "「租户、账号与鉴权」方案与接口设计",
+      "kind": "coding",
+      "module_id": "M1",
+      "phase": "P1",
+      "depends_on": [
+        "T2"
+      ],
+      "allowed_write": [
+        "docs/design-m1.md"
+      ],
+      "readonly": [
+        "tests/**",
+        "src/app.py"
+      ],
+      "allowed_imports": [
+        "src.*",
+        "app.*",
+        "flask",
+        "sqlite3",
+        "pytest",
+        "docs/*",
+        "tests.test_smoke"
+      ],
+      "forbidden_imports": [
+        "tests",
+        "tests.*"
+      ],
+      "verifies_task_id": null,
+      "acceptance_ids": [
+        "AC-M1-01",
+        "AC-M1-02",
+        "AC-M1-03",
+        "AC-M1-MOD"
+      ],
+      "test_scope": null,
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T4",
+      "node_id": "N8",
+      "title": "「租户、账号与鉴权」验收测试冻结",
+      "kind": "testing",
+      "module_id": "M1",
+      "phase": "P3",
+      "depends_on": [
+        "T3"
+      ],
+      "allowed_write": [
+        "tests/test_m1.py"
+      ],
+      "readonly": [
+        "src/m1/service.py",
+        "src/m1/models.py",
+        "src/api/m1.py",
+        "src/app.py"
+      ],
+      "allowed_imports": [
+        "src.m1.*",
+        "src.api.m1",
+        "flask",
+        "sqlite3",
+        "pytest",
+        "src.shared.*"
+      ],
+      "forbidden_imports": [
+        "src.app",
+        "app",
+        "app.*",
+        "tests.*"
+      ],
+      "verifies_task_id": "T5",
+      "acceptance_ids": [
+        "AC-M1-MOD"
+      ],
+      "test_scope": {
+        "level": "module",
+        "allowed_test_files": [
+          "tests/test_m1.py"
+        ],
+        "may_import_app": false,
+        "may_start_server": false
+      },
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T5",
+      "node_id": "N9",
+      "title": "「租户、账号与鉴权」功能实现",
+      "kind": "coding",
+      "module_id": "M1",
+      "phase": "P2",
+      "depends_on": [
+        "T3",
+        "T4"
+      ],
+      "allowed_write": [
+        "src/m1/service.py",
+        "src/m1/models.py"
+      ],
+      "readonly": [
+        "tests/**",
+        "src/app.py"
+      ],
+      "allowed_imports": [
+        "src.*",
+        "app.*",
+        "flask",
+        "sqlite3",
+        "pytest",
+        "docs/*",
+        "tests.test_smoke"
+      ],
+      "forbidden_imports": [
+        "tests",
+        "tests.*"
+      ],
+      "verifies_task_id": null,
+      "acceptance_ids": [
+        "AC-M1-01",
+        "AC-M1-02",
+        "AC-M1-03",
+        "AC-M1-MOD"
+      ],
+      "test_scope": null,
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T6",
+      "node_id": "N10",
+      "title": "「租户、账号与鉴权」接口实现",
+      "kind": "coding",
+      "module_id": "M1",
+      "phase": "P2",
+      "depends_on": [
+        "T5"
+      ],
+      "allowed_write": [
+        "src/api/m1.py"
+      ],
+      "readonly": [
+        "tests/**",
+        "src/app.py"
+      ],
+      "allowed_imports": [
+        "src.*",
+        "app.*",
+        "flask",
+        "sqlite3",
+        "pytest",
+        "docs/*",
+        "tests.test_smoke"
+      ],
+      "forbidden_imports": [
+        "tests",
+        "tests.*"
+      ],
+      "verifies_task_id": null,
+      "acceptance_ids": [],
+      "test_scope": null,
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T7",
+      "node_id": "N11",
+      "title": "「租户、账号与鉴权」单元测试与回归",
+      "kind": "testing",
+      "module_id": "M1",
+      "phase": "P3",
+      "depends_on": [
+        "T6"
+      ],
+      "allowed_write": [],
+      "readonly": [
+        "src/m1/service.py",
+        "src/m1/models.py",
+        "src/api/m1.py",
+        "src/app.py"
+      ],
+      "allowed_imports": [
+        "src.m1.*",
+        "src.api.m1",
+        "flask",
+        "sqlite3",
+        "pytest",
+        "src.shared.*"
+      ],
+      "forbidden_imports": [
+        "src.app",
+        "app",
+        "app.*",
+        "tests.*"
+      ],
+      "verifies_task_id": "T5",
+      "acceptance_ids": [
+        "AC-M1-MOD"
+      ],
+      "test_scope": {
+        "level": "module",
+        "allowed_test_files": [
+          "tests/test_m1.py"
+        ],
+        "may_import_app": false,
+        "may_start_server": false
+      },
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T8",
+      "node_id": "N12",
+      "title": "「租户、账号与鉴权」代码评审",
+      "kind": "review",
+      "module_id": "M1",
+      "phase": "P4",
+      "depends_on": [
+        "T7"
+      ],
+      "allowed_write": [],
+      "readonly": [
+        "tests/**",
+        "src/**",
+        "app/**",
+        "static/**"
+      ],
+      "allowed_imports": [
+        "*"
+      ],
+      "forbidden_imports": [],
+      "verifies_task_id": null,
+      "acceptance_ids": [
+        "AC-M1-01",
+        "AC-M1-02",
+        "AC-M1-03",
+        "AC-M1-MOD"
+      ],
+      "test_scope": null,
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T9",
+      "node_id": "N13",
+      "title": "「工单创建与期限展示」方案与接口设计",
+      "kind": "coding",
+      "module_id": "M2",
+      "phase": "P1",
+      "depends_on": [
+        "T2"
+      ],
+      "allowed_write": [
+        "docs/design-m2.md"
+      ],
+      "readonly": [
+        "tests/**",
+        "src/app.py"
+      ],
+      "allowed_imports": [
+        "src.*",
+        "app.*",
+        "flask",
+        "sqlite3",
+        "pytest",
+        "docs/*",
+        "tests.test_smoke"
+      ],
+      "forbidden_imports": [
+        "tests",
+        "tests.*"
+      ],
+      "verifies_task_id": null,
+      "acceptance_ids": [
+        "AC-M2-01",
+        "AC-M2-02",
+        "AC-M2-MOD"
+      ],
+      "test_scope": null,
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T10",
+      "node_id": "N14",
+      "title": "「工单创建与期限展示」验收测试冻结",
+      "kind": "testing",
+      "module_id": "M2",
+      "phase": "P3",
+      "depends_on": [
+        "T9"
+      ],
+      "allowed_write": [
+        "tests/test_m2.py"
+      ],
+      "readonly": [
+        "src/m2/service.py",
+        "src/m2/models.py",
+        "src/api/m2.py",
+        "src/app.py"
+      ],
+      "allowed_imports": [
+        "src.m2.*",
+        "src.api.m2",
+        "flask",
+        "sqlite3",
+        "pytest",
+        "src.shared.*"
+      ],
+      "forbidden_imports": [
+        "src.app",
+        "app",
+        "app.*",
+        "tests.*"
+      ],
+      "verifies_task_id": "T11",
+      "acceptance_ids": [
+        "AC-M2-MOD"
+      ],
+      "test_scope": {
+        "level": "module",
+        "allowed_test_files": [
+          "tests/test_m2.py"
+        ],
+        "may_import_app": false,
+        "may_start_server": false
+      },
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T11",
+      "node_id": "N15",
+      "title": "「工单创建与期限展示」功能实现",
+      "kind": "coding",
+      "module_id": "M2",
+      "phase": "P2",
+      "depends_on": [
+        "T9",
+        "T10"
+      ],
+      "allowed_write": [
+        "src/m2/service.py",
+        "src/m2/models.py"
+      ],
+      "readonly": [
+        "tests/**",
+        "src/app.py"
+      ],
+      "allowed_imports": [
+        "src.*",
+        "app.*",
+        "flask",
+        "sqlite3",
+        "pytest",
+        "docs/*",
+        "tests.test_smoke"
+      ],
+      "forbidden_imports": [
+        "tests",
+        "tests.*"
+      ],
+      "verifies_task_id": null,
+      "acceptance_ids": [
+        "AC-M2-01",
+        "AC-M2-02",
+        "AC-M2-MOD"
+      ],
+      "test_scope": null,
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T12",
+      "node_id": "N16",
+      "title": "「工单创建与期限展示」接口实现",
+      "kind": "coding",
+      "module_id": "M2",
+      "phase": "P2",
+      "depends_on": [
+        "T11"
+      ],
+      "allowed_write": [
+        "src/api/m2.py"
+      ],
+      "readonly": [
+        "tests/**",
+        "src/app.py"
+      ],
+      "allowed_imports": [
+        "src.*",
+        "app.*",
+        "flask",
+        "sqlite3",
+        "pytest",
+        "docs/*",
+        "tests.test_smoke"
+      ],
+      "forbidden_imports": [
+        "tests",
+        "tests.*"
+      ],
+      "verifies_task_id": null,
+      "acceptance_ids": [],
+      "test_scope": null,
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T13",
+      "node_id": "N17",
+      "title": "「工单创建与期限展示」单元测试与回归",
+      "kind": "testing",
+      "module_id": "M2",
+      "phase": "P3",
+      "depends_on": [
+        "T12"
+      ],
+      "allowed_write": [],
+      "readonly": [
+        "src/m2/service.py",
+        "src/m2/models.py",
+        "src/api/m2.py",
+        "src/app.py"
+      ],
+      "allowed_imports": [
+        "src.m2.*",
+        "src.api.m2",
+        "flask",
+        "sqlite3",
+        "pytest",
+        "src.shared.*"
+      ],
+      "forbidden_imports": [
+        "src.app",
+        "app",
+        "app.*",
+        "tests.*"
+      ],
+      "verifies_task_id": "T11",
+      "acceptance_ids": [
+        "AC-M2-MOD"
+      ],
+      "test_scope": {
+        "level": "module",
+        "allowed_test_files": [
+          "tests/test_m2.py"
+        ],
+        "may_import_app": false,
+        "may_start_server": false
+      },
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T14",
+      "node_id": "N18",
+      "title": "「工单创建与期限展示」代码评审",
+      "kind": "review",
+      "module_id": "M2",
+      "phase": "P4",
+      "depends_on": [
+        "T13"
+      ],
+      "allowed_write": [],
+      "readonly": [
+        "tests/**",
+        "src/**",
+        "app/**",
+        "static/**"
+      ],
+      "allowed_imports": [
+        "*"
+      ],
+      "forbidden_imports": [],
+      "verifies_task_id": null,
+      "acceptance_ids": [
+        "AC-M2-01",
+        "AC-M2-02",
+        "AC-M2-MOD"
+      ],
+      "test_scope": null,
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T15",
+      "node_id": "N19",
+      "title": "「工单流转、版本冲突与并发解决」方案与接口设计",
+      "kind": "coding",
+      "module_id": "M3",
+      "phase": "P1",
+      "depends_on": [
+        "T2"
+      ],
+      "allowed_write": [
+        "docs/design-m3.md"
+      ],
+      "readonly": [
+        "tests/**",
+        "src/app.py"
+      ],
+      "allowed_imports": [
+        "src.*",
+        "app.*",
+        "flask",
+        "sqlite3",
+        "pytest",
+        "docs/*",
+        "tests.test_smoke"
+      ],
+      "forbidden_imports": [
+        "tests",
+        "tests.*"
+      ],
+      "verifies_task_id": null,
+      "acceptance_ids": [
+        "AC-M3-01",
+        "AC-M3-02",
+        "AC-M3-03",
+        "AC-M3-04",
+        "AC-M3-05",
+        "AC-M3-MOD"
+      ],
+      "test_scope": null,
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T16",
+      "node_id": "N20",
+      "title": "「工单流转、版本冲突与并发解决」验收测试冻结",
+      "kind": "testing",
+      "module_id": "M3",
+      "phase": "P3",
+      "depends_on": [
+        "T15"
+      ],
+      "allowed_write": [
+        "tests/test_m3.py"
+      ],
+      "readonly": [
+        "src/m3/service.py",
+        "src/m3/models.py",
+        "src/api/m3.py",
+        "src/app.py"
+      ],
+      "allowed_imports": [
+        "src.m3.*",
+        "src.api.m3",
+        "flask",
+        "sqlite3",
+        "pytest",
+        "src.shared.*"
+      ],
+      "forbidden_imports": [
+        "src.app",
+        "app",
+        "app.*",
+        "tests.*"
+      ],
+      "verifies_task_id": "T17",
+      "acceptance_ids": [
+        "AC-M3-MOD"
+      ],
+      "test_scope": {
+        "level": "module",
+        "allowed_test_files": [
+          "tests/test_m3.py"
+        ],
+        "may_import_app": false,
+        "may_start_server": false
+      },
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T17",
+      "node_id": "N21",
+      "title": "「工单流转、版本冲突与并发解决」功能实现",
+      "kind": "coding",
+      "module_id": "M3",
+      "phase": "P2",
+      "depends_on": [
+        "T15",
+        "T16"
+      ],
+      "allowed_write": [
+        "src/m3/service.py",
+        "src/m3/models.py"
+      ],
+      "readonly": [
+        "tests/**",
+        "src/app.py"
+      ],
+      "allowed_imports": [
+        "src.*",
+        "app.*",
+        "flask",
+        "sqlite3",
+        "pytest",
+        "docs/*",
+        "tests.test_smoke"
+      ],
+      "forbidden_imports": [
+        "tests",
+        "tests.*"
+      ],
+      "verifies_task_id": null,
+      "acceptance_ids": [
+        "AC-M3-01",
+        "AC-M3-02",
+        "AC-M3-03",
+        "AC-M3-04",
+        "AC-M3-05",
+        "AC-M3-MOD"
+      ],
+      "test_scope": null,
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T18",
+      "node_id": "N22",
+      "title": "「工单流转、版本冲突与并发解决」接口实现",
+      "kind": "coding",
+      "module_id": "M3",
+      "phase": "P2",
+      "depends_on": [
+        "T17"
+      ],
+      "allowed_write": [
+        "src/api/m3.py"
+      ],
+      "readonly": [
+        "tests/**",
+        "src/app.py"
+      ],
+      "allowed_imports": [
+        "src.*",
+        "app.*",
+        "flask",
+        "sqlite3",
+        "pytest",
+        "docs/*",
+        "tests.test_smoke"
+      ],
+      "forbidden_imports": [
+        "tests",
+        "tests.*"
+      ],
+      "verifies_task_id": null,
+      "acceptance_ids": [],
+      "test_scope": null,
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T19",
+      "node_id": "N23",
+      "title": "「工单流转、版本冲突与并发解决」单元测试与回归",
+      "kind": "testing",
+      "module_id": "M3",
+      "phase": "P3",
+      "depends_on": [
+        "T18"
+      ],
+      "allowed_write": [],
+      "readonly": [
+        "src/m3/service.py",
+        "src/m3/models.py",
+        "src/api/m3.py",
+        "src/app.py"
+      ],
+      "allowed_imports": [
+        "src.m3.*",
+        "src.api.m3",
+        "flask",
+        "sqlite3",
+        "pytest",
+        "src.shared.*"
+      ],
+      "forbidden_imports": [
+        "src.app",
+        "app",
+        "app.*",
+        "tests.*"
+      ],
+      "verifies_task_id": "T17",
+      "acceptance_ids": [
+        "AC-M3-MOD"
+      ],
+      "test_scope": {
+        "level": "module",
+        "allowed_test_files": [
+          "tests/test_m3.py"
+        ],
+        "may_import_app": false,
+        "may_start_server": false
+      },
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T20",
+      "node_id": "N24",
+      "title": "「工单流转、版本冲突与并发解决」代码评审",
+      "kind": "review",
+      "module_id": "M3",
+      "phase": "P4",
+      "depends_on": [
+        "T19"
+      ],
+      "allowed_write": [],
+      "readonly": [
+        "tests/**",
+        "src/**",
+        "app/**",
+        "static/**"
+      ],
+      "allowed_imports": [
+        "*"
+      ],
+      "forbidden_imports": [],
+      "verifies_task_id": null,
+      "acceptance_ids": [
+        "AC-M3-01",
+        "AC-M3-02",
+        "AC-M3-03",
+        "AC-M3-04",
+        "AC-M3-05",
+        "AC-M3-MOD"
+      ],
+      "test_scope": null,
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T21",
+      "node_id": "N25",
+      "title": "「评论、首次响应与客户可见性」方案与接口设计",
+      "kind": "coding",
+      "module_id": "M4",
+      "phase": "P1",
+      "depends_on": [
+        "T2"
+      ],
+      "allowed_write": [
+        "docs/design-m4.md"
+      ],
+      "readonly": [
+        "tests/**",
+        "src/app.py"
+      ],
+      "allowed_imports": [
+        "src.*",
+        "app.*",
+        "flask",
+        "sqlite3",
+        "pytest",
+        "docs/*",
+        "tests.test_smoke"
+      ],
+      "forbidden_imports": [
+        "tests",
+        "tests.*"
+      ],
+      "verifies_task_id": null,
+      "acceptance_ids": [
+        "AC-M4-01",
+        "AC-M4-02",
+        "AC-M4-03",
+        "AC-M4-MOD"
+      ],
+      "test_scope": null,
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T22",
+      "node_id": "N26",
+      "title": "「评论、首次响应与客户可见性」验收测试冻结",
+      "kind": "testing",
+      "module_id": "M4",
+      "phase": "P3",
+      "depends_on": [
+        "T21"
+      ],
+      "allowed_write": [
+        "tests/test_m4.py"
+      ],
+      "readonly": [
+        "src/m4/service.py",
+        "src/m4/models.py",
+        "src/app.py"
+      ],
+      "allowed_imports": [
+        "src.m4.*",
+        "src.api.m4",
+        "flask",
+        "sqlite3",
+        "pytest",
+        "src.shared.*"
+      ],
+      "forbidden_imports": [
+        "src.app",
+        "app",
+        "app.*",
+        "tests.*"
+      ],
+      "verifies_task_id": "T23",
+      "acceptance_ids": [
+        "AC-M4-MOD"
+      ],
+      "test_scope": {
+        "level": "module",
+        "allowed_test_files": [
+          "tests/test_m4.py"
+        ],
+        "may_import_app": false,
+        "may_start_server": false
+      },
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T23",
+      "node_id": "N27",
+      "title": "「评论、首次响应与客户可见性」功能实现",
+      "kind": "coding",
+      "module_id": "M4",
+      "phase": "P2",
+      "depends_on": [
+        "T21",
+        "T22"
+      ],
+      "allowed_write": [
+        "src/m4/service.py",
+        "src/m4/models.py"
+      ],
+      "readonly": [
+        "tests/**",
+        "src/app.py"
+      ],
+      "allowed_imports": [
+        "src.*",
+        "app.*",
+        "flask",
+        "sqlite3",
+        "pytest",
+        "docs/*",
+        "tests.test_smoke"
+      ],
+      "forbidden_imports": [
+        "tests",
+        "tests.*"
+      ],
+      "verifies_task_id": null,
+      "acceptance_ids": [
+        "AC-M4-01",
+        "AC-M4-02",
+        "AC-M4-03",
+        "AC-M4-MOD"
+      ],
+      "test_scope": null,
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T24",
+      "node_id": "N28",
+      "title": "「评论、首次响应与客户可见性」单元测试与回归",
+      "kind": "testing",
+      "module_id": "M4",
+      "phase": "P3",
+      "depends_on": [
+        "T23"
+      ],
+      "allowed_write": [],
+      "readonly": [
+        "src/m4/service.py",
+        "src/m4/models.py",
+        "src/app.py"
+      ],
+      "allowed_imports": [
+        "src.m4.*",
+        "src.api.m4",
+        "flask",
+        "sqlite3",
+        "pytest",
+        "src.shared.*"
+      ],
+      "forbidden_imports": [
+        "src.app",
+        "app",
+        "app.*",
+        "tests.*"
+      ],
+      "verifies_task_id": "T23",
+      "acceptance_ids": [
+        "AC-M4-MOD"
+      ],
+      "test_scope": {
+        "level": "module",
+        "allowed_test_files": [
+          "tests/test_m4.py"
+        ],
+        "may_import_app": false,
+        "may_start_server": false
+      },
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T25",
+      "node_id": "N29",
+      "title": "「评论、首次响应与客户可见性」代码评审",
+      "kind": "review",
+      "module_id": "M4",
+      "phase": "P4",
+      "depends_on": [
+        "T24"
+      ],
+      "allowed_write": [],
+      "readonly": [
+        "tests/**",
+        "src/**",
+        "app/**",
+        "static/**"
+      ],
+      "allowed_imports": [
+        "*"
+      ],
+      "forbidden_imports": [],
+      "verifies_task_id": null,
+      "acceptance_ids": [
+        "AC-M4-01",
+        "AC-M4-02",
+        "AC-M4-03",
+        "AC-M4-MOD"
+      ],
+      "test_scope": null,
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T26",
+      "node_id": "N30",
+      "title": "「SLA 工作日历、节假日与扫描告警」方案与接口设计",
+      "kind": "coding",
+      "module_id": "M5",
+      "phase": "P1",
+      "depends_on": [
+        "T2"
+      ],
+      "allowed_write": [
+        "docs/design-sla.md"
+      ],
+      "readonly": [
+        "tests/**",
+        "src/app.py"
+      ],
+      "allowed_imports": [
+        "src.*",
+        "app.*",
+        "flask",
+        "sqlite3",
+        "pytest",
+        "docs/*",
+        "tests.test_smoke"
+      ],
+      "forbidden_imports": [
+        "tests",
+        "tests.*"
+      ],
+      "verifies_task_id": null,
+      "acceptance_ids": [
+        "AC-M5-01",
+        "AC-M5-02",
+        "AC-M5-03",
+        "AC-M5-MOD"
+      ],
+      "test_scope": null,
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T27",
+      "node_id": "N31",
+      "title": "「SLA 工作日历、节假日与扫描告警」验收测试冻结",
+      "kind": "testing",
+      "module_id": "M5",
+      "phase": "P3",
+      "depends_on": [
+        "T26"
+      ],
+      "allowed_write": [
+        "tests/test_sla.py"
+      ],
+      "readonly": [
+        "src/sla/service.py",
+        "src/sla/models.py",
+        "src/app.py"
+      ],
+      "allowed_imports": [
+        "src.m5.*",
+        "src.api.m5",
+        "flask",
+        "sqlite3",
+        "pytest",
+        "src.shared.*"
+      ],
+      "forbidden_imports": [
+        "src.app",
+        "app",
+        "app.*",
+        "tests.*"
+      ],
+      "verifies_task_id": "T28",
+      "acceptance_ids": [
+        "AC-M5-MOD"
+      ],
+      "test_scope": {
+        "level": "module",
+        "allowed_test_files": [
+          "tests/test_sla.py"
+        ],
+        "may_import_app": false,
+        "may_start_server": false
+      },
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T28",
+      "node_id": "N32",
+      "title": "「SLA 工作日历、节假日与扫描告警」功能实现",
+      "kind": "coding",
+      "module_id": "M5",
+      "phase": "P2",
+      "depends_on": [
+        "T26",
+        "T27"
+      ],
+      "allowed_write": [
+        "src/sla/service.py",
+        "src/sla/models.py"
+      ],
+      "readonly": [
+        "tests/**",
+        "src/app.py"
+      ],
+      "allowed_imports": [
+        "src.*",
+        "app.*",
+        "flask",
+        "sqlite3",
+        "pytest",
+        "docs/*",
+        "tests.test_smoke"
+      ],
+      "forbidden_imports": [
+        "tests",
+        "tests.*"
+      ],
+      "verifies_task_id": null,
+      "acceptance_ids": [
+        "AC-M5-01",
+        "AC-M5-02",
+        "AC-M5-03",
+        "AC-M5-MOD"
+      ],
+      "test_scope": null,
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T29",
+      "node_id": "N33",
+      "title": "「SLA 工作日历、节假日与扫描告警」单元测试与回归",
+      "kind": "testing",
+      "module_id": "M5",
+      "phase": "P3",
+      "depends_on": [
+        "T28"
+      ],
+      "allowed_write": [],
+      "readonly": [
+        "src/sla/service.py",
+        "src/sla/models.py",
+        "src/app.py"
+      ],
+      "allowed_imports": [
+        "src.m5.*",
+        "src.api.m5",
+        "flask",
+        "sqlite3",
+        "pytest",
+        "src.shared.*"
+      ],
+      "forbidden_imports": [
+        "src.app",
+        "app",
+        "app.*",
+        "tests.*"
+      ],
+      "verifies_task_id": "T28",
+      "acceptance_ids": [
+        "AC-M5-MOD"
+      ],
+      "test_scope": {
+        "level": "module",
+        "allowed_test_files": [
+          "tests/test_sla.py"
+        ],
+        "may_import_app": false,
+        "may_start_server": false
+      },
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T30",
+      "node_id": "N34",
+      "title": "「SLA 工作日历、节假日与扫描告警」代码评审",
+      "kind": "review",
+      "module_id": "M5",
+      "phase": "P4",
+      "depends_on": [
+        "T29"
+      ],
+      "allowed_write": [],
+      "readonly": [
+        "tests/**",
+        "src/**",
+        "app/**",
+        "static/**"
+      ],
+      "allowed_imports": [
+        "*"
+      ],
+      "forbidden_imports": [],
+      "verifies_task_id": null,
+      "acceptance_ids": [
+        "AC-M5-01",
+        "AC-M5-02",
+        "AC-M5-03",
+        "AC-M5-MOD"
+      ],
+      "test_scope": null,
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T31",
+      "node_id": "N35",
+      "title": "「角色权限边界与平台隔离」方案与接口设计",
+      "kind": "coding",
+      "module_id": "M6",
+      "phase": "P1",
+      "depends_on": [
+        "T2"
+      ],
+      "allowed_write": [
+        "docs/design-m6.md"
+      ],
+      "readonly": [
+        "tests/**",
+        "src/app.py"
+      ],
+      "allowed_imports": [
+        "src.*",
+        "app.*",
+        "flask",
+        "sqlite3",
+        "pytest",
+        "docs/*",
+        "tests.test_smoke"
+      ],
+      "forbidden_imports": [
+        "tests",
+        "tests.*"
+      ],
+      "verifies_task_id": null,
+      "acceptance_ids": [
+        "AC-M6-01",
+        "AC-M6-02",
+        "AC-M6-03",
+        "AC-M6-04",
+        "AC-M6-MOD"
+      ],
+      "test_scope": null,
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T32",
+      "node_id": "N36",
+      "title": "「角色权限边界与平台隔离」验收测试冻结",
+      "kind": "testing",
+      "module_id": "M6",
+      "phase": "P3",
+      "depends_on": [
+        "T31"
+      ],
+      "allowed_write": [
+        "tests/test_m6.py"
+      ],
+      "readonly": [
+        "src/m6/service.py",
+        "src/m6/models.py",
+        "src/app.py"
+      ],
+      "allowed_imports": [
+        "src.m6.*",
+        "src.api.m6",
+        "flask",
+        "sqlite3",
+        "pytest",
+        "src.shared.*"
+      ],
+      "forbidden_imports": [
+        "src.app",
+        "app",
+        "app.*",
+        "tests.*"
+      ],
+      "verifies_task_id": "T33",
+      "acceptance_ids": [
+        "AC-M6-MOD"
+      ],
+      "test_scope": {
+        "level": "module",
+        "allowed_test_files": [
+          "tests/test_m6.py"
+        ],
+        "may_import_app": false,
+        "may_start_server": false
+      },
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T33",
+      "node_id": "N37",
+      "title": "「角色权限边界与平台隔离」功能实现",
+      "kind": "coding",
+      "module_id": "M6",
+      "phase": "P2",
+      "depends_on": [
+        "T31",
+        "T32"
+      ],
+      "allowed_write": [
+        "src/m6/service.py",
+        "src/m6/models.py"
+      ],
+      "readonly": [
+        "tests/**",
+        "src/app.py"
+      ],
+      "allowed_imports": [
+        "src.*",
+        "app.*",
+        "flask",
+        "sqlite3",
+        "pytest",
+        "docs/*",
+        "tests.test_smoke"
+      ],
+      "forbidden_imports": [
+        "tests",
+        "tests.*"
+      ],
+      "verifies_task_id": null,
+      "acceptance_ids": [
+        "AC-M6-01",
+        "AC-M6-02",
+        "AC-M6-03",
+        "AC-M6-04",
+        "AC-M6-MOD"
+      ],
+      "test_scope": null,
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T34",
+      "node_id": "N38",
+      "title": "「角色权限边界与平台隔离」单元测试与回归",
+      "kind": "testing",
+      "module_id": "M6",
+      "phase": "P3",
+      "depends_on": [
+        "T33"
+      ],
+      "allowed_write": [],
+      "readonly": [
+        "src/m6/service.py",
+        "src/m6/models.py",
+        "src/app.py"
+      ],
+      "allowed_imports": [
+        "src.m6.*",
+        "src.api.m6",
+        "flask",
+        "sqlite3",
+        "pytest",
+        "src.shared.*"
+      ],
+      "forbidden_imports": [
+        "src.app",
+        "app",
+        "app.*",
+        "tests.*"
+      ],
+      "verifies_task_id": "T33",
+      "acceptance_ids": [
+        "AC-M6-MOD"
+      ],
+      "test_scope": {
+        "level": "module",
+        "allowed_test_files": [
+          "tests/test_m6.py"
+        ],
+        "may_import_app": false,
+        "may_start_server": false
+      },
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T35",
+      "node_id": "N39",
+      "title": "「角色权限边界与平台隔离」代码评审",
+      "kind": "review",
+      "module_id": "M6",
+      "phase": "P4",
+      "depends_on": [
+        "T34"
+      ],
+      "allowed_write": [],
+      "readonly": [
+        "tests/**",
+        "src/**",
+        "app/**",
+        "static/**"
+      ],
+      "allowed_imports": [
+        "*"
+      ],
+      "forbidden_imports": [],
+      "verifies_task_id": null,
+      "acceptance_ids": [
+        "AC-M6-01",
+        "AC-M6-02",
+        "AC-M6-03",
+        "AC-M6-04",
+        "AC-M6-MOD"
+      ],
+      "test_scope": null,
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T36",
+      "node_id": "N40",
+      "title": "「统计、审计与平台管理」验收测试冻结",
+      "kind": "testing",
+      "module_id": "M7",
+      "phase": "P3",
+      "depends_on": [
+        "T2"
+      ],
+      "allowed_write": [
+        "tests/test_m7.py"
+      ],
+      "readonly": [
+        "src/m7/service.py",
+        "src/m7/models.py",
+        "src/app.py"
+      ],
+      "allowed_imports": [
+        "src.m7.*",
+        "src.api.m7",
+        "flask",
+        "sqlite3",
+        "pytest",
+        "src.shared.*"
+      ],
+      "forbidden_imports": [
+        "src.app",
+        "app",
+        "app.*",
+        "tests.*"
+      ],
+      "verifies_task_id": "T37",
+      "acceptance_ids": [
+        "AC-M7-MOD"
+      ],
+      "test_scope": {
+        "level": "module",
+        "allowed_test_files": [
+          "tests/test_m7.py"
+        ],
+        "may_import_app": false,
+        "may_start_server": false
+      },
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T37",
+      "node_id": "N41",
+      "title": "「统计、审计与平台管理」功能实现",
+      "kind": "coding",
+      "module_id": "M7",
+      "phase": "P2",
+      "depends_on": [
+        "T2",
+        "T36"
+      ],
+      "allowed_write": [
+        "src/m7/service.py",
+        "src/m7/models.py"
+      ],
+      "readonly": [
+        "tests/**",
+        "src/app.py"
+      ],
+      "allowed_imports": [
+        "src.*",
+        "app.*",
+        "flask",
+        "sqlite3",
+        "pytest",
+        "docs/*",
+        "tests.test_smoke"
+      ],
+      "forbidden_imports": [
+        "tests",
+        "tests.*"
+      ],
+      "verifies_task_id": null,
+      "acceptance_ids": [
+        "AC-M7-01",
+        "AC-M7-02",
+        "AC-M7-03",
+        "AC-M7-MOD"
+      ],
+      "test_scope": null,
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T38",
+      "node_id": "N42",
+      "title": "「统计、审计与平台管理」单元测试与回归",
+      "kind": "testing",
+      "module_id": "M7",
+      "phase": "P3",
+      "depends_on": [
+        "T37"
+      ],
+      "allowed_write": [],
+      "readonly": [
+        "src/m7/service.py",
+        "src/m7/models.py",
+        "src/app.py"
+      ],
+      "allowed_imports": [
+        "src.m7.*",
+        "src.api.m7",
+        "flask",
+        "sqlite3",
+        "pytest",
+        "src.shared.*"
+      ],
+      "forbidden_imports": [
+        "src.app",
+        "app",
+        "app.*",
+        "tests.*"
+      ],
+      "verifies_task_id": "T37",
+      "acceptance_ids": [
+        "AC-M7-MOD"
+      ],
+      "test_scope": {
+        "level": "module",
+        "allowed_test_files": [
+          "tests/test_m7.py"
+        ],
+        "may_import_app": false,
+        "may_start_server": false
+      },
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T39",
+      "node_id": "N43",
+      "title": "「统计、审计与平台管理」代码评审",
+      "kind": "review",
+      "module_id": "M7",
+      "phase": "P4",
+      "depends_on": [
+        "T38"
+      ],
+      "allowed_write": [],
+      "readonly": [
+        "tests/**",
+        "src/**",
+        "app/**",
+        "static/**"
+      ],
+      "allowed_imports": [
+        "*"
+      ],
+      "forbidden_imports": [],
+      "verifies_task_id": null,
+      "acceptance_ids": [
+        "AC-M7-01",
+        "AC-M7-02",
+        "AC-M7-03",
+        "AC-M7-MOD"
+      ],
+      "test_scope": null,
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T40",
+      "node_id": "N44",
+      "title": "「浏览器角色工作台隔离」方案与接口设计",
+      "kind": "coding",
+      "module_id": "M8",
+      "phase": "P1",
+      "depends_on": [
+        "T2"
+      ],
+      "allowed_write": [
+        "docs/design-m8.md"
+      ],
+      "readonly": [
+        "tests/**",
+        "src/app.py"
+      ],
+      "allowed_imports": [
+        "src.*",
+        "app.*",
+        "flask",
+        "sqlite3",
+        "pytest",
+        "docs/*",
+        "tests.test_smoke"
+      ],
+      "forbidden_imports": [
+        "tests",
+        "tests.*"
+      ],
+      "verifies_task_id": null,
+      "acceptance_ids": [
+        "AC-M8-01",
+        "AC-M8-02",
+        "AC-M8-03",
+        "AC-M8-04",
+        "AC-M8-MOD"
+      ],
+      "test_scope": null,
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T41",
+      "node_id": "N45",
+      "title": "「浏览器角色工作台隔离」验收测试冻结",
+      "kind": "testing",
+      "module_id": "M8",
+      "phase": "P3",
+      "depends_on": [
+        "T40"
+      ],
+      "allowed_write": [
+        "tests/test_m8.py"
+      ],
+      "readonly": [
+        "src/m8/view.js",
+        "src/m8/style.css",
+        "src/app.py"
+      ],
+      "allowed_imports": [
+        "src.m8.*",
+        "src.api.m8",
+        "flask",
+        "sqlite3",
+        "pytest",
+        "src.shared.*"
+      ],
+      "forbidden_imports": [
+        "src.app",
+        "app",
+        "app.*",
+        "tests.*"
+      ],
+      "verifies_task_id": "T42",
+      "acceptance_ids": [
+        "AC-M8-MOD"
+      ],
+      "test_scope": {
+        "level": "module",
+        "allowed_test_files": [
+          "tests/test_m8.py"
+        ],
+        "may_import_app": false,
+        "may_start_server": false
+      },
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T42",
+      "node_id": "N46",
+      "title": "「浏览器角色工作台隔离」功能实现",
+      "kind": "coding",
+      "module_id": "M8",
+      "phase": "P2",
+      "depends_on": [
+        "T40",
+        "T41"
+      ],
+      "allowed_write": [
+        "src/m8/view.js",
+        "src/m8/style.css"
+      ],
+      "readonly": [
+        "tests/**",
+        "src/app.py"
+      ],
+      "allowed_imports": [
+        "src.*",
+        "app.*",
+        "flask",
+        "sqlite3",
+        "pytest",
+        "docs/*",
+        "tests.test_smoke"
+      ],
+      "forbidden_imports": [
+        "tests",
+        "tests.*"
+      ],
+      "verifies_task_id": null,
+      "acceptance_ids": [
+        "AC-M8-01",
+        "AC-M8-02",
+        "AC-M8-03",
+        "AC-M8-04",
+        "AC-M8-MOD"
+      ],
+      "test_scope": null,
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T43",
+      "node_id": "N47",
+      "title": "「浏览器角色工作台隔离」单元测试与回归",
+      "kind": "testing",
+      "module_id": "M8",
+      "phase": "P3",
+      "depends_on": [
+        "T42"
+      ],
+      "allowed_write": [],
+      "readonly": [
+        "src/m8/view.js",
+        "src/m8/style.css",
+        "src/app.py"
+      ],
+      "allowed_imports": [
+        "src.m8.*",
+        "src.api.m8",
+        "flask",
+        "sqlite3",
+        "pytest",
+        "src.shared.*"
+      ],
+      "forbidden_imports": [
+        "src.app",
+        "app",
+        "app.*",
+        "tests.*"
+      ],
+      "verifies_task_id": "T42",
+      "acceptance_ids": [
+        "AC-M8-MOD"
+      ],
+      "test_scope": {
+        "level": "module",
+        "allowed_test_files": [
+          "tests/test_m8.py"
+        ],
+        "may_import_app": false,
+        "may_start_server": false
+      },
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T44",
+      "node_id": "N48",
+      "title": "「浏览器角色工作台隔离」代码评审",
+      "kind": "review",
+      "module_id": "M8",
+      "phase": "P4",
+      "depends_on": [
+        "T43"
+      ],
+      "allowed_write": [],
+      "readonly": [
+        "tests/**",
+        "src/**",
+        "app/**",
+        "static/**"
+      ],
+      "allowed_imports": [
+        "*"
+      ],
+      "forbidden_imports": [],
+      "verifies_task_id": null,
+      "acceptance_ids": [
+        "AC-M8-01",
+        "AC-M8-02",
+        "AC-M8-03",
+        "AC-M8-04",
+        "AC-M8-MOD"
+      ],
+      "test_scope": null,
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T45",
+      "node_id": "N49",
+      "title": "「本地 JSON 持久化与并发安全」方案与接口设计",
+      "kind": "coding",
+      "module_id": "M9",
+      "phase": "P1",
+      "depends_on": [
+        "T2"
+      ],
+      "allowed_write": [
+        "docs/design-json.md"
+      ],
+      "readonly": [
+        "tests/**",
+        "src/app.py"
+      ],
+      "allowed_imports": [
+        "src.*",
+        "app.*",
+        "flask",
+        "sqlite3",
+        "pytest",
+        "docs/*",
+        "tests.test_smoke"
+      ],
+      "forbidden_imports": [
+        "tests",
+        "tests.*"
+      ],
+      "verifies_task_id": null,
+      "acceptance_ids": [
+        "AC-M9-01",
+        "AC-M9-02",
+        "AC-M9-03",
+        "AC-M9-MOD"
+      ],
+      "test_scope": null,
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T46",
+      "node_id": "N50",
+      "title": "「本地 JSON 持久化与并发安全」验收测试冻结",
+      "kind": "testing",
+      "module_id": "M9",
+      "phase": "P3",
+      "depends_on": [
+        "T45"
+      ],
+      "allowed_write": [
+        "tests/test_json.py"
+      ],
+      "readonly": [
+        "src/json/service.py",
+        "src/json/models.py",
+        "src/app.py"
+      ],
+      "allowed_imports": [
+        "src.m9.*",
+        "src.api.m9",
+        "flask",
+        "sqlite3",
+        "pytest",
+        "src.shared.*"
+      ],
+      "forbidden_imports": [
+        "src.app",
+        "app",
+        "app.*",
+        "tests.*"
+      ],
+      "verifies_task_id": "T47",
+      "acceptance_ids": [
+        "AC-M9-MOD"
+      ],
+      "test_scope": {
+        "level": "module",
+        "allowed_test_files": [
+          "tests/test_json.py"
+        ],
+        "may_import_app": false,
+        "may_start_server": false
+      },
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T47",
+      "node_id": "N51",
+      "title": "「本地 JSON 持久化与并发安全」功能实现",
+      "kind": "coding",
+      "module_id": "M9",
+      "phase": "P2",
+      "depends_on": [
+        "T45",
+        "T46"
+      ],
+      "allowed_write": [
+        "src/json/service.py",
+        "src/json/models.py"
+      ],
+      "readonly": [
+        "tests/**",
+        "src/app.py"
+      ],
+      "allowed_imports": [
+        "src.*",
+        "app.*",
+        "flask",
+        "sqlite3",
+        "pytest",
+        "docs/*",
+        "tests.test_smoke"
+      ],
+      "forbidden_imports": [
+        "tests",
+        "tests.*"
+      ],
+      "verifies_task_id": null,
+      "acceptance_ids": [
+        "AC-M9-01",
+        "AC-M9-02",
+        "AC-M9-03",
+        "AC-M9-MOD"
+      ],
+      "test_scope": null,
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T48",
+      "node_id": "N52",
+      "title": "「本地 JSON 持久化与并发安全」单元测试与回归",
+      "kind": "testing",
+      "module_id": "M9",
+      "phase": "P3",
+      "depends_on": [
+        "T47"
+      ],
+      "allowed_write": [],
+      "readonly": [
+        "src/json/service.py",
+        "src/json/models.py",
+        "src/app.py"
+      ],
+      "allowed_imports": [
+        "src.m9.*",
+        "src.api.m9",
+        "flask",
+        "sqlite3",
+        "pytest",
+        "src.shared.*"
+      ],
+      "forbidden_imports": [
+        "src.app",
+        "app",
+        "app.*",
+        "tests.*"
+      ],
+      "verifies_task_id": "T47",
+      "acceptance_ids": [
+        "AC-M9-MOD"
+      ],
+      "test_scope": {
+        "level": "module",
+        "allowed_test_files": [
+          "tests/test_json.py"
+        ],
+        "may_import_app": false,
+        "may_start_server": false
+      },
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T49",
+      "node_id": "N53",
+      "title": "「本地 JSON 持久化与并发安全」代码评审",
+      "kind": "review",
+      "module_id": "M9",
+      "phase": "P4",
+      "depends_on": [
+        "T48"
+      ],
+      "allowed_write": [],
+      "readonly": [
+        "tests/**",
+        "src/**",
+        "app/**",
+        "static/**"
+      ],
+      "allowed_imports": [
+        "*"
+      ],
+      "forbidden_imports": [],
+      "verifies_task_id": null,
+      "acceptance_ids": [
+        "AC-M9-01",
+        "AC-M9-02",
+        "AC-M9-03",
+        "AC-M9-MOD"
+      ],
+      "test_scope": null,
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T50",
+      "node_id": "N54",
+      "title": "应用装配与运行入口",
+      "kind": "integration",
+      "module_id": "APP",
+      "phase": "P2",
+      "depends_on": [
+        "T8",
+        "T14",
+        "T20",
+        "T25",
+        "T30",
+        "T35",
+        "T39",
+        "T44",
+        "T49"
+      ],
+      "allowed_write": [
+        "src/app.py",
+        "src/server.py",
+        "start.sh",
+        "requirements.txt",
+        "static/index.html"
+      ],
+      "readonly": [
+        "tests/**"
+      ],
+      "allowed_imports": [
+        "*"
+      ],
+      "forbidden_imports": [],
+      "verifies_task_id": null,
+      "acceptance_ids": [
+        "AC-APP-01",
+        "AC-APP-02",
+        "AC-APP-03"
+      ],
+      "test_scope": {
+        "level": "integration",
+        "allowed_test_files": [],
+        "may_import_app": true,
+        "may_start_server": true
+      },
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T51",
+      "node_id": "N55",
+      "title": "集成联调与整体验收",
+      "kind": "integration",
+      "module_id": "INT",
+      "phase": "P3",
+      "depends_on": [
+        "T50"
+      ],
+      "allowed_write": [
+        "tests/test_integration.py"
+      ],
+      "readonly": [
+        "src/**",
+        "app/**",
+        "static/**"
+      ],
+      "allowed_imports": [
+        "*"
+      ],
+      "forbidden_imports": [],
+      "verifies_task_id": null,
+      "acceptance_ids": [
+        "AC-M1-01",
+        "AC-M1-02",
+        "AC-M1-03",
+        "AC-M2-01",
+        "AC-M2-02",
+        "AC-M3-01",
+        "AC-M3-02",
+        "AC-M3-03",
+        "AC-M3-04",
+        "AC-M3-05",
+        "AC-M4-01",
+        "AC-M4-02",
+        "AC-M4-03",
+        "AC-M5-01",
+        "AC-M5-02",
+        "AC-M5-03",
+        "AC-M6-01",
+        "AC-M6-02",
+        "AC-M6-03",
+        "AC-M6-04",
+        "AC-M7-01",
+        "AC-M7-02",
+        "AC-M7-03",
+        "AC-M8-01",
+        "AC-M8-02",
+        "AC-M8-03",
+        "AC-M8-04",
+        "AC-M9-01",
+        "AC-M9-02",
+        "AC-M9-03",
+        "AC-APP-01",
+        "AC-APP-02",
+        "AC-APP-03",
+        "AC-INT-E2E",
+        "AC-INT-REG",
+        "AC-APP-C01",
+        "AC-APP-C02",
+        "AC-APP-C03",
+        "AC-APP-C04",
+        "AC-APP-C05",
+        "AC-APP-C06",
+        "AC-APP-C07",
+        "AC-APP-C08",
+        "AC-APP-C09",
+        "AC-APP-C10",
+        "AC-APP-C11"
+      ],
+      "test_scope": {
+        "level": "integration",
+        "allowed_test_files": [
+          "tests/test_integration.py"
+        ],
+        "may_import_app": true,
+        "may_start_server": true
+      },
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    },
+    {
+      "task_id": "T52",
+      "node_id": "N56",
+      "title": "交付清单与上线说明",
+      "kind": "coding",
+      "module_id": null,
+      "phase": "P5",
+      "depends_on": [
+        "T51"
+      ],
+      "allowed_write": [
+        "README.md"
+      ],
+      "readonly": [
+        "tests/**",
+        "src/**",
+        "app/**",
+        "static/**"
+      ],
+      "allowed_imports": [
+        "src.*",
+        "app.*",
+        "flask",
+        "sqlite3",
+        "pytest",
+        "docs/*",
+        "tests.test_smoke"
+      ],
+      "forbidden_imports": [
+        "tests",
+        "tests.*"
+      ],
+      "verifies_task_id": null,
+      "acceptance_ids": [],
+      "test_scope": null,
+      "retry_policy": {
+        "max_auto_retries": 2,
+        "on_exhausted": "classify"
+      }
+    }
+  ],
+  "acceptance": [
+    {
+      "acceptance_id": "AC-M1-01",
+      "statement": "同一用户名可在不同租户下作为独立账号登录：平台管理员 POST /api/tenants 返回 201 创建 tenant-a 与 tenant-b；POST /api/tenants/{tenantId}/users 返回 201 分别创建 username=alice；两个 alice 分别 POST /api/auth/login 返回 200，随后 GET /api/auth/me 返回 200 且 tenant_id 不同。；验证：用平台管理员会话依次调用 POST /api/tenants 两次，记录两个 tenantId；分别调用 POST /api/tenants/{tenantId}/users 创建 username=alice、password=Passw0rd!；分别调用 POST /api/auth/login，检查 HTTP 状态码 200 且响应体 has tenant_id；分别用各自登录 Cookie 调用 GET /api/auth/me，检查 HTTP 状态码 200 且两个 tenant_id 分别等于两个 tenantId。",
+      "module_id": "M1",
+      "level": "module",
+      "implemented_by_task_id": "T5",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": false,
+      "manual": false,
+      "source": "SP7/M1/acceptance/1",
+      "spec_acceptance_id": "AC-1.1",
+      "verification": "用平台管理员会话依次调用 POST /api/tenants 两次，记录两个 tenantId；分别调用 POST /api/tenants/{tenantId}/users 创建 username=alice、password=Passw0rd!；分别调用 POST /api/auth/login，检查 HTTP 状态码 200 且响应体 has tenant_id；分别用各自登录 Cookie 调用 GET /api/auth/me，检查 HTTP 状态码 200 且两个 tenant_id 分别等于两个 tenantId。",
+      "probe": "—",
+      "spec_source": "来自构想：同一账号名在不同租户下可以被视为不同账号；所有登录用户必须有租户上下文。"
+    },
+    {
+      "acceptance_id": "AC-M1-02",
+      "statement": "未登录访问受保护接口返回 401：无会话 Cookie 调用 GET /api/tickets 返回 401 且 JSON error.code=UNAUTHENTICATED；无会话 Cookie 调用 GET /api/auth/me 返回 401。；验证：清空 Cookie 后执行 GET /api/tickets，检查 HTTP 状态码 401、Content-Type 包含 application/json、error.code 等于 UNAUTHENTICATED；再执行 GET /api/auth/me，检查 HTTP 状态码 401。",
+      "module_id": "M1",
+      "level": "module",
+      "implemented_by_task_id": "T5",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": false,
+      "manual": false,
+      "source": "SP7/M1/acceptance/2",
+      "spec_acceptance_id": "AC-1.2",
+      "verification": "清空 Cookie 后执行 GET /api/tickets，检查 HTTP 状态码 401、Content-Type 包含 application/json、error.code 等于 UNAUTHENTICATED；再执行 GET /api/auth/me，检查 HTTP 状态码 401。",
+      "probe": "—",
+      "spec_source": "来自构想：未登录访问需要鉴权的接口要返回 401。"
+    },
+    {
+      "acceptance_id": "AC-M1-03",
+      "statement": "租户 A 账号读取租户 B 工单返回 404 且不泄露存在性：tenant-b 员工登录后 POST /api/tickets 返回 201 得到 ticketId；tenant-a 坐席登录后 GET /api/tickets/{ticketId} 返回 404，响应 JSON 不含该工单 title 与 description；GET /api/tickets 返回 200 且 items 中不含该 ticketId。；验证：在 tenant-b 以员工登录调用 POST /api/tickets 创建 title=tenant-b-secret 的工单，记录 ticketId；以 tenant-a 坐席登录调用 GET /api/tickets/{ticketId}，检查 HTTP 状态码 404、响应体不包含字符串 tenant-b-secret；再调用 GET /api/tickets，检查 HTTP 状态码 200 且 items 数组无 id 等于该 ticketId 的元素。",
+      "module_id": "M1",
+      "level": "module",
+      "implemented_by_task_id": "T5",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": false,
+      "manual": false,
+      "source": "SP7/M1/acceptance/3",
+      "spec_acceptance_id": "AC-1.3",
+      "verification": "在 tenant-b 以员工登录调用 POST /api/tickets 创建 title=tenant-b-secret 的工单，记录 ticketId；以 tenant-a 坐席登录调用 GET /api/tickets/{ticketId}，检查 HTTP 状态码 404、响应体不包含字符串 tenant-b-secret；再调用 GET /api/tickets，检查 HTTP 状态码 200 且 items 数组无 id 等于该 ticketId 的元素。",
+      "probe": "—",
+      "spec_source": "来自构想：租户 A 的账号读取或修改租户 B 的工单时应返回 404；列表里只能出现当前租户的数据。"
+    },
+    {
+      "acceptance_id": "AC-M2-01",
+      "statement": "员工创建工单返回 201 并包含首次响应期限与解决期限：以员工登录调用 POST /api/tickets 提交 title=printer-down、description=无法打印、priority=P1，返回 201 且 ticket 对象含 id、status=new、first_response_due_at、resolution_due_at、version。；验证：在 APP_NOW=2025-01-06T09:00:00Z、工作日 09:00-18:00、无节假日的租户中，以员工登录调用 POST /api/tickets，检查 HTTP 状态码 201；检查响应 JSON 的 status 等于 new，first_response_due_at 与 resolution_due_at 均为 UTC ISO8601 字符串并以 Z 结尾，version 为整数且大于等于 1。",
+      "module_id": "M2",
+      "level": "module",
+      "implemented_by_task_id": "T11",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": false,
+      "manual": false,
+      "source": "SP7/M2/acceptance/1",
+      "spec_acceptance_id": "AC-2.1",
+      "verification": "在 APP_NOW=2025-01-06T09:00:00Z、工作日 09:00-18:00、无节假日的租户中，以员工登录调用 POST /api/tickets，检查 HTTP 状态码 201；检查响应 JSON 的 status 等于 new，first_response_due_at 与 resolution_due_at 均为 UTC ISO8601 字符串并以 Z 结尾，version 为整数且大于等于 1。",
+      "probe": "—",
+      "spec_source": "来自构想：甲方员工提交工单，填写标题、描述、优先级 P1 到 P4；提交后会得到首次响应期限和解决期限。"
+    },
+    {
+      "acceptance_id": "AC-M2-02",
+      "statement": "优先级默认时长可查询：租户管理员登录 GET /api/sla-policies 返回 200，包含 P1 的 first_response_minutes=30、resolution_minutes=240，以及 P2/P3/P4 的配置项。；验证：以租户管理员登录调用 GET /api/sla-policies，检查 HTTP 状态码 200；检查响应 JSON 中存在 priority=P1 且 first_response_minutes 等于 30、resolution_minutes 等于 240；同时检查 P2、P3、P4 三个 priority 均存在且 first_response_minutes 与 resolution_minutes 为整数。",
+      "module_id": "M2",
+      "level": "module",
+      "implemented_by_task_id": "T11",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": false,
+      "manual": false,
+      "source": "SP7/M2/acceptance/2",
+      "spec_acceptance_id": "AC-2.2",
+      "verification": "以租户管理员登录调用 GET /api/sla-policies，检查 HTTP 状态码 200；检查响应 JSON 中存在 priority=P1 且 first_response_minutes 等于 30、resolution_minutes 等于 240；同时检查 P2、P3、P4 三个 priority 均存在且 first_response_minutes 与 resolution_minutes 为整数。",
+      "probe": "—",
+      "spec_source": "来自构想：优先级对应时长和工作时间可以先用配置值。"
+    },
+    {
+      "acceptance_id": "AC-M3-01",
+      "statement": "完整合法流转可执行：租户管理员对 new 工单调用 POST /api/tickets/{ticketId}/assign 返回 200；坐席调用 POST /api/tickets/{ticketId}/suspend 返回 200；POST /api/tickets/{ticketId}/resume 返回 200；带 resolution_note 调用 POST /api/tickets/{ticketId}/resolve 返回 200；租户管理员调用 POST /api/tickets/{ticketId}/close 返回 200；调用 POST /api/tickets/{ticketId}/reopen 返回 200。；验证：按顺序调用上述接口，每个接口均检查 HTTP 状态码 200；每次调用后调用 GET /api/tickets/{ticketId} 检查 status 依次为 open、pending、open、resolved、closed、open；resolve 请求体包含 resolution_note=已更换硒鼓。",
+      "module_id": "M3",
+      "level": "module",
+      "implemented_by_task_id": "T17",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": false,
+      "manual": false,
+      "source": "SP7/M3/acceptance/1",
+      "spec_acceptance_id": "AC-3.1",
+      "verification": "按顺序调用上述接口，每个接口均检查 HTTP 状态码 200；每次调用后调用 GET /api/tickets/{ticketId} 检查 status 依次为 open、pending、open、resolved、closed、open；resolve 请求体包含 resolution_note=已更换硒鼓。",
+      "probe": "—",
+      "spec_source": "来自构想：状态流转必须严格；解决时必须有解决说明。"
+    },
+    {
+      "acceptance_id": "AC-M3-02",
+      "statement": "不合法流转返回 409：对 new 工单直接调用 POST /api/tickets/{ticketId}/resolve 返回 409，error.code=INVALID_TRANSITION；对 new 工单调用 POST /api/tickets/{ticketId}/close 返回 409。；验证：创建一张 new 工单，记录 ticketId；调用 POST /api/tickets/{ticketId}/resolve 并带 resolution_note=test，检查 HTTP 状态码 409 且 error.code 等于 INVALID_TRANSITION；调用 POST /api/tickets/{ticketId}/close，检查 HTTP 状态码 409。",
+      "module_id": "M3",
+      "level": "module",
+      "implemented_by_task_id": "T17",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": false,
+      "manual": false,
+      "source": "SP7/M3/acceptance/2",
+      "spec_acceptance_id": "AC-3.2",
+      "verification": "创建一张 new 工单，记录 ticketId；调用 POST /api/tickets/{ticketId}/resolve 并带 resolution_note=test，检查 HTTP 状态码 409 且 error.code 等于 INVALID_TRANSITION；调用 POST /api/tickets/{ticketId}/close，检查 HTTP 状态码 409。",
+      "probe": "—",
+      "spec_source": "来自构想：不合法的流转返回 409。"
+    },
+    {
+      "acceptance_id": "AC-M3-03",
+      "statement": "解决缺少说明返回 400：坐席对自己负责且状态为 open 的工单调用 POST /api/tickets/{ticketId}/resolve，请求体不带 resolution_note，返回 400 且 error.code=VALIDATION_ERROR。；验证：先创建工单并指派给坐席，坐席评论后使 status=open；调用 POST /api/tickets/{ticketId}/resolve 且请求体为空对象，检查 HTTP 状态码 400 且 error.code 等于 VALIDATION_ERROR。",
+      "module_id": "M3",
+      "level": "module",
+      "implemented_by_task_id": "T17",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": false,
+      "manual": false,
+      "source": "SP7/M3/acceptance/3",
+      "spec_acceptance_id": "AC-3.3",
+      "verification": "先创建工单并指派给坐席，坐席评论后使 status=open；调用 POST /api/tickets/{ticketId}/resolve 且请求体为空对象，检查 HTTP 状态码 400 且 error.code 等于 VALIDATION_ERROR。",
+      "probe": "—",
+      "spec_source": "来自构想：解决时必须有解决说明。"
+    },
+    {
+      "acceptance_id": "AC-M3-04",
+      "statement": "同一工单并发解决只能一个成功：对同一 open 工单并行发起两个 POST /api/tickets/{ticketId}/resolve 请求，返回状态码集合为 {200,409}，且 GET /api/tickets/{ticketId} 最终 status=resolved。；验证：使用两个并行 curl 请求同时调用 POST /api/tickets/{ticketId}/resolve，两个请求均带 resolution_note=并发解决 且基于同一 version；检查两个 HTTP 状态码排序后等于 200 和 409；再调用 GET /api/tickets/{ticketId}，检查 status 等于 resolved 且 version 只增加 1。",
+      "module_id": "M3",
+      "level": "module",
+      "implemented_by_task_id": "T17",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": false,
+      "manual": false,
+      "source": "SP7/M3/acceptance/4",
+      "spec_acceptance_id": "AC-3.4",
+      "verification": "使用两个并行 curl 请求同时调用 POST /api/tickets/{ticketId}/resolve，两个请求均带 resolution_note=并发解决 且基于同一 version；检查两个 HTTP 状态码排序后等于 200 和 409；再调用 GET /api/tickets/{ticketId}，检查 status 等于 resolved 且 version 只增加 1。",
+      "probe": "—",
+      "spec_source": "来自构想：同一工单被多个请求同时解决时，只能有一个成功，其余应返回冲突。"
+    },
+    {
+      "acceptance_id": "AC-M3-05",
+      "statement": "旧版本更新返回 409：坐席读取工单得到 version=1 后，另一请求先 PATCH /api/tickets/{ticketId} 更新为 version=2，随后第一个请求仍以 version=1 调用 PATCH /api/tickets/{ticketId}，返回 409 且 error.code=VERSION_CONFLICT。；验证：调用 GET /api/tickets/{ticketId} 记录 version；调用 PATCH /api/tickets/{ticketId} 带 version=原 version 和 title=更新一，检查 HTTP 状态码 200；再次调用 PATCH /api/tickets/{ticketId} 仍带原 version 和 title=更新二，检查 HTTP 状态码 409 且 error.code 等于 VERSION_CONFLICT；调用 GET /api/tickets/{ticketId} 检查 title 等于 更新一。",
+      "module_id": "M3",
+      "level": "module",
+      "implemented_by_task_id": "T17",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": false,
+      "manual": false,
+      "source": "SP7/M3/acceptance/5",
+      "spec_acceptance_id": "AC-3.5",
+      "verification": "调用 GET /api/tickets/{ticketId} 记录 version；调用 PATCH /api/tickets/{ticketId} 带 version=原 version 和 title=更新一，检查 HTTP 状态码 200；再次调用 PATCH /api/tickets/{ticketId} 仍带原 version 和 title=更新二，检查 HTTP 状态码 409 且 error.code 等于 VERSION_CONFLICT；调用 GET /api/tickets/{ticketId} 检查 title 等于 更新一。",
+      "probe": "—",
+      "spec_source": "来自构想：工单更新要带版本号，防止旧页面覆盖新数据。"
+    },
+    {
+      "acceptance_id": "AC-M4-01",
+      "statement": "坐席首次评论记录首次响应时间：坐席对指派给自己的工单调用 POST /api/tickets/{ticketId}/comments 返回 201，随后 GET /api/tickets/{ticketId} 返回 200 且 first_response_at 非空。；验证：创建并指派工单给坐席，记录创建后 GET /api/tickets/{ticketId} 的 first_response_at 为 null；坐席调用 POST /api/tickets/{ticketId}/comments 提交 body=已收到，检查 HTTP 状态码 201；再调用 GET /api/tickets/{ticketId}，检查 first_response_at 为 UTC ISO8601 字符串且不等于 null。",
+      "module_id": "M4",
+      "level": "module",
+      "implemented_by_task_id": "T23",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": false,
+      "manual": false,
+      "source": "SP7/M4/acceptance/1",
+      "spec_acceptance_id": "AC-4.1",
+      "verification": "创建并指派工单给坐席，记录创建后 GET /api/tickets/{ticketId} 的 first_response_at 为 null；坐席调用 POST /api/tickets/{ticketId}/comments 提交 body=已收到，检查 HTTP 状态码 201；再调用 GET /api/tickets/{ticketId}，检查 first_response_at 为 UTC ISO8601 字符串且不等于 null。",
+      "probe": "—",
+      "spec_source": "来自构想：坐席第一次评论视为首次响应，记录首次响应时间。"
+    },
+    {
+      "acceptance_id": "AC-M4-02",
+      "statement": "员工看不到内部评论：坐席调用 POST /api/tickets/{ticketId}/comments 提交 visibility=internal、body=internal-note 返回 201；该工单提交员工调用 GET /api/tickets/{ticketId} 返回 200，响应 JSON 不包含字符串 internal-note。；验证：以坐席登录调用 POST /api/tickets/{ticketId}/comments，请求体包含 visibility=internal、body=internal-note，检查 HTTP 状态码 201；以该工单提交员工登录调用 GET /api/tickets/{ticketId}，检查 HTTP 状态码 200 且响应体文本不包含 internal-note。",
+      "module_id": "M4",
+      "level": "module",
+      "implemented_by_task_id": "T23",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": false,
+      "manual": false,
+      "source": "SP7/M4/acceptance/2",
+      "spec_acceptance_id": "AC-4.2",
+      "verification": "以坐席登录调用 POST /api/tickets/{ticketId}/comments，请求体包含 visibility=internal、body=internal-note，检查 HTTP 状态码 201；以该工单提交员工登录调用 GET /api/tickets/{ticketId}，检查 HTTP 状态码 200 且响应体文本不包含 internal-note。",
+      "probe": "—",
+      "spec_source": "来自构想：甲方员工看不到内部评论。"
+    },
+    {
+      "acceptance_id": "AC-M4-03",
+      "statement": "员工不能解决工单：员工对自己提交的工单调用 POST /api/tickets/{ticketId}/resolve 返回 403 且 error.code=FORBIDDEN。；验证：以员工登录创建工单，记录 ticketId；以同一员工调用 POST /api/tickets/{ticketId}/resolve 并带 resolution_note=客户自行解决，检查 HTTP 状态码 403 且 error.code 等于 FORBIDDEN。",
+      "module_id": "M4",
+      "level": "module",
+      "implemented_by_task_id": "T23",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": false,
+      "manual": false,
+      "source": "SP7/M4/acceptance/3",
+      "spec_acceptance_id": "AC-4.3",
+      "verification": "以员工登录创建工单，记录 ticketId；以同一员工调用 POST /api/tickets/{ticketId}/resolve 并带 resolution_note=客户自行解决，检查 HTTP 状态码 403 且 error.code 等于 FORBIDDEN。",
+      "probe": "—",
+      "spec_source": "来自构想：普通客户不能代替坐席回复内部评论或解决工单。"
+    },
+    {
+      "acceptance_id": "AC-M5-01",
+      "statement": "节假日不推进 SLA：租户管理员 PUT /api/work-hours 返回 200 配置周一至周五 09:00-18:00；POST /api/holidays 返回 201 配置 2025-01-07；在 APP_NOW=2025-01-06T17:45:00Z 创建 P1 工单返回 201，GET /api/tickets/{ticketId} 返回 200 且 first_response_due_at=2025-01-08T09:15:00Z。；验证：以租户管理员调用 PUT /api/work-hours，请求体设置 weekdays=1,2,3,4,5、start=09:00、end=18:00，检查 HTTP 状态码 200；调用 POST /api/holidays 设置 date=2025-01-07，检查 HTTP 状态码 201；在 APP_NOW=2025-01-06T17:45:00Z 以员工调用 POST /api/tickets 创建 priority=P1 工单，检查 HTTP 状态码 201；调用 GET /api/tickets/{ticketId}，检查 first_response_due_at 字符串等于 2025-01-08T09:15:00Z。",
+      "module_id": "M5",
+      "level": "module",
+      "implemented_by_task_id": "T28",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": false,
+      "manual": false,
+      "source": "SP7/M5/acceptance/1",
+      "spec_acceptance_id": "AC-5.1",
+      "verification": "以租户管理员调用 PUT /api/work-hours，请求体设置 weekdays=1,2,3,4,5、start=09:00、end=18:00，检查 HTTP 状态码 200；调用 POST /api/holidays 设置 date=2025-01-07，检查 HTTP 状态码 201；在 APP_NOW=2025-01-06T17:45:00Z 以员工调用 POST /api/tickets 创建 priority=P1 工单，检查 HTTP 状态码 201；调用 GET /api/tickets/{ticketId}，检查 first_response_due_at 字符串等于 2025-01-08T09:15:00Z。",
+      "probe": "—",
+      "spec_source": "来自构想：SLA 根据工单优先级、租户的工作日历和工作时间计算；周末和租户配置的节假日不应该推进 SLA 计时。"
+    },
+    {
+      "acceptance_id": "AC-M5-02",
+      "statement": "挂起默认不暂停 SLA：P1 工单在 APP_NOW=2025-01-06T09:00:00Z 创建后 first_response_due_at=2025-01-06T09:30:00Z；坐席在 09:10 调用 POST /api/tickets/{ticketId}/suspend 返回 200，再调用 POST /api/tickets/{ticketId}/resume 返回 200；GET /api/tickets/{ticketId} 返回 200，first_response_due_at 仍等于 2025-01-06T09:30:00Z。；验证：在 APP_NOW=2025-01-06T09:00:00Z 创建 P1 工单，记录 first_response_due_at；将 APP_NOW 设为 2025-01-06T09:10:00Z 后调用 POST /api/tickets/{ticketId}/suspend，检查 HTTP 状态码 200；将 APP_NOW 设为 2025-01-06T09:20:00Z 后调用 POST /api/tickets/{ticketId}/resume，检查 HTTP 状态码 200；调用 GET /api/tickets/{ticketId}，检查 first_response_due_at 等于 2025-01-06T09:30:00Z。",
+      "module_id": "M5",
+      "level": "module",
+      "implemented_by_task_id": "T28",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": false,
+      "manual": false,
+      "source": "SP7/M5/acceptance/2",
+      "spec_acceptance_id": "AC-5.2",
+      "verification": "在 APP_NOW=2025-01-06T09:00:00Z 创建 P1 工单，记录 first_response_due_at；将 APP_NOW 设为 2025-01-06T09:10:00Z 后调用 POST /api/tickets/{ticketId}/suspend，检查 HTTP 状态码 200；将 APP_NOW 设为 2025-01-06T09:20:00Z 后调用 POST /api/tickets/{ticketId}/resume，检查 HTTP 状态码 200；调用 GET /api/tickets/{ticketId}，检查 first_response_due_at 等于 2025-01-06T09:30:00Z。",
+      "probe": "—",
+      "spec_source": "来自构想：挂起状态是否暂停 SLA 需要讨论；本草案按默认值不暂停验收。"
+    },
+    {
+      "acceptance_id": "AC-M5-03",
+      "statement": "扫描产生已超期告警：在 APP_NOW=2025-01-06T09:00:00Z 创建 P1 工单，APP_NOW=2025-01-06T10:00:00Z 时租户管理员调用 POST /api/sla/scan 返回 200；GET /api/sla/alerts 返回 200 且包含该 ticketId 的 alert_type=OVERDUE。；验证：在 APP_NOW=2025-01-06T09:00:00Z 创建 P1 工单，记录 ticketId；将 APP_NOW 设为 2025-01-06T10:00:00Z，以租户管理员调用 POST /api/sla/scan，检查 HTTP 状态码 200；调用 GET /api/sla/alerts，检查 HTTP 状态码 200 且 alerts 数组中存在 ticket_id 等于该 ticketId 且 alert_type 等于 OVERDUE 的元素。",
+      "module_id": "M5",
+      "level": "module",
+      "implemented_by_task_id": "T28",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": false,
+      "manual": false,
+      "source": "SP7/M5/acceptance/3",
+      "spec_acceptance_id": "AC-5.3",
+      "verification": "在 APP_NOW=2025-01-06T09:00:00Z 创建 P1 工单，记录 ticketId；将 APP_NOW 设为 2025-01-06T10:00:00Z，以租户管理员调用 POST /api/sla/scan，检查 HTTP 状态码 200；调用 GET /api/sla/alerts，检查 HTTP 状态码 200 且 alerts 数组中存在 ticket_id 等于该 ticketId 且 alert_type 等于 OVERDUE 的元素。",
+      "probe": "—",
+      "spec_source": "来自构想：每天有一次扫描任务，检查快到期和已超期的工单，并产生告警。"
+    },
+    {
+      "acceptance_id": "AC-M6-01",
+      "statement": "同租户未指派坐席不能处理该工单：租户管理员将工单指派给 agent1 后，agent2 调用 POST /api/tickets/{ticketId}/suspend 返回 403 且 error.code=FORBIDDEN。；验证：在同一租户创建 agent1 与 agent2；租户管理员调用 POST /api/tickets/{ticketId}/assign 指派给 agent1，检查 HTTP 状态码 200；以 agent2 登录调用 POST /api/tickets/{ticketId}/suspend，检查 HTTP 状态码 403 且 error.code 等于 FORBIDDEN。",
+      "module_id": "M6",
+      "level": "module",
+      "implemented_by_task_id": "T33",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": false,
+      "manual": false,
+      "source": "SP7/M6/acceptance/1",
+      "spec_acceptance_id": "AC-6.1",
+      "verification": "在同一租户创建 agent1 与 agent2；租户管理员调用 POST /api/tickets/{ticketId}/assign 指派给 agent1，检查 HTTP 状态码 200；以 agent2 登录调用 POST /api/tickets/{ticketId}/suspend，检查 HTTP 状态码 403 且 error.code 等于 FORBIDDEN。",
+      "probe": "—",
+      "spec_source": "来自构想：坐席只能处理被指派给自己或本租户管理员允许的工单。"
+    },
+    {
+      "acceptance_id": "AC-M6-02",
+      "statement": "租户管理员不能创建平台租户：租户管理员调用 POST /api/tenants 返回 403 且 error.code=FORBIDDEN。；验证：以租户管理员登录调用 POST /api/tenants，请求体包含 name=illegal-tenant，检查 HTTP 状态码 403 且 error.code 等于 FORBIDDEN。",
+      "module_id": "M6",
+      "level": "module",
+      "implemented_by_task_id": "T33",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": false,
+      "manual": false,
+      "source": "SP7/M6/acceptance/2",
+      "spec_acceptance_id": "AC-6.2",
+      "verification": "以租户管理员登录调用 POST /api/tenants，请求体包含 name=illegal-tenant，检查 HTTP 状态码 403 且 error.code 等于 FORBIDDEN。",
+      "probe": "—",
+      "spec_source": "来自构想：租户管理员只能管理本租户。"
+    },
+    {
+      "acceptance_id": "AC-M6-03",
+      "statement": "平台管理员不能读取租户工单正文：平台管理员调用 GET /api/tickets/{ticketId} 返回 403 且 error.code=FORBIDDEN，响应 JSON 不含该工单 title。；验证：在任一租户创建 title=tenant-private 的工单，记录 ticketId；以平台管理员登录调用 GET /api/tickets/{ticketId}，检查 HTTP 状态码 403 且响应体文本不包含 tenant-private。",
+      "module_id": "M6",
+      "level": "module",
+      "implemented_by_task_id": "T33",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": false,
+      "manual": false,
+      "source": "SP7/M6/acceptance/3",
+      "spec_acceptance_id": "AC-6.3",
+      "verification": "在任一租户创建 title=tenant-private 的工单，记录 ticketId；以平台管理员登录调用 GET /api/tickets/{ticketId}，检查 HTTP 状态码 403 且响应体文本不包含 tenant-private。",
+      "probe": "—",
+      "spec_source": "来自构想：平台管理员能管理租户，但不能直接读某租户的工单内容。"
+    },
+    {
+      "acceptance_id": "AC-M6-04",
+      "statement": "员工不能查看同租户其他员工工单：员工 employee2 调用 GET /api/tickets/{ticketId} 读取 employee1 创建的工单，返回 404 且响应 JSON 不含该工单 title。；验证：以 employee1 登录调用 POST /api/tickets 创建 title=employee1-private，检查 HTTP 状态码 201 并记录 ticketId；以 employee2 登录调用 GET /api/tickets/{ticketId}，检查 HTTP 状态码 404 且响应体文本不包含 employee1-private。",
+      "module_id": "M6",
+      "level": "module",
+      "implemented_by_task_id": "T33",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": false,
+      "manual": false,
+      "source": "SP7/M6/acceptance/4",
+      "spec_acceptance_id": "AC-6.4",
+      "verification": "以 employee1 登录调用 POST /api/tickets 创建 title=employee1-private，检查 HTTP 状态码 201 并记录 ticketId；以 employee2 登录调用 GET /api/tickets/{ticketId}，检查 HTTP 状态码 404 且响应体文本不包含 employee1-private。",
+      "probe": "—",
+      "spec_source": "来自构想：普通客户只能查看自己提交的工单；本草案按默认值不可见同租户其他员工工单。"
+    },
+    {
+      "acceptance_id": "AC-M7-01",
+      "statement": "租户统计返回状态计数与超时计数：租户管理员调用 GET /api/stats/overview 返回 200，响应 JSON 含 total、by_status、sla_overdue 三个字段；by_status 至少含 new、open、pending、resolved、closed 五个键。；验证：在该租户存在至少 1 张 new 工单、1 张 open 工单与 1 张 resolved 工单后，以租户管理员登录调用 GET /api/stats/overview，检查 HTTP 状态码 200；检查 total 为整数且大于等于 3，by_status 为对象且包含 new、open、pending、resolved、closed 五个键，sla_overdue 为整数且大于等于 0。",
+      "module_id": "M7",
+      "level": "module",
+      "implemented_by_task_id": "T37",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": false,
+      "manual": false,
+      "source": "SP7/M7/acceptance/1",
+      "spec_acceptance_id": "AC-7.1",
+      "verification": "在该租户存在至少 1 张 new 工单、1 张 open 工单与 1 张 resolved 工单后，以租户管理员登录调用 GET /api/stats/overview，检查 HTTP 状态码 200；检查 total 为整数且大于等于 3，by_status 为对象且包含 new、open、pending、resolved、closed 五个键，sla_overdue 为整数且大于等于 0。",
+      "probe": "—",
+      "spec_source": "来自构想：租户管理员或管理员能看到本租户的工单列表、状态统计、SLA 超时情况。"
+    },
+    {
+      "acceptance_id": "AC-M7-02",
+      "statement": "审计日志记录关键操作：租户管理员调用 GET /api/audit-logs 返回 200，返回的 entries 至少包含 action=ASSIGN 与 action=RESOLVE 两条记录，且均含 actor_id、ticket_id、created_at。；验证：先执行一次指派和一次解决；以租户管理员登录调用 GET /api/audit-logs，检查 HTTP 状态码 200；检查 entries 数组至少存在 action 等于 ASSIGN 和 action 等于 RESOLVE 的元素各 1 条；每条记录含 actor_id、ticket_id、created_at 字段且 created_at 以 Z 结尾。",
+      "module_id": "M7",
+      "level": "module",
+      "implemented_by_task_id": "T37",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": false,
+      "manual": false,
+      "source": "SP7/M7/acceptance/2",
+      "spec_acceptance_id": "AC-7.2",
+      "verification": "先执行一次指派和一次解决；以租户管理员登录调用 GET /api/audit-logs，检查 HTTP 状态码 200；检查 entries 数组至少存在 action 等于 ASSIGN 和 action 等于 RESOLVE 的元素各 1 条；每条记录含 actor_id、ticket_id、created_at 字段且 created_at 以 Z 结尾。",
+      "probe": "—",
+      "spec_source": "来自构想：系统要记录关键操作的审计日志。"
+    },
+    {
+      "acceptance_id": "AC-M7-03",
+      "statement": "平台管理员查看租户列表与汇总指标且不含工单正文：平台管理员 GET /api/tenants 返回 200，items 中每个租户含 id、name、ticket_count，响应 JSON 不含任何工单 title 或 description；平台管理员 POST /api/platform/users 返回 201。；验证：以平台管理员登录调用 GET /api/tenants，检查 HTTP 状态码 200；检查 items 数组长度大于等于 2，每个元素存在 id、name、ticket_count；检查响应体文本不包含字符串 tenant-private；调用 POST /api/platform/users 创建 username=platform-op、password=Passw0rd!、role=platform_admin，检查 HTTP 状态码 201。",
+      "module_id": "M7",
+      "level": "module",
+      "implemented_by_task_id": "T37",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": false,
+      "manual": false,
+      "source": "SP7/M7/acceptance/3",
+      "spec_acceptance_id": "AC-7.3",
+      "verification": "以平台管理员登录调用 GET /api/tenants，检查 HTTP 状态码 200；检查 items 数组长度大于等于 2，每个元素存在 id、name、ticket_count；检查响应体文本不包含字符串 tenant-private；调用 POST /api/platform/users 创建 username=platform-op、password=Passw0rd!、role=platform_admin，检查 HTTP 状态码 201。",
+      "probe": "—",
+      "spec_source": "来自构想：平台管理员能管理租户；能看到租户列表和汇总指标，但不能进入某个租户读取工单正文。"
+    },
+    {
+      "acceptance_id": "AC-M8-01",
+      "statement": "甲方员工工作台页面只出现我的工单与新建工单：员工登录后 GET /app/employee 返回 200，HTML 包含“我的工单”和“新建工单”，不包含“统计”、“审计”、“待处理队列”、“租户管理”。；验证：以员工会话执行 GET /app/employee，检查 HTTP 状态码 200；对响应体执行 grep，要求同时包含字符串 我的工单 与 新建工单，且不包含 统计、审计、待处理队列、租户管理 四个字符串，grep 检查退出码为 0。",
+      "module_id": "M8",
+      "level": "module",
+      "implemented_by_task_id": "T42",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": false,
+      "manual": false,
+      "source": "SP7/M8/acceptance/1",
+      "spec_acceptance_id": "AC-8.1",
+      "verification": "以员工会话执行 GET /app/employee，检查 HTTP 状态码 200；对响应体执行 grep，要求同时包含字符串 我的工单 与 新建工单，且不包含 统计、审计、待处理队列、租户管理 四个字符串，grep 检查退出码为 0。",
+      "probe": "—",
+      "spec_source": "来自构想：甲方员工登录后是“我的工单 + 新建工单”，看不到内部评论、指派、挂起、解决、统计和审计。"
+    },
+    {
+      "acceptance_id": "AC-M8-02",
+      "statement": "租户坐席工作台页面只出现待处理队列与我负责的工单：坐席登录后 GET /app/agent 返回 200，HTML 包含“待处理队列”和“我负责的工单”，不包含“租户管理”、“全局配置”、“审计”。；验证：以坐席会话执行 GET /app/agent，检查 HTTP 状态码 200；对响应体执行 grep，要求同时包含字符串 待处理队列 与 我负责的工单，且不包含 租户管理、全局配置、审计 三个字符串，grep 检查退出码为 0。",
+      "module_id": "M8",
+      "level": "module",
+      "implemented_by_task_id": "T42",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": false,
+      "manual": false,
+      "source": "SP7/M8/acceptance/2",
+      "spec_acceptance_id": "AC-8.2",
+      "verification": "以坐席会话执行 GET /app/agent，检查 HTTP 状态码 200；对响应体执行 grep，要求同时包含字符串 待处理队列 与 我负责的工单，且不包含 租户管理、全局配置、审计 三个字符串，grep 检查退出码为 0。",
+      "probe": "—",
+      "spec_source": "来自构想：租户坐席登录后是“待处理队列 + 我负责的工单”。"
+    },
+    {
+      "acceptance_id": "AC-M8-03",
+      "statement": "租户管理员工作台页面出现本租户工单、成员、SLA 策略、统计、审计：租户管理员登录后 GET /app/tenant-admin 返回 200，HTML 包含“本租户工单”、“成员”、“SLA 策略”、“统计”、“审计”，不包含“平台账号”。；验证：以租户管理员会话执行 GET /app/tenant-admin，检查 HTTP 状态码 200；对响应体执行 grep，要求同时包含字符串 本租户工单、成员、SLA 策略、统计、审计，且不包含 平台账号，grep 检查退出码为 0。",
+      "module_id": "M8",
+      "level": "module",
+      "implemented_by_task_id": "T42",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": false,
+      "manual": false,
+      "source": "SP7/M8/acceptance/3",
+      "spec_acceptance_id": "AC-8.3",
+      "verification": "以租户管理员会话执行 GET /app/tenant-admin，检查 HTTP 状态码 200；对响应体执行 grep，要求同时包含字符串 本租户工单、成员、SLA 策略、统计、审计，且不包含 平台账号，grep 检查退出码为 0。",
+      "probe": "—",
+      "spec_source": "来自构想：租户管理员登录后是“本租户工单 + 成员 + SLA 策略/节假日 + 统计 + 审计”。"
+    },
+    {
+      "acceptance_id": "AC-M8-04",
+      "statement": "平台管理员工作台页面出现租户管理、平台账号、全局配置：平台管理员登录后 GET /app/platform-admin 返回 200，HTML 包含“租户管理”、“平台账号”、“全局配置”，不包含“待处理队列”。；验证：以平台管理员会话执行 GET /app/platform-admin，检查 HTTP 状态码 200；对响应体执行 grep，要求同时包含字符串 租户管理、平台账号、全局配置，且不包含 待处理队列，grep 检查退出码为 0。",
+      "module_id": "M8",
+      "level": "module",
+      "implemented_by_task_id": "T42",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": false,
+      "manual": false,
+      "source": "SP7/M8/acceptance/4",
+      "spec_acceptance_id": "AC-8.4",
+      "verification": "以平台管理员会话执行 GET /app/platform-admin，检查 HTTP 状态码 200；对响应体执行 grep，要求同时包含字符串 租户管理、平台账号、全局配置，且不包含 待处理队列，grep 检查退出码为 0。",
+      "probe": "—",
+      "spec_source": "来自构想：平台管理员登录后是“租户管理 + 平台账号 + 全局配置”。"
+    },
+    {
+      "acceptance_id": "AC-M9-01",
+      "statement": "并发创建工单不丢失：以员工会话并行发起 10 个 POST /api/tickets 请求，10 个请求均返回 201；随后 GET /api/tickets?page=1&page_size=100 返回 200，items 数量比创建前增加 10。；验证：创建前调用 GET /api/tickets?page=1&page_size=100 记录 items 数量 n；对同一员工会话并行执行 10 个 curl 调用 POST /api/tickets，检查每个 HTTP 状态码均等于 201；再次调用 GET /api/tickets?page=1&page_size=100，检查 HTTP 状态码 200 且 items 数量等于 n+10。",
+      "module_id": "M9",
+      "level": "module",
+      "implemented_by_task_id": "T47",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": false,
+      "manual": false,
+      "source": "SP7/M9/acceptance/1",
+      "spec_acceptance_id": "AC-9.1",
+      "verification": "创建前调用 GET /api/tickets?page=1&page_size=100 记录 items 数量 n；对同一员工会话并行执行 10 个 curl 调用 POST /api/tickets，检查每个 HTTP 状态码均等于 201；再次调用 GET /api/tickets?page=1&page_size=100，检查 HTTP 状态码 200 且 items 数量等于 n+10。",
+      "probe": "—",
+      "spec_source": "来自构想：不能用真实数据库或外部服务，数据先放本地 JSON 文件，但要有并发控制和原子写入。"
+    },
+    {
+      "acceptance_id": "AC-M9-02",
+      "statement": "JSON 文件保持可解析：并发创建后执行 jq empty data/tickets.json 退出码为 0，文件含全部新建 ticketId。；验证：在 10 个并发 POST /api/tickets 全部返回 201 后执行命令 jq empty data/tickets.json，检查退出码等于 0；执行 grep 检查 data/tickets.json 中出现的 10 个新建 ticketId 字符串数量等于 10。",
+      "module_id": "M9",
+      "level": "module",
+      "implemented_by_task_id": "T47",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": false,
+      "manual": false,
+      "source": "SP7/M9/acceptance/2",
+      "spec_acceptance_id": "AC-9.2",
+      "verification": "在 10 个并发 POST /api/tickets 全部返回 201 后执行命令 jq empty data/tickets.json，检查退出码等于 0；执行 grep 检查 data/tickets.json 中出现的 10 个新建 ticketId 字符串数量等于 10。",
+      "probe": "—",
+      "spec_source": "来自构想：本地 JSON 文件要有并发控制和原子写入。"
+    },
+    {
+      "acceptance_id": "AC-M9-03",
+      "statement": "列表分页与筛选生效：GET /api/tickets?page=1&page_size=2&status=open 返回 200，items 长度小于等于 2，meta.page 等于 1，meta.page_size 等于 2，且所有 items 的 status 等于 open。；验证：在存在至少 3 张 open 工单时调用 GET /api/tickets?page=1&page_size=2&status=open，检查 HTTP 状态码 200；检查响应 JSON 的 meta.page 等于 1、meta.page_size 等于 2、items 数组长度小于等于 2；逐个检查 items 元素的 status 等于 open。",
+      "module_id": "M9",
+      "level": "module",
+      "implemented_by_task_id": "T47",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": false,
+      "manual": false,
+      "source": "SP7/M9/acceptance/3",
+      "spec_acceptance_id": "AC-9.3",
+      "verification": "在存在至少 3 张 open 工单时调用 GET /api/tickets?page=1&page_size=2&status=open，检查 HTTP 状态码 200；检查响应 JSON 的 meta.page 等于 1、meta.page_size 等于 2、items 数组长度小于等于 2；逐个检查 items 元素的 status 等于 open。",
+      "probe": "—",
+      "spec_source": "来自构想：接口要统一返回 JSON，列表要有分页和筛选。"
+    },
+    {
+      "acceptance_id": "AC-APP-01",
+      "statement": "统一入口可启动，所有模块接口在同一应用下可访问",
+      "module_id": "APP",
+      "level": "integration",
+      "implemented_by_task_id": "T50",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": false,
+      "manual": false,
+      "source": "SP7/derived/assembly"
+    },
+    {
+      "acceptance_id": "AC-APP-02",
+      "statement": "静态页面可直接访问并与后端接口连通",
+      "module_id": "APP",
+      "level": "integration",
+      "implemented_by_task_id": "T50",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": true,
+      "manual": false,
+      "source": "SP7/derived/assembly"
+    },
+    {
+      "acceptance_id": "AC-APP-03",
+      "statement": "requirements.txt 列出真实依赖，按 README 可本地启动",
+      "module_id": "APP",
+      "level": "integration",
+      "implemented_by_task_id": "T50",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": false,
+      "manual": false,
+      "source": "SP7/derived/assembly"
+    },
+    {
+      "acceptance_id": "AC-INT-E2E",
+      "statement": "端到端跑通主流程",
+      "module_id": "APP",
+      "level": "integration",
+      "implemented_by_task_id": "T51",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": false,
+      "manual": false,
+      "source": "SP7/derived/integration-e2e"
+    },
+    {
+      "acceptance_id": "AC-INT-REG",
+      "statement": "回归既有功能无退化",
+      "module_id": "APP",
+      "level": "integration",
+      "implemented_by_task_id": "T51",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": false,
+      "manual": false,
+      "source": "SP7/derived/integration-regression"
+    },
+    {
+      "acceptance_id": "AC-APP-C01",
+      "statement": "除 /app/* 页面路由外，所有 /api/* 接口统一返回 JSON，错误响应包含固定 error.code。（验证：无 Cookie 调用 GET /api/tickets，检查 HTTP 状态码 401、Content-Type 包含 application/json、响应 JSON 存在 error.code 且等于 UNAUTHENTICATED；调用 GET /api/tickets/{不存在的id}，检查 404 且 error.code 等于 NOT_FOUND。）",
+      "module_id": "APP",
+      "level": "integration",
+      "implemented_by_task_id": "T51",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": false,
+      "manual": false,
+      "source": "SP7/constraints/1"
+    },
+    {
+      "acceptance_id": "AC-APP-C02",
+      "statement": "所有 SLA 时间使用统一业务时间 APP_NOW（存在时），以 UTC ISO8601 存储和返回。（验证：设置 APP_NOW=2025-01-06T09:00:00Z 后创建 P1 工单，检查 GET /api/tickets/{ticketId} 的 first_response_due_at 等于 2025-01-06T09:30:00Z 且字符串以 Z 结尾；resolution_due_at 等于 2025-01-06T13:00:00Z。）",
+      "module_id": "APP",
+      "level": "integration",
+      "implemented_by_task_id": "T51",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": false,
+      "manual": false,
+      "source": "SP7/constraints/2"
+    },
+    {
+      "acceptance_id": "AC-APP-C03",
+      "statement": "运行期只读写本地 data/ 目录下的 JSON 文件，不连接真实数据库或外部服务。（验证：创建一张工单后检查 data/tickets.json 存在且 jq empty data/tickets.json 退出码为 0；检查进程配置文件中不存在 mongodb://、mysql://、postgres://、redis:// 连接串。）",
+      "module_id": "APP",
+      "level": "integration",
+      "implemented_by_task_id": "T51",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": false,
+      "manual": false,
+      "source": "SP7/constraints/3"
+    },
+    {
+      "acceptance_id": "AC-APP-C04",
+      "statement": "单进程下并发写必须使用版本号/冲突检测与原子写入，不能产生半写文件或覆盖丢单。（验证：并行发起 10 个 POST /api/tickets 均返回 201 后，执行 jq empty data/tickets.json 退出码为 0，且 GET /api/tickets?page=1&page_size=100 的 items 数量比创建前增加 10。）",
+      "module_id": "APP",
+      "level": "integration",
+      "implemented_by_task_id": "T51",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": false,
+      "manual": false,
+      "source": "SP7/constraints/4"
+    },
+    {
+      "acceptance_id": "AC-APP-C05",
+      "statement": "共享认证协议：登录请求体含 tenant_id、username、password；Cookie 名 session_id。M1负责账号与会话，其他模块使用其解析后的 actor={id,user_id,tenant_id,role}，id与user_id相同，不另造认证体系。",
+      "module_id": "APP",
+      "level": "integration",
+      "implemented_by_task_id": "T51",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": false,
+      "manual": false,
+      "source": "SP7/constraints/5"
+    },
+    {
+      "acceptance_id": "AC-APP-C06",
+      "statement": "共享工单存储：data/tickets.json 为工单对象数组；工单所属员工字段统一 created_by（值为用户ID），各模块读取写入均使用此字段；assignee_id 为坐席ID。不得分别使用 requester_id、reporter_id、creator_id。工单读写、评论、权限、统计和页面使用同一文件与字段。",
+      "module_id": "APP",
+      "level": "integration",
+      "implemented_by_task_id": "T51",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": false,
+      "manual": false,
+      "source": "SP7/constraints/6"
+    },
+    {
+      "acceptance_id": "AC-APP-C07",
+      "statement": "共享SLA存储：data/sla.json 为按 tenant_id 索引的对象，每个租户含 work_hours、holidays、policies、alerts；work_hours={weekdays:[1,2,3,4,5],start:\"09:00\",end:\"18:00\",timezone:\"UTC\"}，holidays为日期字符串数组，policies为按P1/P2/P3/P4索引的对象，策略含first_response_minutes、resolution_minutes，alerts为告警对象数组。M2创建期限与M5配置/扫描必须读取这一份结构，禁止另读work_hours.json或创建独立默认策略副本。",
+      "module_id": "APP",
+      "level": "integration",
+      "implemented_by_task_id": "T51",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": false,
+      "manual": false,
+      "source": "SP7/constraints/7"
+    },
+    {
+      "acceptance_id": "AC-APP-C08",
+      "statement": "共享返回结构：工单创建和详情直接返回工单对象；列表返回 {items:[],meta:{page,page_size,total}}；SLA策略列表 {items:[]}；告警列表 {alerts:[]} 且告警条目含 ticket_id、alert_type（DUE_SOON或OVERDUE）；审计列表 {entries:[]} 且条目含 action、actor_id、ticket_id、created_at。各模块和装配层必须一致，不得把 alerts/entries 替换为 items。",
+      "module_id": "APP",
+      "level": "integration",
+      "implemented_by_task_id": "T51",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": false,
+      "manual": false,
+      "source": "SP7/constraints/8"
+    },
+    {
+      "acceptance_id": "AC-APP-C09",
+      "statement": "共享错误语义：未登录401 UNAUTHENTICATED；无权限403 FORBIDDEN；不存在或不可见404 NOT_FOUND；非法流转409 INVALID_TRANSITION；旧版本或并发解决冲突409 VERSION_CONFLICT；缺少解决说明400 VALIDATION_ERROR。各实现不得将409错误统一替换为CONFLICT。",
+      "module_id": "APP",
+      "level": "integration",
+      "implemented_by_task_id": "T51",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": false,
+      "manual": false,
+      "source": "SP7/constraints/9"
+    },
+    {
+      "acceptance_id": "AC-APP-C10",
+      "statement": "验收覆盖：需求、设计、实现、测试必须明确覆盖 AC-M1-01~03、AC-M2-01~02、AC-M3-01~05、AC-M4-01~03、AC-M5-01~03、AC-M6-01~04、AC-M7-01~03、AC-M8-01~04、AC-M9-01~03 以及原4条全局约束。",
+      "module_id": "APP",
+      "level": "integration",
+      "implemented_by_task_id": "T51",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": false,
+      "manual": false,
+      "source": "SP7/constraints/10"
+    },
+    {
+      "acceptance_id": "AC-APP-C11",
+      "statement": "页面认证：原接口约定的未登录访问角色页面返回302跳转到登录入口；结构化API抽取未列3xx不表示禁止302。有效会话访问对应角色页面返回200，按角色隔离内容。",
+      "module_id": "APP",
+      "level": "integration",
+      "implemented_by_task_id": "T51",
+      "verified_by_task_id": "T51",
+      "test_files": [
+        "tests/test_integration.py"
+      ],
+      "requires_app_entry": true,
+      "requires_server": false,
+      "manual": false,
+      "source": "SP7/constraints/11"
+    },
+    {
+      "acceptance_id": "AC-M1-MOD",
+      "statement": "M1 模块的公开接口在独立测试中可完成核心行为（不启动应用服务）",
+      "module_id": "M1",
+      "level": "module",
+      "implemented_by_task_id": "T5",
+      "verified_by_task_id": "T7",
+      "test_files": [
+        "tests/test_m1.py"
+      ],
+      "requires_app_entry": false,
+      "requires_server": false,
+      "manual": false,
+      "source": "M1/derived/module"
+    },
+    {
+      "acceptance_id": "AC-M2-MOD",
+      "statement": "M2 模块的公开接口在独立测试中可完成核心行为（不启动应用服务）",
+      "module_id": "M2",
+      "level": "module",
+      "implemented_by_task_id": "T11",
+      "verified_by_task_id": "T13",
+      "test_files": [
+        "tests/test_m2.py"
+      ],
+      "requires_app_entry": false,
+      "requires_server": false,
+      "manual": false,
+      "source": "M2/derived/module"
+    },
+    {
+      "acceptance_id": "AC-M3-MOD",
+      "statement": "M3 模块的公开接口在独立测试中可完成核心行为（不启动应用服务）",
+      "module_id": "M3",
+      "level": "module",
+      "implemented_by_task_id": "T17",
+      "verified_by_task_id": "T19",
+      "test_files": [
+        "tests/test_m3.py"
+      ],
+      "requires_app_entry": false,
+      "requires_server": false,
+      "manual": false,
+      "source": "M3/derived/module"
+    },
+    {
+      "acceptance_id": "AC-M4-MOD",
+      "statement": "M4 模块的公开接口在独立测试中可完成核心行为（不启动应用服务）",
+      "module_id": "M4",
+      "level": "module",
+      "implemented_by_task_id": "T23",
+      "verified_by_task_id": "T24",
+      "test_files": [
+        "tests/test_m4.py"
+      ],
+      "requires_app_entry": false,
+      "requires_server": false,
+      "manual": false,
+      "source": "M4/derived/module"
+    },
+    {
+      "acceptance_id": "AC-M5-MOD",
+      "statement": "M5 模块的公开接口在独立测试中可完成核心行为（不启动应用服务）",
+      "module_id": "M5",
+      "level": "module",
+      "implemented_by_task_id": "T28",
+      "verified_by_task_id": "T29",
+      "test_files": [
+        "tests/test_sla.py"
+      ],
+      "requires_app_entry": false,
+      "requires_server": false,
+      "manual": false,
+      "source": "M5/derived/module"
+    },
+    {
+      "acceptance_id": "AC-M6-MOD",
+      "statement": "M6 模块的公开接口在独立测试中可完成核心行为（不启动应用服务）",
+      "module_id": "M6",
+      "level": "module",
+      "implemented_by_task_id": "T33",
+      "verified_by_task_id": "T34",
+      "test_files": [
+        "tests/test_m6.py"
+      ],
+      "requires_app_entry": false,
+      "requires_server": false,
+      "manual": false,
+      "source": "M6/derived/module"
+    },
+    {
+      "acceptance_id": "AC-M7-MOD",
+      "statement": "M7 模块的公开接口在独立测试中可完成核心行为（不启动应用服务）",
+      "module_id": "M7",
+      "level": "module",
+      "implemented_by_task_id": "T37",
+      "verified_by_task_id": "T38",
+      "test_files": [
+        "tests/test_m7.py"
+      ],
+      "requires_app_entry": false,
+      "requires_server": false,
+      "manual": false,
+      "source": "M7/derived/module"
+    },
+    {
+      "acceptance_id": "AC-M8-MOD",
+      "statement": "M8 模块的公开接口在独立测试中可完成核心行为（不启动应用服务）",
+      "module_id": "M8",
+      "level": "module",
+      "implemented_by_task_id": "T42",
+      "verified_by_task_id": "T43",
+      "test_files": [
+        "tests/test_m8.py"
+      ],
+      "requires_app_entry": false,
+      "requires_server": false,
+      "manual": false,
+      "source": "M8/derived/module"
+    },
+    {
+      "acceptance_id": "AC-M9-MOD",
+      "statement": "M9 模块的公开接口在独立测试中可完成核心行为（不启动应用服务）",
+      "module_id": "M9",
+      "level": "module",
+      "implemented_by_task_id": "T47",
+      "verified_by_task_id": "T48",
+      "test_files": [
+        "tests/test_json.py"
+      ],
+      "requires_app_entry": false,
+      "requires_server": false,
+      "manual": false,
+      "source": "M9/derived/module"
+    }
+  ],
+  "api_contract": {
+    "version": 1,
+    "source": "spec",
+    "spec_route_sources": [
+      "D1",
+      "D6",
+      "body:接口"
+    ],
+    "acceptance_ids": [
+      "AC-M1-01",
+      "AC-M1-02",
+      "AC-M1-03",
+      "AC-M2-01",
+      "AC-M2-02",
+      "AC-M3-01",
+      "AC-M3-02",
+      "AC-M3-03",
+      "AC-M3-04",
+      "AC-M3-05",
+      "AC-M4-01",
+      "AC-M4-02",
+      "AC-M4-03",
+      "AC-M5-01",
+      "AC-M5-02",
+      "AC-M5-03",
+      "AC-M6-01",
+      "AC-M6-02",
+      "AC-M6-03",
+      "AC-M6-04",
+      "AC-M7-01",
+      "AC-M7-02",
+      "AC-M7-03",
+      "AC-M8-01",
+      "AC-M8-02",
+      "AC-M8-03",
+      "AC-M8-04",
+      "AC-M9-01",
+      "AC-M9-02",
+      "AC-M9-03",
+      "AC-APP-01",
+      "AC-APP-02",
+      "AC-APP-03",
+      "AC-INT-E2E",
+      "AC-INT-REG",
+      "AC-APP-C01",
+      "AC-APP-C02",
+      "AC-APP-C03",
+      "AC-APP-C04",
+      "AC-APP-C05",
+      "AC-APP-C06",
+      "AC-APP-C07",
+      "AC-APP-C08",
+      "AC-APP-C09",
+      "AC-APP-C10",
+      "AC-APP-C11",
+      "AC-M1-MOD",
+      "AC-M2-MOD",
+      "AC-M3-MOD",
+      "AC-M4-MOD",
+      "AC-M5-MOD",
+      "AC-M6-MOD",
+      "AC-M7-MOD",
+      "AC-M8-MOD",
+      "AC-M9-MOD"
+    ],
+    "routes": [
+      {
+        "path": "/api/auth/login",
+        "declared_path": "/api/auth/login",
+        "allowed_methods": [
+          "POST"
+        ],
+        "disallowed_methods": [],
+        "methods": {
+          "POST": {
+            "success_statuses": [
+              200
+            ],
+            "error_statuses": [
+              401
+            ],
+            "acceptance_ids": [
+              "AC-M1-01"
+            ]
+          }
+        },
+        "negative_operations": [],
+        "acceptance_ids": [
+          "AC-M1-01"
+        ],
+        "sources": [
+          "D1",
+          "body:接口"
+        ]
+      },
+      {
+        "path": "/api/tickets/{param}/assign",
+        "declared_path": "/api/tickets/{ticketId}/assign",
+        "allowed_methods": [
+          "POST"
+        ],
+        "disallowed_methods": [],
+        "methods": {
+          "POST": {
+            "success_statuses": [
+              200
+            ],
+            "error_statuses": [
+              401,
+              403,
+              404,
+              409
+            ],
+            "acceptance_ids": [
+              "AC-M3-01",
+              "AC-M6-01"
+            ]
+          }
+        },
+        "negative_operations": [],
+        "acceptance_ids": [
+          "AC-M3-01",
+          "AC-M6-01"
+        ],
+        "sources": [
+          "D6",
+          "body:接口"
+        ]
+      },
+      {
+        "path": "/api/tickets/{param}/suspend",
+        "declared_path": "/api/tickets/{ticketId}/suspend",
+        "allowed_methods": [
+          "POST"
+        ],
+        "disallowed_methods": [],
+        "methods": {
+          "POST": {
+            "success_statuses": [
+              200
+            ],
+            "error_statuses": [
+              401,
+              403,
+              404,
+              409
+            ],
+            "acceptance_ids": [
+              "AC-M3-01",
+              "AC-M5-02",
+              "AC-M6-01"
+            ]
+          }
+        },
+        "negative_operations": [],
+        "acceptance_ids": [
+          "AC-M3-01",
+          "AC-M5-02",
+          "AC-M6-01"
+        ],
+        "sources": [
+          "D6",
+          "body:接口"
+        ]
+      },
+      {
+        "path": "/api/auth/me",
+        "declared_path": "/api/auth/me",
+        "allowed_methods": [
+          "GET"
+        ],
+        "disallowed_methods": [],
+        "methods": {
+          "GET": {
+            "success_statuses": [
+              200
+            ],
+            "error_statuses": [
+              401
+            ],
+            "acceptance_ids": [
+              "AC-M1-01",
+              "AC-M1-02"
+            ]
+          }
+        },
+        "negative_operations": [],
+        "acceptance_ids": [
+          "AC-M1-01",
+          "AC-M1-02"
+        ],
+        "sources": [
+          "body:接口"
+        ]
+      },
+      {
+        "path": "/api/tenants",
+        "declared_path": "/api/tenants",
+        "allowed_methods": [
+          "GET",
+          "POST"
+        ],
+        "disallowed_methods": [],
+        "methods": {
+          "GET": {
+            "success_statuses": [
+              200
+            ],
+            "error_statuses": [
+              401,
+              403
+            ],
+            "acceptance_ids": [
+              "AC-M7-03"
+            ]
+          },
+          "POST": {
+            "success_statuses": [
+              201
+            ],
+            "error_statuses": [
+              401,
+              403
+            ],
+            "acceptance_ids": [
+              "AC-M1-01",
+              "AC-M6-02"
+            ]
+          }
+        },
+        "negative_operations": [],
+        "acceptance_ids": [
+          "AC-M1-01",
+          "AC-M6-02",
+          "AC-M7-03"
+        ],
+        "sources": [
+          "body:接口"
+        ]
+      },
+      {
+        "path": "/api/tenants/{param}/users",
+        "declared_path": "/api/tenants/{tenantId}/users",
+        "allowed_methods": [
+          "GET",
+          "POST"
+        ],
+        "disallowed_methods": [],
+        "methods": {
+          "GET": {
+            "success_statuses": [
+              200
+            ],
+            "error_statuses": [
+              401,
+              403,
+              404
+            ],
+            "acceptance_ids": []
+          },
+          "POST": {
+            "success_statuses": [
+              201
+            ],
+            "error_statuses": [
+              401,
+              403,
+              404
+            ],
+            "acceptance_ids": [
+              "AC-M1-01"
+            ]
+          }
+        },
+        "negative_operations": [],
+        "acceptance_ids": [
+          "AC-M1-01"
+        ],
+        "sources": [
+          "body:接口"
+        ]
+      },
+      {
+        "path": "/api/platform/users",
+        "declared_path": "/api/platform/users",
+        "allowed_methods": [
+          "GET",
+          "POST"
+        ],
+        "disallowed_methods": [],
+        "methods": {
+          "GET": {
+            "success_statuses": [
+              200
+            ],
+            "error_statuses": [
+              401,
+              403
+            ],
+            "acceptance_ids": []
+          },
+          "POST": {
+            "success_statuses": [
+              201
+            ],
+            "error_statuses": [
+              401,
+              403
+            ],
+            "acceptance_ids": [
+              "AC-M7-03"
+            ]
+          }
+        },
+        "negative_operations": [],
+        "acceptance_ids": [
+          "AC-M7-03"
+        ],
+        "sources": [
+          "body:接口"
+        ]
+      },
+      {
+        "path": "/api/tickets",
+        "declared_path": "/api/tickets",
+        "allowed_methods": [
+          "GET",
+          "POST"
+        ],
+        "disallowed_methods": [],
+        "methods": {
+          "GET": {
+            "success_statuses": [
+              200,
+              201
+            ],
+            "error_statuses": [
+              401
+            ],
+            "acceptance_ids": [
+              "AC-M1-02",
+              "AC-M1-03",
+              "AC-M9-01",
+              "AC-M9-03",
+              "AC-APP-C01",
+              "AC-APP-C04"
+            ]
+          },
+          "POST": {
+            "success_statuses": [
+              201
+            ],
+            "error_statuses": [
+              401,
+              403,
+              404
+            ],
+            "acceptance_ids": [
+              "AC-M1-03",
+              "AC-M2-01",
+              "AC-M5-01",
+              "AC-M6-04",
+              "AC-M9-01",
+              "AC-M9-02",
+              "AC-APP-C04"
+            ]
+          }
+        },
+        "negative_operations": [],
+        "acceptance_ids": [
+          "AC-M1-02",
+          "AC-M1-03",
+          "AC-M2-01",
+          "AC-M5-01",
+          "AC-M6-04",
+          "AC-M9-01",
+          "AC-M9-02",
+          "AC-M9-03",
+          "AC-APP-C01",
+          "AC-APP-C04"
+        ],
+        "sources": [
+          "body:接口"
+        ]
+      },
+      {
+        "path": "/api/tickets/{param}",
+        "declared_path": "/api/tickets/{ticketId}",
+        "allowed_methods": [
+          "GET",
+          "PATCH"
+        ],
+        "disallowed_methods": [],
+        "methods": {
+          "GET": {
+            "success_statuses": [
+              200,
+              201
+            ],
+            "error_statuses": [
+              401,
+              403,
+              404,
+              409
+            ],
+            "acceptance_ids": [
+              "AC-M1-03",
+              "AC-M3-01",
+              "AC-M3-04",
+              "AC-M3-05",
+              "AC-M4-01",
+              "AC-M4-02",
+              "AC-M5-01",
+              "AC-M5-02",
+              "AC-M6-03",
+              "AC-M6-04",
+              "AC-APP-C01",
+              "AC-APP-C02"
+            ]
+          },
+          "PATCH": {
+            "success_statuses": [
+              200
+            ],
+            "error_statuses": [
+              401,
+              403,
+              404,
+              409
+            ],
+            "acceptance_ids": [
+              "AC-M3-05"
+            ]
+          }
+        },
+        "negative_operations": [],
+        "acceptance_ids": [
+          "AC-M1-03",
+          "AC-M3-01",
+          "AC-M3-04",
+          "AC-M3-05",
+          "AC-M4-01",
+          "AC-M4-02",
+          "AC-M5-01",
+          "AC-M5-02",
+          "AC-M6-03",
+          "AC-M6-04",
+          "AC-APP-C01",
+          "AC-APP-C02"
+        ],
+        "sources": [
+          "body:接口"
+        ]
+      },
+      {
+        "path": "/api/tickets/{param}/comments",
+        "declared_path": "/api/tickets/{ticketId}/comments",
+        "allowed_methods": [
+          "POST"
+        ],
+        "disallowed_methods": [],
+        "methods": {
+          "POST": {
+            "success_statuses": [
+              200,
+              201
+            ],
+            "error_statuses": [
+              401,
+              403,
+              404
+            ],
+            "acceptance_ids": [
+              "AC-M4-01",
+              "AC-M4-02"
+            ]
+          }
+        },
+        "negative_operations": [],
+        "acceptance_ids": [
+          "AC-M4-01",
+          "AC-M4-02"
+        ],
+        "sources": [
+          "body:接口"
+        ]
+      },
+      {
+        "path": "/api/tickets/{param}/resume",
+        "declared_path": "/api/tickets/{ticketId}/resume",
+        "allowed_methods": [
+          "POST"
+        ],
+        "disallowed_methods": [],
+        "methods": {
+          "POST": {
+            "success_statuses": [
+              200
+            ],
+            "error_statuses": [
+              401,
+              403,
+              404,
+              409
+            ],
+            "acceptance_ids": [
+              "AC-M3-01",
+              "AC-M5-02"
+            ]
+          }
+        },
+        "negative_operations": [],
+        "acceptance_ids": [
+          "AC-M3-01",
+          "AC-M5-02"
+        ],
+        "sources": [
+          "body:接口"
+        ]
+      },
+      {
+        "path": "/api/tickets/{param}/resolve",
+        "declared_path": "/api/tickets/{ticketId}/resolve",
+        "allowed_methods": [
+          "POST"
+        ],
+        "disallowed_methods": [],
+        "methods": {
+          "POST": {
+            "success_statuses": [
+              200
+            ],
+            "error_statuses": [
+              400,
+              401,
+              403,
+              404,
+              409
+            ],
+            "acceptance_ids": [
+              "AC-M3-01",
+              "AC-M3-02",
+              "AC-M3-03",
+              "AC-M3-04",
+              "AC-M4-03"
+            ]
+          }
+        },
+        "negative_operations": [],
+        "acceptance_ids": [
+          "AC-M3-01",
+          "AC-M3-02",
+          "AC-M3-03",
+          "AC-M3-04",
+          "AC-M4-03"
+        ],
+        "sources": [
+          "body:接口"
+        ]
+      },
+      {
+        "path": "/api/tickets/{param}/close",
+        "declared_path": "/api/tickets/{ticketId}/close",
+        "allowed_methods": [
+          "POST"
+        ],
+        "disallowed_methods": [],
+        "methods": {
+          "POST": {
+            "success_statuses": [
+              200
+            ],
+            "error_statuses": [
+              401,
+              403,
+              404,
+              409
+            ],
+            "acceptance_ids": [
+              "AC-M3-01",
+              "AC-M3-02"
+            ]
+          }
+        },
+        "negative_operations": [],
+        "acceptance_ids": [
+          "AC-M3-01",
+          "AC-M3-02"
+        ],
+        "sources": [
+          "body:接口"
+        ]
+      },
+      {
+        "path": "/api/tickets/{param}/reopen",
+        "declared_path": "/api/tickets/{ticketId}/reopen",
+        "allowed_methods": [
+          "POST"
+        ],
+        "disallowed_methods": [],
+        "methods": {
+          "POST": {
+            "success_statuses": [
+              200
+            ],
+            "error_statuses": [
+              401,
+              403,
+              404,
+              409
+            ],
+            "acceptance_ids": [
+              "AC-M3-01"
+            ]
+          }
+        },
+        "negative_operations": [],
+        "acceptance_ids": [
+          "AC-M3-01"
+        ],
+        "sources": [
+          "body:接口"
+        ]
+      },
+      {
+        "path": "/api/sla-policies",
+        "declared_path": "/api/sla-policies",
+        "allowed_methods": [
+          "GET"
+        ],
+        "disallowed_methods": [],
+        "methods": {
+          "GET": {
+            "success_statuses": [
+              200
+            ],
+            "error_statuses": [
+              401
+            ],
+            "acceptance_ids": [
+              "AC-M2-02"
+            ]
+          }
+        },
+        "negative_operations": [],
+        "acceptance_ids": [
+          "AC-M2-02"
+        ],
+        "sources": [
+          "body:接口"
+        ]
+      },
+      {
+        "path": "/api/sla-policies/{param}",
+        "declared_path": "/api/sla-policies/{priority}",
+        "allowed_methods": [
+          "PUT"
+        ],
+        "disallowed_methods": [],
+        "methods": {
+          "PUT": {
+            "success_statuses": [
+              200
+            ],
+            "error_statuses": [
+              401,
+              403
+            ],
+            "acceptance_ids": []
+          }
+        },
+        "negative_operations": [],
+        "acceptance_ids": [],
+        "sources": [
+          "body:接口"
+        ]
+      },
+      {
+        "path": "/api/work-hours",
+        "declared_path": "/api/work-hours",
+        "allowed_methods": [
+          "GET",
+          "PUT"
+        ],
+        "disallowed_methods": [],
+        "methods": {
+          "GET": {
+            "success_statuses": [
+              200
+            ],
+            "error_statuses": [
+              401
+            ],
+            "acceptance_ids": []
+          },
+          "PUT": {
+            "success_statuses": [
+              200
+            ],
+            "error_statuses": [
+              401,
+              403
+            ],
+            "acceptance_ids": [
+              "AC-M5-01"
+            ]
+          }
+        },
+        "negative_operations": [],
+        "acceptance_ids": [
+          "AC-M5-01"
+        ],
+        "sources": [
+          "body:接口"
+        ]
+      },
+      {
+        "path": "/api/holidays",
+        "declared_path": "/api/holidays",
+        "allowed_methods": [
+          "GET",
+          "POST"
+        ],
+        "disallowed_methods": [],
+        "methods": {
+          "GET": {
+            "success_statuses": [
+              200
+            ],
+            "error_statuses": [
+              401
+            ],
+            "acceptance_ids": []
+          },
+          "POST": {
+            "success_statuses": [
+              201
+            ],
+            "error_statuses": [
+              401,
+              403
+            ],
+            "acceptance_ids": [
+              "AC-M5-01"
+            ]
+          }
+        },
+        "negative_operations": [],
+        "acceptance_ids": [
+          "AC-M5-01"
+        ],
+        "sources": [
+          "body:接口"
+        ]
+      },
+      {
+        "path": "/api/sla/scan",
+        "declared_path": "/api/sla/scan",
+        "allowed_methods": [
+          "POST"
+        ],
+        "disallowed_methods": [],
+        "methods": {
+          "POST": {
+            "success_statuses": [
+              200
+            ],
+            "error_statuses": [
+              401,
+              403
+            ],
+            "acceptance_ids": [
+              "AC-M5-03"
+            ]
+          }
+        },
+        "negative_operations": [],
+        "acceptance_ids": [
+          "AC-M5-03"
+        ],
+        "sources": [
+          "body:接口"
+        ]
+      },
+      {
+        "path": "/api/sla/alerts",
+        "declared_path": "/api/sla/alerts",
+        "allowed_methods": [
+          "GET"
+        ],
+        "disallowed_methods": [],
+        "methods": {
+          "GET": {
+            "success_statuses": [
+              200
+            ],
+            "error_statuses": [
+              401,
+              403
+            ],
+            "acceptance_ids": [
+              "AC-M5-03"
+            ]
+          }
+        },
+        "negative_operations": [],
+        "acceptance_ids": [
+          "AC-M5-03"
+        ],
+        "sources": [
+          "body:接口"
+        ]
+      },
+      {
+        "path": "/api/stats/overview",
+        "declared_path": "/api/stats/overview",
+        "allowed_methods": [
+          "GET"
+        ],
+        "disallowed_methods": [],
+        "methods": {
+          "GET": {
+            "success_statuses": [
+              200
+            ],
+            "error_statuses": [
+              401,
+              403
+            ],
+            "acceptance_ids": [
+              "AC-M7-01"
+            ]
+          }
+        },
+        "negative_operations": [],
+        "acceptance_ids": [
+          "AC-M7-01"
+        ],
+        "sources": [
+          "body:接口"
+        ]
+      },
+      {
+        "path": "/api/audit-logs",
+        "declared_path": "/api/audit-logs",
+        "allowed_methods": [
+          "GET"
+        ],
+        "disallowed_methods": [],
+        "methods": {
+          "GET": {
+            "success_statuses": [
+              200
+            ],
+            "error_statuses": [
+              401,
+              403
+            ],
+            "acceptance_ids": [
+              "AC-M7-02"
+            ]
+          }
+        },
+        "negative_operations": [],
+        "acceptance_ids": [
+          "AC-M7-02"
+        ],
+        "sources": [
+          "body:接口"
+        ]
+      },
+      {
+        "path": "/app/employee",
+        "declared_path": "/app/employee",
+        "allowed_methods": [
+          "GET"
+        ],
+        "disallowed_methods": [],
+        "methods": {
+          "GET": {
+            "success_statuses": [
+              200
+            ],
+            "error_statuses": [],
+            "acceptance_ids": [
+              "AC-M8-01"
+            ]
+          }
+        },
+        "negative_operations": [],
+        "acceptance_ids": [
+          "AC-M8-01"
+        ],
+        "sources": [
+          "body:接口"
+        ]
+      },
+      {
+        "path": "/app/agent",
+        "declared_path": "/app/agent",
+        "allowed_methods": [
+          "GET"
+        ],
+        "disallowed_methods": [],
+        "methods": {
+          "GET": {
+            "success_statuses": [
+              200
+            ],
+            "error_statuses": [],
+            "acceptance_ids": [
+              "AC-M8-02"
+            ]
+          }
+        },
+        "negative_operations": [],
+        "acceptance_ids": [
+          "AC-M8-02"
+        ],
+        "sources": [
+          "body:接口"
+        ]
+      },
+      {
+        "path": "/app/tenant-admin",
+        "declared_path": "/app/tenant-admin",
+        "allowed_methods": [
+          "GET"
+        ],
+        "disallowed_methods": [],
+        "methods": {
+          "GET": {
+            "success_statuses": [
+              200
+            ],
+            "error_statuses": [],
+            "acceptance_ids": [
+              "AC-M8-03"
+            ]
+          }
+        },
+        "negative_operations": [],
+        "acceptance_ids": [
+          "AC-M8-03"
+        ],
+        "sources": [
+          "body:接口"
+        ]
+      },
+      {
+        "path": "/app/platform-admin",
+        "declared_path": "/app/platform-admin",
+        "allowed_methods": [
+          "GET"
+        ],
+        "disallowed_methods": [],
+        "methods": {
+          "GET": {
+            "success_statuses": [
+              200
+            ],
+            "error_statuses": [],
+            "acceptance_ids": [
+              "AC-M8-04"
+            ]
+          }
+        },
+        "negative_operations": [],
+        "acceptance_ids": [
+          "AC-M8-04"
+        ],
+        "sources": [
+          "body:接口"
+        ]
+      }
+    ],
+    "models": [
+      {
+        "name": "",
+        "fields": [
+          "actor_id",
+          "created_at",
+          "ticket_id"
+        ],
+        "mode": "required",
+        "acceptance_ids": [
+          "AC-M7-02"
+        ]
+      },
+      {
+        "name": "",
+        "fields": [
+          "alerts",
+          "first_response_minutes",
+          "resolution_minutes"
+        ],
+        "mode": "required",
+        "acceptance_ids": [
+          "AC-APP-C07"
+        ]
+      },
+      {
+        "name": "",
+        "fields": [
+          "alerts",
+          "holidays",
+          "policies",
+          "work_hours"
+        ],
+        "mode": "required",
+        "acceptance_ids": [
+          "AC-APP-C07"
+        ]
+      },
+      {
+        "name": "",
+        "fields": [
+          "by_status",
+          "sla_overdue",
+          "total"
+        ],
+        "mode": "required",
+        "acceptance_ids": [
+          "AC-M7-01"
+        ]
+      },
+      {
+        "name": "",
+        "fields": [
+          "closed",
+          "new",
+          "open",
+          "pending",
+          "resolved"
+        ],
+        "mode": "required",
+        "acceptance_ids": [
+          "AC-M7-01"
+        ]
+      },
+      {
+        "name": "",
+        "fields": [
+          "id",
+          "name",
+          "ticket_count"
+        ],
+        "mode": "required",
+        "acceptance_ids": [
+          "AC-M7-03"
+        ]
+      },
+      {
+        "name": "",
+        "fields": [
+          "id",
+          "status"
+        ],
+        "mode": "required",
+        "acceptance_ids": [
+          "AC-M2-01"
+        ]
+      }
+    ],
+    "unknown_operations": [],
+    "unaligned_operations": [],
+    "unknown_path_status": null,
+    "unsupported_method_status": null,
+    "validation_error_status": 400,
+    "unknown_path_statuses": [],
+    "unsupported_method_statuses": [],
+    "validation_error_statuses": [
+      400
+    ]
+  },
+  "storage_contract": {
+    "version": 1,
+    "tables": [],
+    "files": [
+      {
+        "path": "data/sla.json",
+        "acceptance_ids": [
+          "AC-APP-C07"
+        ]
+      },
+      {
+        "path": "data/tickets.json",
+        "acceptance_ids": [
+          "AC-M9-02",
+          "AC-APP-C03",
+          "AC-APP-C04",
+          "AC-APP-C06"
+        ]
+      }
+    ]
+  },
+  "integration": {
+    "assembly_task_id": "T50",
+    "entry": "src.app:create_app",
+    "registration_protocol": "auto",
+    "start_command": "python -m src.app",
+    "ready_probe": "/health",
+    "root_page": "/",
+    "browser_e2e": true,
+    "required_before_module_tests": [],
+    "smoke_assertions": [
+      "应用可以导入并创建",
+      "数据库可以初始化",
+      "服务监听 127.0.0.1",
+      "根页面返回 200"
+    ]
+  },
+  "failure_policy": {
+    "categories": [
+      "IMPLEMENTATION_ERROR",
+      "TEST_ERROR",
+      "TASK_CONFLICT",
+      "PLATFORM_ERROR",
+      "ENVIRONMENT_ERROR",
+      "MANUAL_REQUIRED"
+    ],
+    "max_same_signature_attempts": 2,
+    "require_fresh_report": true,
+    "on_conflict": "orchestrator",
+    "on_exhausted": "classify_then_escalate"
+  },
+  "contract_hash": "d7a5ab3674c59c3bc73565f48fc8a12c9fee31ae4a7e0e0c53cdd8339c9e1425"
+}

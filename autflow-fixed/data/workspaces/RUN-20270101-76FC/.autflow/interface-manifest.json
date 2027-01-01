@@ -1,0 +1,1481 @@
+{
+  "version": 1,
+  "modules": {
+    "m3": {
+      "title": "「工单流转、版本冲突与并发解决」方案与接口设计",
+      "files": [
+        "docs/design-m3.md"
+      ],
+      "public_api": [
+        "src.m3.models.Ticket",
+        "src.m3.models.M3Error",
+        "src.m3.service.get_ticket(ticket_id: str, actor: dict, data_dir: str, now: str | None = None) -> dict",
+        "src.m3.service.update_ticket(ticket_id: str, patch: dict, actor: dict, data_dir: str, now: str | None = None) -> dict",
+        "src.m3.service.assign_ticket(ticket_id: str, actor: dict, data_dir: str, assignee_id: str | None = None, now: str | None = None) -> dict",
+        "src.m3.service.suspend_ticket(ticket_id: str, actor: dict, data_dir: str, now: str | None = None) -> dict",
+        "src.m3.service.resume_ticket(ticket_id: str, actor: dict, data_dir: str, now: str | None = None) -> dict",
+        "src.m3.service.resolve_ticket(ticket_id: str, actor: dict, data_dir: str, resolution_note: str | None = None, version: int | None = None, now: str | None = None) -> dict",
+        "src.m3.service.close_ticket(ticket_id: str, actor: dict, data_dir: str, now: str | None = None) -> dict",
+        "src.m3.service.reopen_ticket(ticket_id: str, actor: dict, data_dir: str, now: str | None = None) -> dict",
+        "src.api.m3.handle_request(method: str, path: str, actor: dict | None, body: dict | None, data_dir: str, now: str | None = None) -> tuple[int, dict]"
+      ],
+      "endpoints": [
+        {
+          "id": "M3-ASSIGN",
+          "method": "POST",
+          "path": "/api/tickets/{ticketId}/assign",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            403,
+            404,
+            409
+          ],
+          "request": {
+            "path": {
+              "ticketId": "string, required"
+            },
+            "body": {
+              "assignee_id": "string, optional；缺省为 actor.id"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": "Ticket"
+          }
+        },
+        {
+          "id": "M3-SUSPEND",
+          "method": "POST",
+          "path": "/api/tickets/{ticketId}/suspend",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            403,
+            404,
+            409
+          ],
+          "request": {
+            "path": {
+              "ticketId": "string, required"
+            },
+            "body": "可选空对象"
+          },
+          "response": {
+            "status": 200,
+            "body": "Ticket"
+          }
+        },
+        {
+          "id": "M3-RESUME",
+          "method": "POST",
+          "path": "/api/tickets/{ticketId}/resume",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            403,
+            404,
+            409
+          ],
+          "request": {
+            "path": {
+              "ticketId": "string, required"
+            },
+            "body": "可选空对象"
+          },
+          "response": {
+            "status": 200,
+            "body": "Ticket"
+          }
+        },
+        {
+          "id": "M3-RESOLVE",
+          "method": "POST",
+          "path": "/api/tickets/{ticketId}/resolve",
+          "success_status": 200,
+          "error_statuses": [
+            400,
+            401,
+            403,
+            404,
+            409
+          ],
+          "request": {
+            "path": {
+              "ticketId": "string, required"
+            },
+            "body": {
+              "resolution_note": "string, required，非空",
+              "version": "integer, optional；提供时用于并发版本校验"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": "Ticket"
+          }
+        },
+        {
+          "id": "M3-CLOSE",
+          "method": "POST",
+          "path": "/api/tickets/{ticketId}/close",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            403,
+            404,
+            409
+          ],
+          "request": {
+            "path": {
+              "ticketId": "string, required"
+            },
+            "body": "可选空对象"
+          },
+          "response": {
+            "status": 200,
+            "body": "Ticket"
+          }
+        },
+        {
+          "id": "M3-REOPEN",
+          "method": "POST",
+          "path": "/api/tickets/{ticketId}/reopen",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            403,
+            404,
+            409
+          ],
+          "request": {
+            "path": {
+              "ticketId": "string, required"
+            },
+            "body": "可选空对象"
+          },
+          "response": {
+            "status": 200,
+            "body": "Ticket"
+          }
+        },
+        {
+          "id": "M3-GET-TICKET",
+          "method": "GET",
+          "path": "/api/tickets/{ticketId}",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            403,
+            404,
+            409
+          ],
+          "request": {
+            "path": {
+              "ticketId": "string, required"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": "Ticket"
+          }
+        },
+        {
+          "id": "M3-PATCH-TICKET",
+          "method": "PATCH",
+          "path": "/api/tickets/{ticketId}",
+          "success_status": 200,
+          "error_statuses": [
+            400,
+            401,
+            403,
+            404,
+            409
+          ],
+          "request": {
+            "path": {
+              "ticketId": "string, required"
+            },
+            "body": {
+              "version": "integer, required",
+              "title": "string, optional",
+              "description": "string, optional",
+              "priority": "string, optional，枚举 P1/P2/P3/P4"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": "Ticket"
+          }
+        }
+      ]
+    },
+    "m4": {
+      "title": "「评论、首次响应与客户可见性」方案与接口设计",
+      "files": [
+        "docs/design-m4.md"
+      ],
+      "public_api": [
+        "src.m4.service.ServiceError",
+        "src.m4.service.add_comment(actor: dict, ticket_id: str, body: str, visibility: str = \"public\", data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m4.service.get_ticket_detail(actor: dict, ticket_id: str, data_dir: str | None = None) -> dict",
+        "src.m4.service.resolve_ticket(actor: dict, ticket_id: str, resolution_note: str, version: int | None = None, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m4.models.Comment",
+        "src.m4.models.TicketRecord",
+        "src.m4.models.TicketDetail"
+      ],
+      "endpoints": [
+        {
+          "id": "m4-comments-create",
+          "method": "POST",
+          "path": "/api/tickets/{ticketId}/comments",
+          "success_status": 201,
+          "error_statuses": [
+            400,
+            401,
+            403,
+            404
+          ],
+          "request": {
+            "path_params": {
+              "ticketId": "string, required"
+            },
+            "body": {
+              "body": "string, required, 非空评论正文",
+              "visibility": "string, optional, default=public, enum=[public, internal]"
+            }
+          },
+          "response": {
+            "status": 201,
+            "body": "Comment 对象，字段见 entities.Comment；响应头 Content-Type: application/json"
+          }
+        },
+        {
+          "id": "m4-ticket-detail",
+          "method": "GET",
+          "path": "/api/tickets/{ticketId}",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            403,
+            404,
+            409
+          ],
+          "request": {
+            "path_params": {
+              "ticketId": "string, required"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": "TicketDetail 对象，字段见 entities.TicketDetail；comments 已按当前 actor 角色过滤，员工不返回 visibility=internal 的评论；first_response_at 为 UTC ISO8601 字符串或 null"
+          }
+        },
+        {
+          "id": "m4-ticket-resolve",
+          "method": "POST",
+          "path": "/api/tickets/{ticketId}/resolve",
+          "success_status": 200,
+          "error_statuses": [
+            400,
+            401,
+            403,
+            404,
+            409
+          ],
+          "request": {
+            "path_params": {
+              "ticketId": "string, required"
+            },
+            "body": {
+              "resolution_note": "string, required, 解决说明",
+              "version": "integer, optional, 提供时用于乐观版本校验"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": "TicketDetail 对象，status=resolved，resolution_note 已写入；comments 按 actor 可见性过滤"
+          }
+        }
+      ]
+    },
+    "m2": {
+      "title": "「工单创建与期限展示」方案与接口设计",
+      "files": [
+        "docs/design-m2.md"
+      ],
+      "public_api": [
+        "src.m2.service.ServiceError",
+        "src.m2.models.Ticket",
+        "src.m2.models.SlaPolicy",
+        "src.m2.models.SlaPolicyList",
+        "src.m2.models.TicketCreateRequest",
+        "src.m2.models.ErrorResponse",
+        "src.m2.service.calculate_due_times(start_iso: str, priority: str, work_hours: dict, holidays: list[str], policies: dict) -> dict",
+        "src.m2.service.create_ticket(title: str, description: str, priority: str, actor: dict, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m2.service.list_sla_policies(actor: dict, data_dir: str | None = None) -> dict",
+        "src.api.m2.handle_request(method: str, path: str, headers: dict | None = None, body: dict | None = None, actor: dict | None = None, data_dir: str | None = None, now: str | None = None) -> dict"
+      ],
+      "endpoints": [
+        {
+          "id": "m2_create_ticket",
+          "method": "POST",
+          "path": "/api/tickets",
+          "success_status": 201,
+          "error_statuses": [
+            400,
+            401,
+            403,
+            404
+          ],
+          "request": {
+            "auth": "使用 M1 解析后的 actor={id,user_id,tenant_id,role}；未登录由接口层返回 401",
+            "body": {
+              "title": "string，必填，非空",
+              "description": "string，必填",
+              "priority": "string，必填，枚举 P1|P2|P3|P4"
+            }
+          },
+          "response": {
+            "status": 201,
+            "body": {
+              "$ref": "Ticket"
+            },
+            "notes": "直接返回工单对象，包含 id、status=new、first_response_due_at、resolution_due_at、version"
+          }
+        },
+        {
+          "id": "m2_list_sla_policies",
+          "method": "GET",
+          "path": "/api/sla-policies",
+          "success_status": 200,
+          "error_statuses": [
+            401
+          ],
+          "request": {
+            "auth": "使用 M1 解析后的 actor={id,user_id,tenant_id,role}；未登录返回 401",
+            "query": {}
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "$ref": "SlaPolicyList"
+            },
+            "notes": "返回当前租户 P1-P4 的 first_response_minutes 与 resolution_minutes"
+          }
+        }
+      ]
+    },
+    "m8": {
+      "title": "「浏览器角色工作台隔离」方案与接口设计",
+      "files": [
+        "docs/design-m8.md"
+      ],
+      "public_api": [],
+      "endpoints": [
+        {
+          "id": "EP-M8-01",
+          "method": "GET",
+          "path": "/app/employee",
+          "success_status": 200,
+          "error_statuses": [],
+          "request": {
+            "headers": {
+              "Cookie": "session_id=<登录会话ID>（必需；由 POST /api/auth/login 下发，由 M1 会话解析得到 actor={id,user_id,tenant_id,role}）"
+            },
+            "path_params": {},
+            "query": {},
+            "body": null,
+            "notes": "无业务入参；页面数据范围完全由会话 actor 决定，禁止通过 query 参数扩大可见范围"
+          },
+          "response": {
+            "content_type": "text/html; charset=utf-8",
+            "required_strings": [
+              "我的工单",
+              "新建工单"
+            ],
+            "forbidden_strings": [
+              "统计",
+              "审计",
+              "待处理队列",
+              "租户管理"
+            ],
+            "sections": [
+              {
+                "key": "my_tickets",
+                "label": "我的工单",
+                "list_scope": "tenant_id == actor.tenant_id 且 created_by == actor.id 的工单",
+                "visible_fields": [
+                  "id",
+                  "title",
+                  "status",
+                  "priority",
+                  "first_response_due_at",
+                  "resolution_due_at",
+                  "version"
+                ],
+                "actions": [
+                  "查看详情",
+                  "追加补充说明"
+                ]
+              },
+              {
+                "key": "new_ticket",
+                "label": "新建工单",
+                "form_fields": [
+                  "title",
+                  "description",
+                  "priority"
+                ],
+                "actions": [
+                  "提交新建（POST /api/tickets）"
+                ]
+              }
+            ],
+            "visible_fields": [
+              "id",
+              "title",
+              "status",
+              "priority",
+              "first_response_due_at",
+              "resolution_due_at"
+            ],
+            "actions": [
+              "新建工单",
+              "追加补充说明"
+            ],
+            "data_source": [
+              "GET /api/tickets",
+              "POST /api/tickets"
+            ]
+          }
+        },
+        {
+          "id": "EP-M8-02",
+          "method": "GET",
+          "path": "/app/agent",
+          "success_status": 200,
+          "error_statuses": [],
+          "request": {
+            "headers": {
+              "Cookie": "session_id=<登录会话ID>（必需，M1 会话解析 actor）"
+            },
+            "path_params": {},
+            "query": {},
+            "body": null,
+            "notes": "无业务入参；队列与负责人列表范围由 actor.tenant_id 与 actor.id 限定"
+          },
+          "response": {
+            "content_type": "text/html; charset=utf-8",
+            "required_strings": [
+              "待处理队列",
+              "我负责的工单"
+            ],
+            "forbidden_strings": [
+              "租户管理",
+              "全局配置",
+              "审计"
+            ],
+            "sections": [
+              {
+                "key": "pending_queue",
+                "label": "待处理队列",
+                "list_scope": "tenant_id == actor.tenant_id 且 status == \"new\" 且未指派（assignee_id 为空）的工单",
+                "visible_fields": [
+                  "id",
+                  "title",
+                  "status",
+                  "priority",
+                  "first_response_due_at",
+                  "resolution_due_at"
+                ],
+                "actions": [
+                  "接单（指派给本人 POST /api/tickets/{id}/assign）",
+                  "查看详情"
+                ]
+              },
+              {
+                "key": "my_assigned",
+                "label": "我负责的工单",
+                "list_scope": "tenant_id == actor.tenant_id 且 assignee_id == actor.id 的工单",
+                "visible_fields": [
+                  "id",
+                  "title",
+                  "status",
+                  "priority",
+                  "first_response_due_at",
+                  "resolution_due_at",
+                  "version"
+                ],
+                "actions": [
+                  "评论（可见性 public/internal）",
+                  "挂起",
+                  "恢复",
+                  "解决（必须填写说明）"
+                ]
+              }
+            ],
+            "visible_fields": [
+              "id",
+              "title",
+              "status",
+              "priority",
+              "assignee_id",
+              "first_response_due_at",
+              "resolution_due_at"
+            ],
+            "actions": [
+              "接单",
+              "评论",
+              "挂起",
+              "恢复",
+              "解决"
+            ],
+            "data_source": [
+              "GET /api/tickets",
+              "POST /api/tickets/{id}/assign",
+              "POST /api/tickets/{id}/comments",
+              "POST /api/tickets/{id}/suspend",
+              "POST /api/tickets/{id}/resume",
+              "POST /api/tickets/{id}/resolve"
+            ]
+          }
+        },
+        {
+          "id": "EP-M8-03",
+          "method": "GET",
+          "path": "/app/tenant-admin",
+          "success_status": 200,
+          "error_statuses": [],
+          "request": {
+            "headers": {
+              "Cookie": "session_id=<登录会话ID>（必需，M1 会话解析 actor）"
+            },
+            "path_params": {},
+            "query": {},
+            "body": null,
+            "notes": "无业务入参；所有区块只作用于 actor.tenant_id 所属租户"
+          },
+          "response": {
+            "content_type": "text/html; charset=utf-8",
+            "required_strings": [
+              "本租户工单",
+              "成员",
+              "SLA 策略",
+              "统计",
+              "审计"
+            ],
+            "forbidden_strings": [
+              "平台账号"
+            ],
+            "sections": [
+              {
+                "key": "tenant_tickets",
+                "label": "本租户工单",
+                "list_scope": "tenant_id == actor.tenant_id 的全部工单",
+                "visible_fields": [
+                  "id",
+                  "title",
+                  "status",
+                  "priority",
+                  "created_by",
+                  "assignee_id",
+                  "first_response_due_at",
+                  "resolution_due_at",
+                  "version"
+                ],
+                "actions": [
+                  "筛选（status/priority）",
+                  "查看详情"
+                ]
+              },
+              {
+                "key": "members",
+                "label": "成员",
+                "list_scope": "tenant_id == actor.tenant_id 的账号（GET /api/tenants/{tenantId}/users）",
+                "visible_fields": [
+                  "id",
+                  "username",
+                  "role",
+                  "tenant_id"
+                ],
+                "actions": [
+                  "新增成员（POST /api/tenants/{tenantId}/users）"
+                ]
+              },
+              {
+                "key": "sla_policy",
+                "label": "SLA 策略",
+                "list_scope": "actor.tenant_id 的 P1/P2/P3/P4 策略、工作时间与节假日",
+                "visible_fields": [
+                  "priority",
+                  "first_response_minutes",
+                  "resolution_minutes",
+                  "weekdays",
+                  "start",
+                  "end",
+                  "timezone",
+                  "holidays"
+                ],
+                "actions": [
+                  "编辑策略（PUT /api/sla-policies/{priority}）",
+                  "编辑工作时间（PUT /api/work-hours）",
+                  "新增节假日（POST /api/holidays）"
+                ]
+              },
+              {
+                "key": "stats",
+                "label": "统计",
+                "list_scope": "actor.tenant_id 的汇总指标（GET /api/stats/overview）",
+                "visible_fields": [
+                  "total",
+                  "by_status",
+                  "sla_overdue"
+                ],
+                "actions": [
+                  "刷新统计"
+                ]
+              },
+              {
+                "key": "audit",
+                "label": "审计",
+                "list_scope": "actor.tenant_id 的审计日志（GET /api/audit-logs）",
+                "visible_fields": [
+                  "action",
+                  "actor_id",
+                  "ticket_id",
+                  "created_at"
+                ],
+                "actions": [
+                  "查看日志"
+                ]
+              }
+            ],
+            "visible_fields": [
+              "id",
+              "title",
+              "status",
+              "priority",
+              "created_by",
+              "assignee_id",
+              "total",
+              "by_status",
+              "sla_overdue"
+            ],
+            "actions": [
+              "筛选工单",
+              "管理成员",
+              "维护 SLA 策略",
+              "查看统计",
+              "查看审计"
+            ],
+            "data_source": [
+              "GET /api/tickets",
+              "GET /api/tenants/{tenantId}/users",
+              "GET /api/sla-policies",
+              "GET /api/work-hours",
+              "GET /api/holidays",
+              "GET /api/stats/overview",
+              "GET /api/audit-logs"
+            ]
+          }
+        },
+        {
+          "id": "EP-M8-04",
+          "method": "GET",
+          "path": "/app/platform-admin",
+          "success_status": 200,
+          "error_statuses": [],
+          "request": {
+            "headers": {
+              "Cookie": "session_id=<登录会话ID>（必需，M1 会话解析 actor）"
+            },
+            "path_params": {},
+            "query": {},
+            "body": null,
+            "notes": "无业务入参；平台视角仅展示租户级汇总，禁止读取任何工单正文"
+          },
+          "response": {
+            "content_type": "text/html; charset=utf-8",
+            "required_strings": [
+              "租户管理",
+              "平台账号",
+              "全局配置"
+            ],
+            "forbidden_strings": [
+              "待处理队列"
+            ],
+            "sections": [
+              {
+                "key": "tenants",
+                "label": "租户管理",
+                "list_scope": "全部租户的汇总信息（GET /api/tenants）",
+                "visible_fields": [
+                  "id",
+                  "name",
+                  "ticket_count"
+                ],
+                "actions": [
+                  "新建租户（POST /api/tenants）",
+                  "查看租户汇总"
+                ]
+              },
+              {
+                "key": "platform_users",
+                "label": "平台账号",
+                "list_scope": "平台账号列表（GET /api/platform/users）",
+                "visible_fields": [
+                  "id",
+                  "username",
+                  "role"
+                ],
+                "actions": [
+                  "新建平台账号（POST /api/platform/users）"
+                ]
+              },
+              {
+                "key": "global_config",
+                "label": "全局配置",
+                "list_scope": "平台级只读配置展示（不涉及租户工单数据）",
+                "visible_fields": [
+                  "key",
+                  "value"
+                ],
+                "actions": [
+                  "查看配置"
+                ]
+              }
+            ],
+            "visible_fields": [
+              "id",
+              "name",
+              "ticket_count",
+              "username",
+              "role"
+            ],
+            "actions": [
+              "新建租户",
+              "新建平台账号",
+              "查看全局配置"
+            ],
+            "data_source": [
+              "GET /api/tenants",
+              "POST /api/tenants",
+              "GET /api/platform/users",
+              "POST /api/platform/users"
+            ]
+          }
+        }
+      ]
+    },
+    "m9": {
+      "title": "「本地 JSON 持久化与并发安全」方案与接口设计",
+      "files": [
+        "docs/design-json.md"
+      ],
+      "public_api": [
+        "src.json.service.read_tickets(data_dir: str | Path = \"data\") -> list[dict]",
+        "src.json.service.write_tickets(tickets: list[dict], data_dir: str | Path = \"data\") -> None",
+        "src.json.service.create_ticket(ticket: dict, data_dir: str | Path = \"data\", now: str | None = None) -> dict",
+        "src.json.service.get_ticket(ticket_id: str, data_dir: str | Path = \"data\") -> dict | None",
+        "src.json.service.update_ticket(ticket_id: str, changes: dict, expected_version: int | None = None, data_dir: str | Path = \"data\", now: str | None = None) -> dict",
+        "src.json.service.list_tickets(data_dir: str | Path = \"data\", page: int = 1, page_size: int = 20, status: str | None = None, tenant_id: str | None = None, created_by: str | None = None, assignee_id: str | None = None) -> dict",
+        "src.json.models.Ticket",
+        "src.json.models.TicketListResponse",
+        "src.json.models.PageMeta",
+        "src.json.models.ErrorResponse",
+        "src.json.models.ErrorDetail",
+        "src.json.models.TicketCreateRequest",
+        "src.json.models.TicketUpdateRequest",
+        "src.json.models.ValidationError",
+        "src.json.models.NotFoundError",
+        "src.json.models.VersionConflictError"
+      ],
+      "endpoints": [
+        {
+          "id": "m9-list-tickets",
+          "method": "GET",
+          "path": "/api/tickets",
+          "success_status": 200,
+          "error_statuses": [
+            401
+          ],
+          "request": {
+            "query": {
+              "page": "int, optional, default 1",
+              "page_size": "int, optional, default 20",
+              "status": "str, optional, exact status filter"
+            }
+          },
+          "response": {
+            "items": "Ticket[]",
+            "meta": "PageMeta"
+          }
+        },
+        {
+          "id": "m9-create-ticket",
+          "method": "POST",
+          "path": "/api/tickets",
+          "success_status": 201,
+          "error_statuses": [
+            400,
+            401,
+            403,
+            404
+          ],
+          "request": {
+            "body": "TicketCreateRequest"
+          },
+          "response": "Ticket"
+        },
+        {
+          "id": "m9-get-ticket",
+          "method": "GET",
+          "path": "/api/tickets/{ticket_id}",
+          "success_status": 200,
+          "error_statuses": [
+            400,
+            401,
+            403,
+            404,
+            409
+          ],
+          "request": {
+            "path": {
+              "ticket_id": "str"
+            }
+          },
+          "response": "Ticket"
+        },
+        {
+          "id": "m9-update-ticket",
+          "method": "PATCH",
+          "path": "/api/tickets/{ticket_id}",
+          "success_status": 200,
+          "error_statuses": [
+            400,
+            401,
+            403,
+            404,
+            409
+          ],
+          "request": {
+            "path": {
+              "ticket_id": "str"
+            },
+            "body": "TicketUpdateRequest"
+          },
+          "response": "Ticket"
+        }
+      ]
+    },
+    "m5": {
+      "title": "「SLA 工作日历、节假日与扫描告警」方案与接口设计",
+      "files": [
+        "docs/design-sla.md"
+      ],
+      "public_api": [
+        "src.sla.service.get_work_hours(actor: dict, data_dir: str | None = None) -> dict",
+        "src.sla.service.update_work_hours(actor: dict, payload: dict, data_dir: str | None = None) -> dict",
+        "src.sla.service.list_holidays(actor: dict, data_dir: str | None = None) -> dict",
+        "src.sla.service.add_holiday(actor: dict, payload: dict, data_dir: str | None = None) -> dict",
+        "src.sla.service.scan_sla(actor: dict, now: str | None = None, data_dir: str | None = None) -> dict",
+        "src.sla.service.list_alerts(actor: dict, data_dir: str | None = None) -> dict",
+        "src.sla.service.compute_due_times(tenant_id: str, priority: str, created_at: str, data_dir: str | None = None) -> dict",
+        "src.sla.service.get_sla_state(tenant_id: str, data_dir: str | None = None) -> dict",
+        "src.sla.models.WorkHours",
+        "src.sla.models.Holiday",
+        "src.sla.models.Alert",
+        "src.sla.models.SlaPolicy",
+        "src.sla.models.SlaState",
+        "src.sla.models.ScanResult",
+        "src.sla.models.SlaError"
+      ],
+      "endpoints": [
+        {
+          "id": "M5-WORKHOURS-GET",
+          "method": "GET",
+          "path": "/api/work-hours",
+          "success_status": 200,
+          "error_statuses": [
+            401
+          ],
+          "request": {
+            "body": "无"
+          },
+          "response": {
+            "body": "WorkHours{weekdays:list[int],start:str,end:str,timezone:str}"
+          }
+        },
+        {
+          "id": "M5-WORKHOURS-PUT",
+          "method": "PUT",
+          "path": "/api/work-hours",
+          "success_status": 200,
+          "error_statuses": [
+            400,
+            401,
+            403
+          ],
+          "request": {
+            "body": "WorkHoursInput{weekdays:list[int],start:str,end:str,timezone?:str='UTC'}"
+          },
+          "response": {
+            "body": "WorkHours{weekdays:list[int],start:str,end:str,timezone:str}"
+          }
+        },
+        {
+          "id": "M5-HOLIDAYS-GET",
+          "method": "GET",
+          "path": "/api/holidays",
+          "success_status": 200,
+          "error_statuses": [
+            401
+          ],
+          "request": {
+            "body": "无"
+          },
+          "response": {
+            "body": "HolidayList{holidays:list[str]}"
+          }
+        },
+        {
+          "id": "M5-HOLIDAYS-POST",
+          "method": "POST",
+          "path": "/api/holidays",
+          "success_status": 201,
+          "error_statuses": [
+            400,
+            401,
+            403
+          ],
+          "request": {
+            "body": "HolidayInput{date:str}"
+          },
+          "response": {
+            "body": "Holiday{date:str}"
+          }
+        },
+        {
+          "id": "M5-SLA-SCAN",
+          "method": "POST",
+          "path": "/api/sla/scan",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            403
+          ],
+          "request": {
+            "body": "无"
+          },
+          "response": {
+            "body": "ScanResult{alerts:list[Alert],first_response_minutes:int,resolution_minutes:int}"
+          }
+        },
+        {
+          "id": "M5-SLA-ALERTS-GET",
+          "method": "GET",
+          "path": "/api/sla/alerts",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            403
+          ],
+          "request": {
+            "body": "无"
+          },
+          "response": {
+            "body": "AlertList{alerts:list[Alert]}"
+          }
+        }
+      ]
+    },
+    "m6": {
+      "title": "「角色权限边界与平台隔离」方案与接口设计",
+      "files": [
+        "docs/design-m6.md"
+      ],
+      "public_api": [
+        "src.m6.models.Actor",
+        "src.m6.models.Tenant",
+        "src.m6.models.TenantSummary",
+        "src.m6.models.User",
+        "src.m6.models.TicketScope",
+        "src.m6.models.TicketRef",
+        "src.m6.models.ErrorBody",
+        "src.m6.models.ErrorEnvelope",
+        "src.m6.models.AuditEntryCore",
+        "src.m6.models.AuditEntry",
+        "src.m6.models.SlaSummary",
+        "src.m6.models.TenantSlaConfig",
+        "src.m6.models.StatsOverview",
+        "src.m6.models.StatusCounts",
+        "src.m6.models.ServiceError",
+        "src.m6.service.create_tenant(actor: dict, payload: dict, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m6.service.list_tenants(actor: dict, data_dir: str | None = None) -> dict",
+        "src.m6.service.create_tenant_user(actor: dict, tenant_id: str, payload: dict, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m6.service.list_tenant_users(actor: dict, tenant_id: str, data_dir: str | None = None) -> dict",
+        "src.m6.service.create_platform_user(actor: dict, payload: dict, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m6.service.list_platform_users(actor: dict, data_dir: str | None = None) -> dict",
+        "src.m6.service.list_tickets_for_actor(actor: dict, page: int = 1, page_size: int = 20, status: str | None = None, data_dir: str | None = None) -> dict",
+        "src.m6.service.get_ticket_for_actor(actor: dict, ticket_id: str, data_dir: str | None = None) -> dict",
+        "src.m6.service.assign_ticket(actor: dict, ticket_id: str, assignee_id: str, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m6.service.suspend_ticket(actor: dict, ticket_id: str, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m6.service.authorize_ticket_operation(actor: dict, ticket: dict, operation: str) -> dict"
+      ],
+      "endpoints": [
+        {
+          "id": "M6-ASSIGN",
+          "method": "POST",
+          "path": "/api/tickets/{ticketId}/assign",
+          "success_status": 200,
+          "error_statuses": [
+            400,
+            401,
+            403,
+            404,
+            409
+          ],
+          "request": {
+            "path": {
+              "ticketId": "string, required"
+            },
+            "body": {
+              "assignee_id": "string, required",
+              "version": "integer, optional; 提供时必须等于当前工单版本，否则 409 VERSION_CONFLICT"
+            }
+          },
+          "response": {
+            "model": "TicketScope",
+            "fields": [
+              "id",
+              "tenant_id",
+              "created_by",
+              "assignee_id",
+              "status",
+              "title",
+              "description",
+              "version"
+            ]
+          }
+        },
+        {
+          "id": "M6-SUSPEND",
+          "method": "POST",
+          "path": "/api/tickets/{ticketId}/suspend",
+          "success_status": 200,
+          "error_statuses": [
+            400,
+            401,
+            403,
+            404,
+            409
+          ],
+          "request": {
+            "path": {
+              "ticketId": "string, required"
+            },
+            "body": {
+              "version": "integer, optional"
+            }
+          },
+          "response": {
+            "model": "TicketScope",
+            "fields": [
+              "id",
+              "tenant_id",
+              "created_by",
+              "assignee_id",
+              "status",
+              "title",
+              "description",
+              "version"
+            ]
+          }
+        },
+        {
+          "id": "M6-TICKET-GET",
+          "method": "GET",
+          "path": "/api/tickets/{ticketId}",
+          "success_status": 200,
+          "error_statuses": [
+            400,
+            401,
+            403,
+            404,
+            409
+          ],
+          "request": {
+            "path": {
+              "ticketId": "string, required"
+            }
+          },
+          "response": {
+            "model": "TicketScope",
+            "fields": [
+              "id",
+              "tenant_id",
+              "created_by",
+              "assignee_id",
+              "status",
+              "title",
+              "description",
+              "version"
+            ]
+          }
+        },
+        {
+          "id": "M6-TICKET-LIST",
+          "method": "GET",
+          "path": "/api/tickets",
+          "success_status": 200,
+          "error_statuses": [
+            401
+          ],
+          "request": {
+            "query": {
+              "page": "integer, optional, default 1",
+              "page_size": "integer, optional, default 20",
+              "status": "string, optional, enum new/open/pending/resolved/closed"
+            }
+          },
+          "response": {
+            "model": "TicketList",
+            "fields": [
+              "items",
+              "meta"
+            ],
+            "items_model": "TicketScope"
+          }
+        },
+        {
+          "id": "M6-TENANTS-GET",
+          "method": "GET",
+          "path": "/api/tenants",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            403
+          ],
+          "request": {},
+          "response": {
+            "model": "TenantList",
+            "fields": [
+              "items"
+            ],
+            "items_model": "TenantSummary"
+          }
+        },
+        {
+          "id": "M6-TENANTS-POST",
+          "method": "POST",
+          "path": "/api/tenants",
+          "success_status": 201,
+          "error_statuses": [
+            400,
+            401,
+            403
+          ],
+          "request": {
+            "body": {
+              "name": "string, required"
+            }
+          },
+          "response": {
+            "model": "Tenant",
+            "fields": [
+              "id",
+              "name",
+              "created_at"
+            ]
+          }
+        },
+        {
+          "id": "M6-TENANT-USERS-GET",
+          "method": "GET",
+          "path": "/api/tenants/{tenantId}/users",
+          "success_status": 200,
+          "error_statuses": [
+            400,
+            401,
+            403,
+            404
+          ],
+          "request": {
+            "path": {
+              "tenantId": "string, required"
+            }
+          },
+          "response": {
+            "model": "UserList",
+            "fields": [
+              "items"
+            ],
+            "items_model": "User"
+          }
+        },
+        {
+          "id": "M6-TENANT-USERS-POST",
+          "method": "POST",
+          "path": "/api/tenants/{tenantId}/users",
+          "success_status": 201,
+          "error_statuses": [
+            400,
+            401,
+            403,
+            404
+          ],
+          "request": {
+            "path": {
+              "tenantId": "string, required"
+            },
+            "body": {
+              "username": "string, required",
+              "password": "string, required",
+              "role": "string, required, enum employee/agent/tenant_admin"
+            }
+          },
+          "response": {
+            "model": "User",
+            "fields": [
+              "id",
+              "tenant_id",
+              "username",
+              "role",
+              "created_at"
+            ]
+          }
+        },
+        {
+          "id": "M6-PLATFORM-USERS-GET",
+          "method": "GET",
+          "path": "/api/platform/users",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            403
+          ],
+          "request": {},
+          "response": {
+            "model": "UserList",
+            "fields": [
+              "items"
+            ],
+            "items_model": "User"
+          }
+        },
+        {
+          "id": "M6-PLATFORM-USERS-POST",
+          "method": "POST",
+          "path": "/api/platform/users",
+          "success_status": 201,
+          "error_statuses": [
+            400,
+            401,
+            403
+          ],
+          "request": {
+            "body": {
+              "username": "string, required",
+              "password": "string, required",
+              "role": "string, required, enum platform_admin"
+            }
+          },
+          "response": {
+            "model": "User",
+            "fields": [
+              "id",
+              "tenant_id",
+              "username",
+              "role",
+              "created_at"
+            ]
+          }
+        }
+      ]
+    },
+    "m1": {
+      "title": "「租户、账号与鉴权」方案与接口设计",
+      "files": [
+        "docs/design-m1.md"
+      ],
+      "public_api": [
+        "src.m1.models.ApiError",
+        "src.m1.service.login_user(tenant_id: str, username: str, password: str, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m1.service.resolve_actor(session_id: str | None, data_dir: str | None = None, now: str | None = None) -> dict | None",
+        "src.m1.service.create_tenant(actor: dict, name: str, tenant_id: str | None = None, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m1.service.list_tenants(actor: dict, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m1.service.create_tenant_user(actor: dict, tenant_id: str, username: str, password: str, role: str = \"employee\", data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m1.service.list_tenant_users(actor: dict, tenant_id: str, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m1.service.create_platform_user(actor: dict, username: str, password: str, role: str = \"platform_admin\", data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m1.service.list_platform_users(actor: dict, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.api.m1.handle_request(method: str, path: str, headers: dict, body: dict | None = None, data_dir: str | None = None, now: str | None = None) -> tuple[int, dict, dict]"
+      ],
+      "endpoints": [
+        {
+          "id": "m1-auth-login",
+          "method": "POST",
+          "path": "/api/auth/login",
+          "success_status": 200,
+          "error_statuses": [
+            400,
+            401
+          ],
+          "request": {
+            "body": {
+              "tenant_id": "string, required",
+              "username": "string, required",
+              "password": "string, required"
+            }
+          },
+          "response": {
+            "body": "AuthActor",
+            "headers": {
+              "Set-Cookie": "session_id=<session_id>; Path=/; HttpOnly; SameSite=Lax"
+            }
+          }
+        },
+        {
+          "id": "m1-auth-me",
+          "method": "GET",
+          "path": "/api/auth/me",
+          "success_status": 200,
+          "error_statuses": [
+            401
+          ],
+          "request": {
+            "cookies": {
+              "session_id": "string, required"
+            }
+          },
+          "response": {
+            "body": "AuthActor"
+          }
+        },
+        {
+          "id": "m1-tenants-list",
+          "method": "GET",
+          "path": "/api/tenants",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            403
+          ],
+          "request": {
+            "cookies": {
+              "session_id": "string, required"
+            }
+          },
+          "response": {
+            "body": "TenantList"
+          }
+        },
+        {
+          "id": "m1-tenants-create",
+          "method": "POST",
+          "path": "/api/tenants",
+          "success_status": 201,
+          "error_statuses": [
+            400,
+            401,
+            403
+          ],
+          "request": {
+            "body": {
+              "id": "string, optional; if omitted derive from name",
+              "name": "string, required"
+            }
+          },
+          "response": {
+            "body": "TenantSummary"
+          }
+        },
+        {
+          "id": "m1-tenant-users-list",
+          "method": "GET",
+          "path": "/api/tenants/{tenantId}/users",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            403,
+            404
+          ],
+          "request": {
+            "path": {
+              "tenantId": "string, required"
+            },
+            "cookies": {
+              "session_id": "string, required"
+            }
+          },
+          "response": {
+            "body": "UserList"
+          }
+        },
+        {
+          "id": "m1-tenant-users-create",
+          "method": "POST",
+          "path": "/api/tenants/{tenantId}/users",
+          "success_status": 201,
+          "error_statuses": [
+            400,
+            401,
+            403,
+            404
+          ],
+          "request": {
+            "path": {
+              "tenantId": "string, required"
+            },
+            "body": {
+              "username": "string, required",
+              "password": "string, required",
+              "role": "string, optional; default employee; allowed employee/agent/tenant_admin"
+            }
+          },
+          "response": {
+            "body": "UserPublic"
+          }
+        },
+        {
+          "id": "m1-platform-users-list",
+          "method": "GET",
+          "path": "/api/platform/users",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            403
+          ],
+          "request": {
+            "cookies": {
+              "session_id": "string, required"
+            }
+          },
+          "response": {
+            "body": "UserList"
+          }
+        },
+        {
+          "id": "m1-platform-users-create",
+          "method": "POST",
+          "path": "/api/platform/users",
+          "success_status": 201,
+          "error_statuses": [
+            400,
+            401,
+            403
+          ],
+          "request": {
+            "body": {
+              "username": "string, required",
+              "password": "string, required",
+              "role": "string, optional; default and only allowed value platform_admin"
+            }
+          },
+          "response": {
+            "body": "UserPublic"
+          }
+        }
+      ]
+    }
+  }
+}
