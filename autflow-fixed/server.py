@@ -1669,9 +1669,11 @@ TASK_ROLE_RULES = (
     ("后端", ("接口", "服务", "数据库", "存储", "后端", "api", "并发", "幂等", "算法", "回调", "任务",
               "查询", "校验", "处理")),
     ("测试", ("测试", "用例", "回归", "压测")),
-    # “容量”是业务参数（如教室容量），不是运维任务的充分条件；只有明确的
-    # 部署/运维语境才归到运维，否则查询、统计类模块会被错拆成 healthcheck 脚本。
-    ("运维", ("部署", "监控", "运维", "扩容", "上线", "发布", "值班", "容量规划", "容量评估")),
+    # “容量”“发布”可能是业务参数或业务动作（如教室容量、商品发布），不是
+    # 运维任务的充分条件；只有明确的部署/运维语境才归到运维，否则商品审核、
+    # 查询统计类模块会被错拆成 healthcheck 脚本，业务实现反而无人负责。
+    ("运维", ("部署", "监控", "运维", "扩容", "上线", "发布上线", "生产发布", "版本发布",
+              "值班", "容量规划", "容量评估")),
 )
 TASK_PRIORITY_ESTIMATE = {"P0": 5, "P1": 3, "P2": 2}
 TASK_DESIGN_WORDS = ("接口", "数据模型", "数据表", "流程", "架构", "算法", "协议",
@@ -6402,7 +6404,7 @@ class Engine:
         self.cond.notify_all()
         return True, "ok"
 
-    def retry_node(self, node_id, feedback="", rollback=False):
+    def retry_node(self, node_id, feedback="", rollback=False, reuse_tests=False):
         feedback = str(feedback or "").strip()
         if len(feedback) > 2000:
             feedback = feedback[:2000]
@@ -6476,9 +6478,25 @@ class Engine:
                     node["review_status"] = ""
                     node["logs"].append("↻ 上游重跑，本节点结果失效，等待重新执行")
             if n.get("kind") == "verification":
-                n["test_phase"] = "generate"
-                n["test_stage"] = ""
-                n["test_gen_retries"] = 0
+                if reuse_tests and n.get("test_phase") in ("approved", "complete"):
+                    # 人工已就地修好冻结测试（例如本地 pytest 已通过）时，
+                    # 只重跑现有测试文件，不能再让 TestGenAgent 覆盖手工修改。
+                    n["test_phase"] = "approved"
+                    n["test_stage"] = ""
+                    n["test_gen_retries"] = 0
+                    n.pop("manual_test_regen", None)
+                    n.setdefault("logs", []).append(
+                        "↻ 人工选择沿用当前冻结测试文件重跑，不重新生成测试")
+                else:
+                    n["test_phase"] = "generate"
+                    n["test_stage"] = ""
+                    n["test_gen_retries"] = 0
+                    _retry_task = self._task_of(n) or {}
+                    if (_retry_task.get("test_frozen")
+                            and not _retry_task.get("testgen_only")):
+                        # 仅人工“修正后重试”可消费的一次性授权；_start_node 在真正
+                        # 调度时会读取并清除它，否则冻结测试会被强制改回 approved。
+                        n["manual_test_regen"] = True
                 # 人工已经介入并选择“修正后重试”，但失败熔断按签名累计，
                 # 不能因为工作区变化或人工重试就清零；同一接口错误再次出现应立即熔断。
             rounds = int((n.get("rework") or {}).get("round") or 1) + 1
@@ -6923,15 +6941,23 @@ class Engine:
         if n.get("kind") == "verification":
             task = self._task_of(n) or {}
             if task.get("test_frozen") and not task.get("testgen_only"):
-                # 冻结测试任务只能执行已冻结的测试，不能进入 TestGenAgent 重新
-                # 生成并覆盖工作区里的冻结文件。旧运行恢复时也按任务定义纠正。
-                # 冻结后没有例外：测试入口猜错、测试自身错误都只能人工处理。
-                n["test_phase"] = "approved"
-                n["test_review"] = {
-                    "status": "approved",
-                    "comment": "测试已冻结，直接执行已冻结测试",
-                    "at": round(self.run.get("elapsed") or 0, 2),
-                }
+                if n.pop("manual_test_regen", False):
+                    # 人工点击“修正后重试”是显式授权：retry_node 已把本轮设为
+                    # generate 并带上反馈，这里不能再用冻结保护把它覆盖成直接
+                    # 执行旧断言。本轮生成结束后仍会重新冻结，冻结约束不解除。
+                    n.setdefault("logs", []).append(
+                        "↻ 人工修正后重试：允许按反馈重新生成冻结测试，生成后重新冻结")
+                else:
+                    # 自动流转只能执行已冻结的测试，不能进入 TestGenAgent 重新
+                    # 生成并覆盖工作区里的冻结文件。旧运行恢复时也按任务定义纠正。
+                    # 只有人工“修正后重试”才会带着一次性的 manual_test_regen 标记
+                    # 走到上面的重新生成分支。
+                    n["test_phase"] = "approved"
+                    n["test_review"] = {
+                        "status": "approved",
+                        "comment": "测试已冻结，直接执行已冻结测试",
+                        "at": round(self.run.get("elapsed") or 0, 2),
+                    }
         n["attempts"].append({"attempt": len(n["attempts"]) + 1,
                               "started": round(self.run["elapsed"], 2), "result": "running"})
         n["duration_base"] = round(float(n.get("duration") or 0.0), 2)
@@ -13320,7 +13346,8 @@ class Handler(BaseHTTPRequestHandler):
                                              body.get("comment", ""))
             elif action == "retry":
                 ok, msg = ENGINE.retry_node(node_id, body.get("feedback", ""),
-                                            bool(body.get("rollback")))
+                                            bool(body.get("rollback")),
+                                            reuse_tests=bool(body.get("reuse_tests")))
             elif action == "regenerate_tests":
                 ok, msg = ENGINE.regenerate_frozen_tests(node_id)
             elif action == "skip":

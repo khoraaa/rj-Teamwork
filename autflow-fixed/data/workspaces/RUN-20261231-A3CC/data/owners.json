@@ -1,0 +1,16 @@
+[
+  {
+    "code": "OWNER-A",
+    "contact": null,
+    "createdAt": "2026-12-31T12:40:48+00:00",
+    "id": "own_1798720848819_de281b",
+    "name": "货主 A"
+  },
+  {
+    "code": "OWNER-B",
+    "contact": null,
+    "createdAt": "2026-12-31T12:40:48+00:00",
+    "id": "own_1798720848819_5d22d1",
+    "name": "货主 B"
+  }
+]

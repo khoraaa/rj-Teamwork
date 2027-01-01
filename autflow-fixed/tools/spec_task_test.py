@@ -125,6 +125,23 @@ def main():
           and "src/m2/healthcheck.py" not in (capacity_impl.get("files") or []),
           "业务模块中的“容量”不被误判为运维，仍按后端生成 service/models/api 文件")
 
+    listing_spec = server.normalize_spec({
+        "name": "校园二手竞价交易平台",
+        "modules": [{
+            "id": "M2", "name": "商品发布与审核", "priority": "P0",
+            "goal": "管理商品发布、审核（APPROVE/REJECT）及重提，"
+                    "被拒绝商品清空拒绝原因并保留历史。",
+        }],
+    }, spec_id="SP-LISTING")
+    listing_tasks = server.decompose_spec(listing_spec)["tasks"]
+    listing_impl = next(t for t in listing_tasks
+                        if t.get("kind") == "implementation"
+                        and t.get("module_id") == "M2")
+    check(listing_impl["role"] == "后端"
+          and "src/m2/service.py" in (listing_impl.get("files") or [])
+          and "src/m2/healthcheck.py" not in (listing_impl.get("files") or []),
+          "业务模块中的“商品发布”不被误判为运维，仍按后端生成 service/models/api 文件")
+
     audit_spec = server.normalize_spec({
         "name": "接口归属测试",
         "body": "GET /api/tasks/{id}/audits\n",

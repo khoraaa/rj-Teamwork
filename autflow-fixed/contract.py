@@ -1002,13 +1002,22 @@ def _api_route_for_path(path: str, routes: Dict[str, Dict[str, Any]]):
     return None, key
 
 
+def _api_status_literal(value: Any) -> bool:
+    """HTTP 状态码是整数；Python 的 bool 虽是 int 子类，却不是状态码。
+
+    测试里的 `assert helper() is True` 等方式会被 AST 当成与常量比较，
+    若不排除 bool，就会被误判成一个名叫 True/False 的 HTTP 期望值。
+    """
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def _api_compare_expected(node) -> List[int]:
-    if isinstance(node, ast.Constant) and isinstance(node.value, int):
+    if isinstance(node, ast.Constant) and _api_status_literal(node.value):
         return [node.value]
     if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
         codes: List[int] = []
         for item in node.elts:
-            if isinstance(item, ast.Constant) and isinstance(item.value, int):
+            if isinstance(item, ast.Constant) and _api_status_literal(item.value):
                 if item.value not in codes:
                     codes.append(item.value)
         return codes

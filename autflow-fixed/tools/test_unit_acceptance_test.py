@@ -2474,6 +2474,40 @@ class EngineTestUnitIntegration(unittest.TestCase):
         self.assertEqual(test["test_phase"], "generate")
         self.assertEqual(test["status"], "READY")
 
+    def test_manual_retry_can_regenerate_frozen_test_once(self):
+        _impl, test = self.make_nodes()
+        server.ENGINE.run["tasks"] = [{
+            "id": "T1", "kind": "verification", "test_frozen": True,
+            "testgen_only": False, "files": ["tests/test_m1_ac1.py"],
+        }]
+        test.update({
+            "task_id": "T1", "status": "WAITING_HUMAN",
+            "test_phase": "approved", "test_files": ["tests/test_m1_ac1.py"],
+            "message": "冻结测试失败但无法归因到实现",
+        })
+        server.ENGINE.run["status"] = "WAITING_HUMAN"
+        with mock.patch.object(server.ENGINE, "_ensure_loop"), \
+                mock.patch.object(server.ENGINE, "persist"):
+            with server.ENGINE.lock:
+                ok, reason = server.ENGINE.retry_node(
+                    "T1", "按设计文档修正测试响应断言")
+        self.assertTrue(ok, reason)
+        self.assertEqual(test["test_phase"], "generate")
+        self.assertTrue(test.get("manual_test_regen"))
+        with mock.patch.object(server.ENGINE, "_emit"), \
+                mock.patch.object(server.ENGINE, "persist"):
+            server.ENGINE._start_node(test)
+        self.assertEqual(test["test_phase"], "generate")
+        self.assertNotIn("manual_test_regen", test)
+        self.assertTrue(any("允许按反馈重新生成冻结测试" in line
+                            for line in test["logs"]))
+        # 一次性授权消费完后，普通调度仍必须执行已冻结测试，不能被测试生成绕过。
+        test["test_phase"] = "generate"
+        with mock.patch.object(server.ENGINE, "_emit"), \
+                mock.patch.object(server.ENGINE, "persist"):
+            server.ENGINE._start_node(test)
+        self.assertEqual(test["test_phase"], "approved")
+
     def test_review_gate_requires_explicit_approval(self):
         _impl, test = self.make_nodes()
         test["status"] = "WAITING_REVIEW"

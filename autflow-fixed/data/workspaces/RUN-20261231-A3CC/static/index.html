@@ -1,0 +1,869 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>WMS 仓储管理系统</title>
+<style>
+  :root {
+    --bg: #f4f6f9;
+    --panel: #ffffff;
+    --border: #d9dee7;
+    --primary: #2563eb;
+    --primary-dark: #1d4ed8;
+    --danger: #dc2626;
+    --success: #16a34a;
+    --warn: #d97706;
+    --text: #1f2937;
+    --muted: #6b7280;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    font-size: 14px;
+  }
+  header {
+    background: #111827;
+    color: #fff;
+    padding: 12px 20px;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+  header h1 { font-size: 18px; margin: 0; font-weight: 600; }
+  header .spacer { flex: 1; }
+  header .who { font-size: 13px; color: #cbd5e1; }
+  button {
+    cursor: pointer;
+    border: 1px solid var(--border);
+    background: #fff;
+    color: var(--text);
+    padding: 6px 12px;
+    border-radius: 6px;
+    font-size: 13px;
+  }
+  button.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+  button.primary:hover { background: var(--primary-dark); }
+  button.danger { background: var(--danger); border-color: var(--danger); color: #fff; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  input, select, textarea {
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 6px 8px;
+    font-size: 13px;
+    font-family: inherit;
+    background: #fff;
+    color: var(--text);
+  }
+  input:focus, select:focus, textarea:focus { outline: 2px solid #bfdbfe; border-color: var(--primary); }
+  .layout { display: flex; min-height: calc(100vh - 52px); }
+  nav {
+    width: 190px;
+    background: #1f2937;
+    padding: 12px 0;
+    flex-shrink: 0;
+  }
+  nav a {
+    display: block;
+    padding: 10px 18px;
+    color: #cbd5e1;
+    text-decoration: none;
+    font-size: 13px;
+    border-left: 3px solid transparent;
+  }
+  nav a:hover { background: #374151; color: #fff; }
+  nav a.active { background: #374151; color: #fff; border-left-color: var(--primary); }
+  main { flex: 1; padding: 18px 22px; overflow-x: auto; }
+  .panel {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 16px;
+    margin-bottom: 16px;
+  }
+  .panel h2 { margin: 0 0 12px; font-size: 15px; font-weight: 600; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; margin-bottom: 10px; }
+  .field { display: flex; flex-direction: column; gap: 4px; }
+  .field label { font-size: 12px; color: var(--muted); }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { border-bottom: 1px solid #eef1f5; padding: 7px 8px; text-align: left; white-space: nowrap; }
+  th { background: #f8fafc; color: var(--muted); font-weight: 600; font-size: 12px; }
+  tr:hover td { background: #f9fbff; }
+  .badge {
+    display: inline-block;
+    padding: 1px 8px;
+    border-radius: 10px;
+    font-size: 12px;
+    background: #e5e7eb;
+    color: #374151;
+  }
+  .badge.ok { background: #dcfce7; color: #166534; }
+  .badge.warn { background: #fef3c9; color: #92400e; }
+  .badge.bad { background: #fee2e2; color: #991b1b; }
+  .badge.info { background: #dbeafe; color: #1e40af; }
+  .msg { padding: 8px 12px; border-radius: 6px; margin-bottom: 10px; font-size: 13px; display: none; }
+  .msg.show { display: block; }
+  .msg.error { background: #fee2e2; color: #991b1b; border: 1px solid #fecaca; }
+  .msg.success { background: #dcfce7; color: #166534; border: 1px solid #bbf7d0; }
+  .login-wrap {
+    max-width: 380px;
+    margin: 80px auto;
+    background: #fff;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 26px;
+    box-shadow: 0 4px 18px rgba(0,0,0,.06);
+  }
+  .login-wrap h2 { margin: 0 0 4px; font-size: 18px; }
+  .login-wrap p { color: var(--muted); font-size: 13px; margin: 0 0 18px; }
+  .login-wrap .field { margin-bottom: 12px; }
+  .login-wrap input { width: 100%; }
+  .login-wrap button { width: 100%; padding: 9px; }
+  .hidden { display: none !important; }
+  .muted { color: var(--muted); font-size: 12px; }
+  .pager { display: flex; gap: 8px; align-items: center; margin-top: 10px; }
+  .kv { display: grid; grid-template-columns: 120px 1fr; gap: 6px 12px; font-size: 13px; }
+  .kv .k { color: var(--muted); }
+  .tabs { display: flex; gap: 6px; margin-bottom: 12px; flex-wrap: wrap; }
+  .tabs button.active { background: var(--primary); color: #fff; border-color: var(--primary); }
+  .empty { color: var(--muted); padding: 14px 0; text-align: center; }
+</style>
+</head>
+<body>
+
+<div id="loginView" class="login-wrap">
+  <h2>WMS 仓储管理系统</h2>
+  <p>请使用账号登录</p>
+  <div id="loginMsg" class="msg"></div>
+  <div class="field">
+    <label>用户名</label>
+    <input id="loginUsername" autocomplete="username" placeholder="如 admin">
+  </div>
+  <div class="field">
+    <label>密码</label>
+    <input id="loginPassword" type="password" autocomplete="current-password" placeholder="密码">
+  </div>
+  <button class="primary" id="loginBtn">登录</button>
+</div>
+
+<div id="appView" class="hidden">
+  <header>
+    <h1>WMS 仓储管理系统</h1>
+    <span class="spacer"></span>
+    <span class="who" id="whoAmI"></span>
+    <button id="logoutBtn">退出登录</button>
+  </header>
+  <div class="layout">
+    <nav id="nav">
+      <a href="#" data-view="dashboard" class="active">概览</a>
+      <a href="#" data-view="warehouses">仓库</a>
+      <a href="#" data-view="owners">货主</a>
+      <a href="#" data-view="skus">SKU</a>
+      <a href="#" data-view="accounts">账号</a>
+      <a href="#" data-view="plans">入库计划</a>
+      <a href="#" data-view="receipts">收货</a>
+      <a href="#" data-view="batches">批次</a>
+      <a href="#" data-view="inventory">库存</a>
+      <a href="#" data-view="orders">出库单</a>
+      <a href="#" data-view="audit">审计日志</a>
+    </nav>
+    <main id="main"></main>
+  </div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  var state = {
+    token: null,
+    user: null,
+    view: "dashboard",
+    page: 1,
+    pageSize: 20
+  };
+
+  var ROLE_LABELS = {
+    ADMIN: "平台管理员",
+    WAREHOUSE_MANAGER: "仓库管理员",
+    OWNER: "货主",
+    OPERATOR: "操作员"
+  };
+
+  function $(id) { return document.getElementById(id); }
+
+  function esc(s) {
+    if (s === null || s === undefined) return "";
+    return String(s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function showMsg(el, text, type) {
+    if (!el) return;
+    el.textContent = text;
+    el.className = "msg show " + (type || "error");
+    if (type === "success") {
+      setTimeout(function () {
+        if (el.textContent === text) el.className = "msg";
+      }, 3000);
+    }
+  }
+
+  function clearMsg(el) {
+    if (el) el.className = "msg";
+  }
+
+  function api(method, path, body) {
+    var opts = {
+      method: method,
+      headers: { "Content-Type": "application/json" }
+    };
+    if (state.token) opts.headers["Authorization"] = "Bearer " + state.token;
+    if (body !== undefined && body !== null) opts.body = JSON.stringify(body);
+    return fetch(path, opts).then(function (res) {
+      return res.text().then(function (txt) {
+        var data = null;
+        if (txt) {
+          try { data = JSON.parse(txt); } catch (e) { data = { raw: txt }; }
+        }
+        if (!res.ok) {
+          var err = new Error((data && (data.message || data.error)) || ("请求失败: " + res.status));
+          err.status = res.status;
+          err.data = data;
+          throw err;
+        }
+        return data;
+      });
+    });
+  }
+
+  function fmtDate(v) {
+    if (!v) return "";
+    return String(v).slice(0, 10);
+  }
+
+  function fmtTime(v) {
+    if (!v) return "";
+    return String(v).replace("T", " ").slice(0, 19);
+  }
+
+  function statusBadge(status) {
+    var s = String(status || "").toUpperCase();
+    var cls = "badge";
+    if (s === "ACTIVE" || s === "AVAILABLE" || s === "COMPLETED" || s === "RECEIVED" || s === "OK") cls += " ok";
+    else if (s === "EXPIRED" || s === "CANCELLED" || s === "REJECTED" || s === "FAILED") cls += " bad";
+    else if (s === "PENDING" || s === "PLANNED" || s === "DRAFT" || s === "PARTIAL") cls += " warn";
+    else if (s === "IN_PROGRESS" || s === "SHIPPED") cls += " info";
+    return '<span class="' + cls + '">' + esc(status || "-") + "</span>";
+  }
+
+  function roleLabel(r) {
+    return ROLE_LABELS[String(r || "").toUpperCase()] || r || "";
+  }
+
+  function isAdmin() {
+    return state.user && String(state.user.role || "").toUpperCase() === "ADMIN";
+  }
+
+  /* ---------------- 登录 ---------------- */
+
+  function doLogin() {
+    var username = $("loginUsername").value.trim();
+    var password = $("loginPassword").value;
+    var msg = $("loginMsg");
+    clearMsg(msg);
+    if (!username || !password) {
+      showMsg(msg, "请输入用户名和密码", "error");
+      return;
+    }
+    api("POST", "/api/session", { username: username, password: password })
+      .then(function (data) {
+        state.token = data.token || data.sessionToken || (data.session && data.session.token);
+        state.user = data.user || data.account || data.session && data.session.user || { username: username };
+        if (!state.token) throw new Error("登录响应缺少令牌");
+        try { localStorage.setItem("wms_token", state.token); } catch (e) {}
+        enterApp();
+      })
+      .catch(function (err) {
+        showMsg(msg, err.message || "登录失败", "error");
+      });
+  }
+
+  function enterApp() {
+    $("loginView").classList.add("hidden");
+    $("appView").classList.remove("hidden");
+    var u = state.user || {};
+    $("whoAmI").textContent = (u.username || "") + "（" + roleLabel(u.role) + "）";
+    renderNav();
+    renderView("dashboard");
+  }
+
+  function logout() {
+    state.token = null;
+    state.user = null;
+    try { localStorage.removeItem("wms_token"); } catch (e) {}
+    $("appView").classList.add("hidden");
+    $("loginView").classList.remove("hidden");
+    $("loginPassword").value = "";
+  }
+
+  /* ---------------- 导航 ---------------- */
+
+  function renderNav() {
+    var links = $("nav").querySelectorAll("a");
+    for (var i = 0; i < links.length; i++) {
+      var v = links[i].getAttribute("data-view");
+      links[i].classList.toggle("active", v === state.view);
+    }
+  }
+
+  function renderView(view) {
+    state.view = view;
+    state.page = 1;
+    renderNav();
+    var main = $("main");
+    main.innerHTML = '<div class="panel"><div class="empty">加载中…</div></div>';
+    var fn = VIEWS[view];
+    if (!fn) {
+      main.innerHTML = '<div class="panel"><div class="empty">未知页面</div></div>';
+      return;
+    }
+    fn(main);
+  }
+
+  /* ---------------- 通用列表渲染 ---------------- */
+
+  function renderTable(container, columns, rows, emptyText) {
+    if (!rows || rows.length === 0) {
+      container.innerHTML = '<div class="empty">' + esc(emptyText || "暂无数据") + "</div>";
+      return;
+    }
+    var html = "<table><thead><tr>";
+    for (var i = 0; i < columns.length; i++) html += "<th>" + esc(columns[i].title) + "</th>";
+    html += "</tr></thead><tbody>";
+    for (var r = 0; r < rows.length; r++) {
+      html += "<tr>";
+      for (var c = 0; c < columns.length; c++) {
+        var col = columns[c];
+        var val = col.render ? col.render(rows[r]) : esc(rows[r][col.key]);
+        html += "<td>" + val + "</td>";
+      }
+      html += "</tr>";
+    }
+    html += "</tbody></table>";
+    container.innerHTML = html;
+  }
+
+  function renderPager(container, total, page, pageSize, onPage) {
+    var pages = Math.max(1, Math.ceil((total || 0) / pageSize));
+    container.innerHTML =
+      '<div class="pager">' +
+      '<button data-p="prev"' + (page <= 1 ? " disabled" : "") + ">上一页</button>" +
+      '<span class="muted">第 ' + page + " / " + pages + " 页，共 " + (total || 0) + " 条</span>" +
+      '<button data-p="next"' + (page >= pages ? " disabled" : "") + ">下一页</button>" +
+      "</div>";
+    var btns = container.querySelectorAll("button[data-p]");
+    for (var i = 0; i < btns.length; i++) {
+      btns[i].addEventListener("click", function () {
+        var dir = this.getAttribute("data-p");
+        if (dir === "prev" && page > 1) onPage(page - 1);
+        if (dir === "next" && page < pages) onPage(page + 1);
+      });
+    }
+  }
+
+  function listItems(data) {
+    if (!data) return [];
+    if (Array.isArray(data)) return data;
+    if (Array.isArray(data.items)) return data.items;
+    if (Array.isArray(data.data)) return data.data;
+    if (Array.isArray(data.records)) return data.records;
+    return [];
+  }
+
+  function listTotal(data, fallback) {
+    if (data && typeof data.total === "number") return data.total;
+    if (data && typeof data.count === "number") return data.count;
+    return fallback;
+  }
+
+  function field(name, label, type, placeholder) {
+    return '<div class="field"><label>' + esc(label) + "</label>" +
+      '<input data-f="' + esc(name) + '" type="' + (type || "text") + '" placeholder="' + esc(placeholder || "") + '"></div>';
+  }
+
+  function selectField(name, label, options) {
+    var html = '<div class="field"><label>' + esc(label) + "</label>" +
+      '<select data-f="' + esc(name) + '">';
+    for (var i = 0; i < options.length; i++) {
+      html += '<option value="' + esc(options[i].value) + '">' + esc(options[i].label) + "</option>";
+    }
+    html += "</select></div>";
+    return html;
+  }
+
+  function readForm(container) {
+    var out = {};
+    var els = container.querySelectorAll("[data-f]");
+    for (var i = 0; i < els.length; i++) {
+      var k = els[i].getAttribute("data-f");
+      var v = els[i].value;
+      if (v !== undefined && v !== null) v = String(v).trim();
+      out[k] = v;
+    }
+    return out;
+  }
+
+  function clearForm(container) {
+    var els = container.querySelectorAll("[data-f]");
+    for (var i = 0; i < els.length; i++) els[i].value = "";
+  }
+
+  /* ---------------- 视图 ---------------- */
+
+  var VIEWS = {};
+
+  VIEWS.dashboard = function (main) {
+    main.innerHTML =
+      '<div class="panel"><h2>概览</h2>' +
+      '<div class="kv">' +
+      '<div class="k">当前用户</div><div>' + esc((state.user && state.user.username) || "-") + "</div>" +
+      '<div class="k">角色</div><div>' + esc(roleLabel(state.user && state.user.role)) + "</div>" +
+      "</div></div>" +
+      '<div class="panel"><h2>快捷入口</h2>' +
+      '<div class="row">' +
+      '<button class="primary" data-go="warehouses">仓库管理</button>' +
+      '<button class="primary" data-go="owners">货主管理</button>' +
+      '<button class="primary" data-go="skus">SKU 管理</button>' +
+      '<button class="primary" data-go="plans">入库计划</button>' +
+      '<button class="primary" data-go="receipts">收货</button>' +
+      '<button class="primary" data-go="batches">批次</button>' +
+      "</div></div>";
+    var btns = main.querySelectorAll("button[data-go]");
+    for (var i = 0; i < btns.length; i++) {
+      btns[i].addEventListener("click", function () {
+        renderView(this.getAttribute("data-go"));
+      });
+    }
+  };
+
+  VIEWS.warehouses = function (main) {
+    main.innerHTML =
+      '<div class="panel"><h2>新建仓库</h2>' +
+      '<div id="whMsg" class="msg"></div>' +
+      '<div class="row" id="whForm">' +
+      field("code", "仓库编码", "text", "WH-A") +
+      field("name", "仓库名称", "text", "一号仓") +
+      field("address", "地址", "text", "") +
+      '<button class="primary" id="whCreate">创建</button>' +
+      "</div></div>" +
+      '<div class="panel"><h2>仓库列表</h2><div id="whList"></div><div id="whPager"></div></div>';
+
+    function load(page) {
+      state.page = page || 1;
+      api("GET", "/api/warehouses?page=" + state.page + "&pageSize=" + state.pageSize)
+        .then(function (data) {
+          var rows = listItems(data);
+          renderTable($("whList"), [
+            { title: "ID", key: "id" },
+            { title: "编码", key: "code" },
+            { title: "名称", key: "name" },
+            { title: "地址", key: "address" },
+            { title: "状态", render: function (r) { return statusBadge(r.status); } }
+          ], rows, "暂无仓库");
+          renderPager($("whPager"), listTotal(data, rows.length), state.page, state.pageSize, load);
+        })
+        .catch(function (err) { showMsg($("whMsg"), err.message, "error"); });
+    }
+
+    $("whCreate").addEventListener("click", function () {
+      var body = readForm($("whForm"));
+      clearMsg($("whMsg"));
+      api("POST", "/api/warehouses", body)
+        .then(function () {
+          showMsg($("whMsg"), "创建成功", "success");
+          clearForm($("whForm"));
+          load(1);
+        })
+        .catch(function (err) { showMsg($("whMsg"), err.message, "error"); });
+    });
+
+    load(1);
+  };
+
+  VIEWS.owners = function (main) {
+    main.innerHTML =
+      '<div class="panel"><h2>新建货主</h2>' +
+      '<div id="owMsg" class="msg"></div>' +
+      '<div class="row" id="owForm">' +
+      field("code", "货主编码", "text", "OWNER-A") +
+      field("name", "货主名称", "text", "货主A") +
+      field("contact", "联系人", "text", "") +
+      '<button class="primary" id="owCreate">创建</button>' +
+      "</div></div>" +
+      '<div class="panel"><h2>货主列表</h2><div id="owList"></div><div id="owPager"></div></div>';
+
+    function load(page) {
+      state.page = page || 1;
+      api("GET", "/api/owners?page=" + state.page + "&pageSize=" + state.pageSize)
+        .then(function (data) {
+          var rows = listItems(data);
+          renderTable($("owList"), [
+            { title: "ID", key: "id" },
+            { title: "编码", key: "code" },
+            { title: "名称", key: "name" },
+            { title: "联系人", key: "contact" },
+            { title: "状态", render: function (r) { return statusBadge(r.status); } }
+          ], rows, "暂无货主");
+          renderPager($("owPager"), listTotal(data, rows.length), state.page, state.pageSize, load);
+        })
+        .catch(function (err) { showMsg($("owMsg"), err.message, "error"); });
+    }
+
+    $("owCreate").addEventListener("click", function () {
+      var body = readForm($("owForm"));
+      clearMsg($("owMsg"));
+      api("POST", "/api/owners", body)
+        .then(function () {
+          showMsg($("owMsg"), "创建成功", "success");
+          clearForm($("owForm"));
+          load(1);
+        })
+        .catch(function (err) { showMsg($("owMsg"), err.message, "error"); });
+    });
+
+    load(1);
+  };
+
+  VIEWS.skus = function (main) {
+    main.innerHTML =
+      '<div class="panel"><h2>新建 SKU</h2>' +
+      '<div id="skuMsg" class="msg"></div>' +
+      '<div class="row" id="skuForm">' +
+      field("code", "SKU 编码", "text", "SKU-1") +
+      field("name", "SKU 名称", "text", "商品1") +
+      field("ownerCode", "货主编码", "text", "OWNER-A") +
+      field("expiryDate", "效期", "date", "") +
+      '<button class="primary" id="skuCreate">创建</button>' +
+      "</div></div>" +
+      '<div class="panel"><h2>SKU 列表</h2><div id="skuList"></div><div id="skuPager"></div></div>';
+
+    function load(page) {
+      state.page = page || 1;
+      api("GET", "/api/skus?page=" + state.page + "&pageSize=" + state.pageSize)
+        .then(function (data) {
+          var rows = listItems(data);
+          renderTable($("skuList"), [
+            { title: "ID", key: "id" },
+            { title: "编码", key: "code" },
+            { title: "名称", key: "name" },
+            { title: "货主", key: "ownerCode" },
+            { title: "效期", render: function (r) { return esc(fmtDate(r.expiryDate)); } },
+            { title: "状态", render: function (r) { return statusBadge(r.status); } }
+          ], rows, "暂无 SKU");
+          renderPager($("skuPager"), listTotal(data, rows.length), state.page, state.pageSize, load);
+        })
+        .catch(function (err) { showMsg($("skuMsg"), err.message, "error"); });
+    }
+
+    $("skuCreate").addEventListener("click", function () {
+      var body = readForm($("skuForm"));
+      clearMsg($("skuMsg"));
+      api("POST", "/api/skus", body)
+        .then(function () {
+          showMsg($("skuMsg"), "创建成功", "success");
+          clearForm($("skuForm"));
+          load(1);
+        })
+        .catch(function (err) { showMsg($("skuMsg"), err.message, "error"); });
+    });
+
+    load(1);
+  };
+
+  VIEWS.accounts = function (main) {
+    main.innerHTML =
+      '<div class="panel"><h2>新建账号</h2>' +
+      '<div id="accMsg" class="msg"></div>' +
+      '<div class="row" id="accForm">' +
+      field("username", "用户名", "text", "operator1") +
+      field("password", "密码", "password", "") +
+      selectField("role", "角色", [
+        { value: "ADMIN", label: "平台管理员" },
+        { value: "WAREHOUSE_MANAGER", label: "仓库管理员" },
+        { value: "OWNER", label: "货主" },
+        { value: "OPERATOR", label: "操作员" }
+      ]) +
+      '<button class="primary" id="accCreate">创建</button>' +
+      "</div></div>" +
+      '<div class="panel"><h2>账号列表</h2><div id="accList"></div><div id="accPager"></div></div>';
+
+    function load(page) {
+      state.page = page || 1;
+      api("GET", "/api/accounts?page=" + state.page + "&pageSize=" + state.pageSize)
+        .then(function (data) {
+          var rows = listItems(data);
+          renderTable($("accList"), [
+            { title: "ID", key: "id" },
+            { title: "用户名", key: "username" },
+            { title: "角色", render: function (r) { return esc(roleLabel(r.role)); } },
+            { title: "状态", render: function (r) { return statusBadge(r.status); } }
+          ], rows, "暂无账号");
+          renderPager($("accPager"), listTotal(data, rows.length), state.page, state.pageSize, load);
+        })
+        .catch(function (err) { showMsg($("accMsg"), err.message, "error"); });
+    }
+
+    $("accCreate").addEventListener("click", function () {
+      var body = readForm($("accForm"));
+      clearMsg($("accMsg"));
+      api("POST", "/api/accounts", body)
+        .then(function () {
+          showMsg($("accMsg"), "创建成功", "success");
+          clearForm($("accForm"));
+          load(1);
+        })
+        .catch(function (err) { showMsg($("accMsg"), err.message, "error"); });
+    });
+
+    load(1);
+  };
+
+  VIEWS.plans = function (main) {
+    main.innerHTML =
+      '<div class="panel"><h2>新建入库计划</h2>' +
+      '<div id="planMsg" class="msg"></div>' +
+      '<div class="row" id="planForm">' +
+      field("warehouseCode", "仓库编码", "text", "WH-A") +
+      field("ownerCode", "货主编码", "text", "OWNER-A") +
+      field("skuCode", "SKU 编码", "text", "SKU-1") +
+      field("quantity", "数量", "number", "10") +
+      field("plannedDate", "计划日期", "date", "") +
+      '<button class="primary" id="planCreate">创建</button>' +
+      "</div></div>" +
+      '<div class="panel"><h2>入库计划列表</h2><div id="planList"></div><div id="planPager"></div></div>';
+
+    function load(page) {
+      state.page = page || 1;
+      api("GET", "/api/plans?page=" + state.page + "&pageSize=" + state.pageSize)
+        .then(function (data) {
+          var rows = listItems(data);
+          renderTable($("planList"), [
+            { title: "ID", key: "id" },
+            { title: "仓库", key: "warehouseCode" },
+            { title: "货主", key: "ownerCode" },
+            { title: "SKU", key: "skuCode" },
+            { title: "数量", key: "quantity" },
+            { title: "状态", render: function (r) { return statusBadge(r.status); } }
+          ], rows, "暂无计划");
+          renderPager($("planPager"), listTotal(data, rows.length), state.page, state.pageSize, load);
+        })
+        .catch(function (err) { showMsg($("planMsg"), err.message, "error"); });
+    }
+
+    $("planCreate").addEventListener("click", function () {
+      var body = readForm($("planForm"));
+      if (body.quantity) body.quantity = Number(body.quantity);
+      clearMsg($("planMsg"));
+      api("POST", "/api/plans", body)
+        .then(function () {
+          showMsg($("planMsg"), "创建成功", "success");
+          clearForm($("planForm"));
+          load(1);
+        })
+        .catch(function (err) { showMsg($("planMsg"), err.message, "error"); });
+    });
+
+    load(1);
+  };
+
+  VIEWS.receipts = function (main) {
+    main.innerHTML =
+      '<div class="panel"><h2>收货</h2>' +
+      '<div id="rcMsg" class="msg"></div>' +
+      '<div class="row" id="rcForm">' +
+      field("planId", "计划 ID", "text", "") +
+      field("warehouseCode", "仓库编码", "text", "WH-A") +
+      field("ownerCode", "货主编码", "text", "OWNER-A") +
+      field("skuCode", "SKU 编码", "text", "SKU-1") +
+      field("quantity", "数量", "number", "1") +
+      field("productionDate", "生产日期", "date", "") +
+      field("expiryDate", "到期日期", "date", "") +
+      '<button class="primary" id="rcCreate">提交收货</button>' +
+      "</div></div>" +
+      '<div class="panel"><h2>收货记录</h2><div id="rcList"></div><div id="rcPager"></div></div>';
+
+    function load(page) {
+      state.page = page || 1;
+      api("GET", "/api/receipts?page=" + state.page + "&pageSize=" + state.pageSize)
+        .then(function (data) {
+          var rows = listItems(data);
+          renderTable($("rcList"), [
+            { title: "ID", key: "id" },
+            { title: "计划", key: "planId" },
+            { title: "SKU", key: "skuCode" },
+            { title: "数量", key: "quantity" },
+            { title: "生产日期", render: function (r) { return esc(fmtDate(r.productionDate)); } },
+            { title: "到期日期", render: function (r) { return esc(fmtDate(r.expiryDate)); } },
+            { title: "状态", render: function (r) { return statusBadge(r.status); } }
+          ], rows, "暂无收货记录");
+          renderPager($("rcPager"), listTotal(data, rows.length), state.page, state.pageSize, load);
+        })
+        .catch(function (err) { showMsg($("rcMsg"), err.message, "error"); });
+    }
+
+    $("rcCreate").addEventListener("click", function () {
+      var body = readForm($("rcForm"));
+      if (body.quantity) body.quantity = Number(body.quantity);
+      clearMsg($("rcMsg"));
+      api("POST", "/api/receipts", body)
+        .then(function () {
+          showMsg($("rcMsg"), "收货成功", "success");
+          clearForm($("rcForm"));
+          load(1);
+        })
+        .catch(function (err) { showMsg($("rcMsg"), err.message, "error"); });
+    });
+
+    load(1);
+  };
+
+  VIEWS.batches = function (main) {
+    main.innerHTML =
+      '<div class="panel"><h2>批次列表</h2><div id="btMsg" class="msg"></div><div id="btList"></div><div id="btPager"></div></div>';
+
+    function load(page) {
+      state.page = page || 1;
+      api("GET", "/api/batches?page=" + state.page + "&pageSize=" + state.pageSize)
+        .then(function (data) {
+          var rows = listItems(data);
+          renderTable($("btList"), [
+            { title: "ID", key: "id" },
+            { title: "SKU", key: "skuCode" },
+            { title: "仓库", key: "warehouseCode" },
+            { title: "数量", key: "quantity" },
+            { title: "生产日期", render: function (r) { return esc(fmtDate(r.productionDate)); } },
+            { title: "到期日期", render: function (r) { return esc(fmtDate(r.expiryDate)); } },
+            { title: "状态", render: function (r) { return statusBadge(r.status); } }
+          ], rows, "暂无批次");
+          renderPager($("btPager"), listTotal(data, rows.length), state.page, state.pageSize, load);
+        })
+        .catch(function (err) { showMsg($("btMsg"), err.message, "error"); });
+    }
+
+    load(1);
+  };
+
+  VIEWS.inventory = function (main) {
+    main.innerHTML =
+      '<div class="panel"><h2>库存</h2><div id="invMsg" class="msg"></div><div id="invList"></div><div id="invPager"></div></div>';
+
+    function load(page) {
+      state.page = page || 1;
+      api("GET", "/api/inventory?page=" + state.page + "&pageSize=" + state.pageSize)
+        .then(function (data) {
+          var rows = listItems(data);
+          renderTable($("invList"), [
+            { title: "ID", key: "id" },
+            { title: "仓库", key: "warehouseCode" },
+            { title: "货主", key: "ownerCode" },
+            { title: "SKU", key: "skuCode" },
+            { title: "数量", key: "quantity" },
+            { title: "状态", render: function (r) { return statusBadge(r.status); } }
+          ], rows, "暂无库存");
+          renderPager($("invPager"), listTotal(data, rows.length), state.page, state.pageSize, load);
+        })
+        .catch(function (err) { showMsg($("invMsg"), err.message, "error"); });
+    }
+
+    load(1);
+  };
+
+  VIEWS.orders = function (main) {
+    main.innerHTML =
+      '<div class="panel"><h2>出库单</h2><div id="odMsg" class="msg"></div><div id="odList"></div><div id="odPager"></div></div>';
+
+    function load(page) {
+      state.page = page || 1;
+      api("GET", "/api/orders?page=" + state.page + "&pageSize=" + state.pageSize)
+        .then(function (data) {
+          var rows = listItems(data);
+          renderTable($("odList"), [
+            { title: "ID", key: "id" },
+            { title: "仓库", key: "warehouseCode" },
+            { title: "货主", key: "ownerCode" },
+            { title: "SKU", key: "skuCode" },
+            { title: "数量", key: "quantity" },
+            { title: "状态", render: function (r) { return statusBadge(r.status); } }
+          ], rows, "暂无出库单");
+          renderPager($("odPager"), listTotal(data, rows.length), state.page, state.pageSize, load);
+        })
+        .catch(function (err) { showMsg($("odMsg"), err.message, "error"); });
+    }
+
+    load(1);
+  };
+
+  VIEWS.audit = function (main) {
+    main.innerHTML =
+      '<div class="panel"><h2>审计日志</h2><div id="auMsg" class="msg"></div><div id="auList"></div><div id="auPager"></div></div>';
+
+    function load(page) {
+      state.page = page || 1;
+      api("GET", "/api/audit-logs?page=" + state.page + "&pageSize=" + state.pageSize)
+        .then(function (data) {
+          var rows = listItems(data);
+          renderTable($("auList"), [
+            { title: "ID", key: "id" },
+            { title: "动作", key: "action" },
+            { title: "对象类型", key: "objectType" },
+            { title: "对象 ID", key: "objectId" },
+            { title: "操作人", key: "actor" },
+            { title: "时间", render: function (r) { return esc(fmtTime(r.createdAt || r.timestamp)); } }
+          ], rows, "暂无日志");
+          renderPager($("auPager"), listTotal(data, rows.length), state.page, state.pageSize, load);
+        })
+        .catch(function (err) { showMsg($("auMsg"), err.message, "error"); });
+    }
+
+    load(1);
+  };
+
+  /* ---------------- 启动 ---------------- */
+
+  function bindNav() {
+    var links = $("nav").querySelectorAll("a");
+    for (var i = 0; i < links.length; i++) {
+      links[i].addEventListener("click", function (e) {
+        e.preventDefault();
+        renderView(this.getAttribute("data-view"));
+      });
+    }
+  }
+
+  function init() {
+    $("loginBtn").addEventListener("click", doLogin);
+    $("loginPassword").addEventListener("keydown", function (e) {
+      if (e.key === "Enter") doLogin();
+    });
+    $("logoutBtn").addEventListener("click", logout);
+    bindNav();
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", init);
+  } else {
+    init();
+  }
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,1409 @@
+{
+  "version": 1,
+  "modules": {
+    "m3": {
+      "title": "「出库单与 FEFO 分配」方案与接口设计",
+      "files": [
+        "docs/design-fefo.md"
+      ],
+      "public_api": [
+        "src.api.fefo.handle_request(request: dict, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.fefo.service.create_outbound_order(actor: dict, warehouse_id: str, sku_id: str, quantity: int, *, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.fefo.service.list_outbound_orders(actor: dict, *, data_dir: str | None = None, now: str | None = None, page: int = 1, page_size: int = 20, status: str | None = None, warehouse_id: str | None = None, sku_id: str | None = None) -> dict",
+        "src.fefo.service.get_outbound_order(order_id: str, actor: dict, *, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.fefo.service.allocate_outbound_order(order_id: str, actor: dict, *, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.fefo.models.FefoError"
+      ],
+      "endpoints": [
+        {
+          "id": "POST /api/outbound-orders",
+          "method": "POST",
+          "path": "/api/outbound-orders",
+          "success_status": 201,
+          "error_statuses": [
+            400,
+            401,
+            403
+          ],
+          "request": {
+            "auth": "需要 Bearer 令牌；actor.role 必须为 owner",
+            "body": {
+              "warehouseId": {
+                "type": "string",
+                "required": true,
+                "description": "单仓出库的仓库 id"
+              },
+              "skuId": {
+                "type": "string",
+                "required": true,
+                "description": "单 SKU 出库的 SKU id"
+              },
+              "quantity": {
+                "type": "integer",
+                "required": true,
+                "minimum": 1,
+                "description": "出库数量"
+              }
+            }
+          },
+          "response": {
+            "status": 201,
+            "body": "OutboundOrder JSON：{id, ownerId, warehouseId, skuId, quantity, status='created', allocatedQuantity=0, allocations=[], createdAt}"
+          }
+        },
+        {
+          "id": "GET /api/outbound-orders",
+          "method": "GET",
+          "path": "/api/outbound-orders",
+          "success_status": 200,
+          "error_statuses": [
+            401
+          ],
+          "request": {
+            "auth": "需要 Bearer 令牌",
+            "query": {
+              "page": {
+                "type": "integer",
+                "required": false,
+                "default": 1
+              },
+              "pageSize": {
+                "type": "integer",
+                "required": false,
+                "default": 20
+              },
+              "status": {
+                "type": "string",
+                "required": false
+              },
+              "warehouseId": {
+                "type": "string",
+                "required": false
+              },
+              "skuId": {
+                "type": "string",
+                "required": false
+              }
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": "分页对象：{items: OutboundOrder[], page: integer, pageSize: integer, total: integer}；按角色过滤：owner 仅本人，supervisor/clerk 仅本仓，admin 全局"
+          }
+        },
+        {
+          "id": "GET /api/outbound-orders/{id}",
+          "method": "GET",
+          "path": "/api/outbound-orders/{id}",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            404
+          ],
+          "request": {
+            "auth": "需要 Bearer 令牌",
+            "path": {
+              "id": {
+                "type": "string",
+                "required": true,
+                "description": "出库单 id"
+              }
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": "OutboundOrder JSON：{id, ownerId, warehouseId, skuId, quantity, status, allocatedQuantity, allocations, createdAt}；allocations 元素严格为 {batchId, quantity, released}，按批次 expiryDate 升序再按 batchId 升序排列"
+          }
+        },
+        {
+          "id": "POST /api/outbound-orders/{id}/allocate",
+          "method": "POST",
+          "path": "/api/outbound-orders/{id}/allocate",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            403,
+            404,
+            409
+          ],
+          "request": {
+            "auth": "需要 Bearer 令牌；actor.role 必须为 owner 且为该出库单货主",
+            "path": {
+              "id": {
+                "type": "string",
+                "required": true,
+                "description": "出库单 id"
+              }
+            },
+            "body": {}
+          },
+          "response": {
+            "status": 200,
+            "body": "OutboundOrder JSON：至少包含 status 与 allocatedQuantity；同时返回 id, ownerId, warehouseId, skuId, quantity, allocations, createdAt。可用量充足 status='allocated'；部分锁定 status='partially_allocated'；可用量为 0 时 status='created' 且 allocatedQuantity=0、allocations 不新增记录"
+          }
+        }
+      ]
+    },
+    "m2": {
+      "title": "「入库计划与多次收货上架」方案与接口设计",
+      "files": [
+        "docs/design-m2.md"
+      ],
+      "public_api": [
+        "src.m2.models.InboundOrder",
+        "src.m2.models.Batch",
+        "src.m2.models.StockLedgerEntry",
+        "src.m2.models.AllocationRelease",
+        "src.m2.models.ErrorResponse",
+        "src.m2.models.AuditLogEntry",
+        "src.m2.models.DomainError",
+        "src.m2.service.create_inbound_order(actor: dict, warehouse_id: str, sku_id: str, planned_quantity: int, expected_arrival_date: str, *, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m2.service.list_inbound_orders(actor: dict, *, page: int = 1, page_size: int = 20, warehouse_id: str | None = None, sku_id: str | None = None, status: str | None = None, owner_id: str | None = None, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m2.service.get_inbound_order(actor: dict, inbound_order_id: str, *, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m2.service.receive_inbound_order(actor: dict, inbound_order_id: str, received_quantity: int, production_date: str, expiry_date: str, location: str, *, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m2.service.cancel_inbound_order(actor: dict, inbound_order_id: str, *, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m2.service.list_batches(actor: dict, *, inbound_order_id: str | None = None, page: int = 1, page_size: int = 20, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m2.service.list_stock_ledger(actor: dict, *, batch_id: str | None = None, page: int = 1, page_size: int = 20, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.api.m2.handle_request(method: str, path: str, headers: dict | None = None, body: dict | None = None, *, actor: dict | None = None, data_dir: str | None = None, now: str | None = None) -> tuple[int, dict]"
+      ],
+      "endpoints": [
+        {
+          "id": "M2-POST-INBOUND-ORDERS",
+          "method": "POST",
+          "path": "/api/inbound-orders",
+          "success_status": 201,
+          "error_statuses": [
+            400,
+            401,
+            403
+          ],
+          "request": {
+            "headers": {
+              "Authorization": "Bearer <token>（由 src.app 鉴权后向 M2 注入 actor）"
+            },
+            "body": {
+              "warehouseId": "string，必填，仓库 id",
+              "skuId": "string，必填，SKU id",
+              "plannedQuantity": "integer，必填，计划数量，>=1",
+              "expectedArrivalDate": "string，必填，YYYY-MM-DD"
+            }
+          },
+          "response": {
+            "status": 201,
+            "body": "InboundOrder 完整字段：id, warehouseId, skuId, ownerId, plannedQuantity, receivedQuantity, expectedArrivalDate, status, createdAt, updatedAt。初始 status=planned，receivedQuantity=0，ownerId 继承当前货主。"
+          }
+        },
+        {
+          "id": "M2-GET-INBOUND-ORDERS",
+          "method": "GET",
+          "path": "/api/inbound-orders",
+          "success_status": 200,
+          "error_statuses": [
+            401
+          ],
+          "request": {
+            "headers": {
+              "Authorization": "Bearer <token>"
+            },
+            "query": {
+              "page": "integer，可选，默认 1，非法值规范化为 1",
+              "pageSize": "integer，可选，默认 20，非法值规范化为 20，最大 1000",
+              "warehouseId": "string，可选筛选",
+              "skuId": "string，可选筛选",
+              "status": "string，可选筛选：planned/partially_received/received/cancelled",
+              "ownerId": "string，可选筛选；仅平台管理员可实际生效，其他角色强制按自身范围过滤"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": "分页外壳：{\"items\": [InboundOrder], \"page\": integer, \"pageSize\": integer, \"total\": integer}。列表按角色范围过滤：货主仅自身 ownerId，仓库主管/仓管员仅本仓，平台管理员全部。"
+          }
+        },
+        {
+          "id": "M2-GET-INBOUND-ORDER",
+          "method": "GET",
+          "path": "/api/inbound-orders/{param}",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            404
+          ],
+          "request": {
+            "headers": {
+              "Authorization": "Bearer <token>"
+            },
+            "path": {
+              "param": "string，必填，入库计划 id"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": "InboundOrder 完整字段，与创建响应字段集合一致：id, warehouseId, skuId, ownerId, plannedQuantity, receivedQuantity, expectedArrivalDate, status, createdAt, updatedAt。不可见或不存在返回 404 NOT_FOUND。"
+          }
+        },
+        {
+          "id": "M2-POST-INBOUND-ORDER-RECEIVE",
+          "method": "POST",
+          "path": "/api/inbound-orders/{param}/receive",
+          "success_status": 200,
+          "error_statuses": [
+            400,
+            401,
+            403,
+            404,
+            409
+          ],
+          "request": {
+            "headers": {
+              "Authorization": "Bearer <token>"
+            },
+            "path": {
+              "param": "string，必填，入库计划 id"
+            },
+            "body": {
+              "receivedQuantity": "integer，必填，本次实收数量，>=1",
+              "productionDate": "string，必填，YYYY-MM-DD",
+              "expiryDate": "string，必填，YYYY-MM-DD",
+              "location": "string，必填，非空货位"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": "更新后的入库计划字段加本次生成对象：InboundOrder 全字段 + batch（Batch 完整字段） + ledgerEntry（StockLedgerEntry 完整字段）。计划状态按累计实收变为 partially_received 或 received。"
+          }
+        },
+        {
+          "id": "M2-POST-INBOUND-ORDER-CANCEL",
+          "method": "POST",
+          "path": "/api/inbound-orders/{param}/cancel",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            403,
+            404,
+            409
+          ],
+          "request": {
+            "headers": {
+              "Authorization": "Bearer <token>"
+            },
+            "path": {
+              "param": "string，必填，入库计划 id"
+            },
+            "body": {}
+          },
+          "response": {
+            "status": 200,
+            "body": "InboundOrder 完整字段，status=cancelled，updatedAt 更新为当前业务日期。非 planned 返回 409 CANNOT_CANCEL。"
+          }
+        },
+        {
+          "id": "M2-GET-BATCHES",
+          "method": "GET",
+          "path": "/api/batches",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            500
+          ],
+          "request": {
+            "headers": {
+              "Authorization": "Bearer <token>"
+            },
+            "query": {
+              "page": "integer，可选，默认 1，非法值规范化为 1",
+              "pageSize": "integer，可选，默认 20，非法值规范化为 20，最大 1000",
+              "inboundOrderId": "string，可选，按入库计划筛选批次"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": "分页外壳：{\"items\": [Batch], \"page\": integer, \"pageSize\": integer, \"total\": integer}。Batch 字段：id, batchNo, inboundOrderId, warehouseId, skuId, ownerId, quantity, reserved, availableQuantity, productionDate, expiryDate, location, expired, createdAt。expired 按 now > expiryDate 计算，当天不算过期。列表按角色对象范围过滤。"
+          }
+        },
+        {
+          "id": "M2-GET-STOCK-LEDGER",
+          "method": "GET",
+          "path": "/api/stock-ledger",
+          "success_status": 200,
+          "error_statuses": [
+            401
+          ],
+          "request": {
+            "headers": {
+              "Authorization": "Bearer <token>"
+            },
+            "query": {
+              "page": "integer，可选，默认 1，非法值规范化为 1",
+              "pageSize": "integer，可选，默认 20，非法值规范化为 20，最大 1000",
+              "batchId": "string，可选，按批次筛选库存流水"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": "分页外壳：{\"items\": [StockLedgerEntry], \"page\": integer, \"pageSize\": integer, \"total\": integer}。StockLedgerEntry 字段：id, batchId, warehouseId, skuId, ownerId, delta, type, referenceType, referenceId, occurredAt, quantityAfter。列表按角色对象范围过滤。"
+          }
+        }
+      ]
+    },
+    "m4": {
+      "title": "「履约流转、取消与并发控制」方案与接口设计",
+      "files": [
+        "docs/design-m4.md"
+      ],
+      "public_api": [
+        "src.m4.models.AllocationView",
+        "src.m4.models.OutboundOrderView",
+        "src.m4.models.BatchView",
+        "src.m4.models.StockLedgerEntry",
+        "src.m4.models.ErrorResponse",
+        "src.m4.models.ApiResponse",
+        "src.m4.models.ServiceError",
+        "src.m4.service.allocate_outbound_order(order_id: str, actor: dict, data_dir: str | None = None, now: str | None = None) -> src.m4.models.OutboundOrderView",
+        "src.m4.service.pick_outbound_order(order_id: str, actor: dict, data_dir: str | None = None, now: str | None = None) -> src.m4.models.OutboundOrderView",
+        "src.m4.service.pack_outbound_order(order_id: str, actor: dict, data_dir: str | None = None, now: str | None = None) -> src.m4.models.OutboundOrderView",
+        "src.m4.service.ship_outbound_order(order_id: str, actor: dict, data_dir: str | None = None, now: str | None = None) -> src.m4.models.OutboundOrderView",
+        "src.m4.service.cancel_outbound_order(order_id: str, actor: dict, data_dir: str | None = None, now: str | None = None) -> src.m4.models.OutboundOrderView",
+        "src.m4.service.get_outbound_order(order_id: str, actor: dict, data_dir: str | None = None, now: str | None = None) -> src.m4.models.OutboundOrderView",
+        "src.m4.service.get_batch_view(batch_id: str, actor: dict, data_dir: str | None = None, now: str | None = None) -> src.m4.models.BatchView",
+        "src.m4.service.list_ledger_entries(batch_id: str, actor: dict, data_dir: str | None = None, now: str | None = None) -> list[src.m4.models.StockLedgerEntry]",
+        "src.api.m4.handle_request(method: str, path: str, body: dict | None = None, headers: dict | None = None, actor: dict | None = None, data_dir: str | None = None, now: str | None = None) -> src.m4.models.ApiResponse"
+      ],
+      "endpoints": [
+        {
+          "id": "m4-allocate-outbound-order",
+          "method": "POST",
+          "path": "/api/outbound-orders/{param}/allocate",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            403,
+            404,
+            409
+          ],
+          "request": {
+            "path_params": {
+              "param": "string, 出库单 id"
+            },
+            "headers": {
+              "Authorization": "Bearer <token>；由上游鉴权后转换为 actor 传入 handle_request；独立测试可直接传 actor"
+            },
+            "body": "无"
+          },
+          "response": {
+            "success_body_model": "OutboundOrderView",
+            "error_body_model": "ErrorResponse"
+          }
+        },
+        {
+          "id": "m4-cancel-outbound-order",
+          "method": "POST",
+          "path": "/api/outbound-orders/{param}/cancel",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            403,
+            404,
+            409
+          ],
+          "request": {
+            "path_params": {
+              "param": "string, 出库单 id"
+            },
+            "headers": {
+              "Authorization": "Bearer <token>；由上游鉴权后转换为 actor 传入 handle_request；独立测试可直接传 actor"
+            },
+            "body": "无"
+          },
+          "response": {
+            "success_body_model": "OutboundOrderView",
+            "error_body_model": "ErrorResponse"
+          }
+        },
+        {
+          "id": "m4-pick-outbound-order",
+          "method": "POST",
+          "path": "/api/outbound-orders/{param}/pick",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            403,
+            404,
+            409
+          ],
+          "request": {
+            "path_params": {
+              "param": "string, 出库单 id"
+            },
+            "headers": {
+              "Authorization": "Bearer <token>；由上游鉴权后转换为 actor 传入 handle_request；独立测试可直接传 actor"
+            },
+            "body": "无"
+          },
+          "response": {
+            "success_body_model": "OutboundOrderView",
+            "error_body_model": "ErrorResponse"
+          }
+        },
+        {
+          "id": "m4-pack-outbound-order",
+          "method": "POST",
+          "path": "/api/outbound-orders/{param}/pack",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            403,
+            404,
+            409
+          ],
+          "request": {
+            "path_params": {
+              "param": "string, 出库单 id"
+            },
+            "headers": {
+              "Authorization": "Bearer <token>；由上游鉴权后转换为 actor 传入 handle_request；独立测试可直接传 actor"
+            },
+            "body": "无"
+          },
+          "response": {
+            "success_body_model": "OutboundOrderView",
+            "error_body_model": "ErrorResponse"
+          }
+        },
+        {
+          "id": "m4-ship-outbound-order",
+          "method": "POST",
+          "path": "/api/outbound-orders/{param}/ship",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            403,
+            404,
+            409
+          ],
+          "request": {
+            "path_params": {
+              "param": "string, 出库单 id"
+            },
+            "headers": {
+              "Authorization": "Bearer <token>；由上游鉴权后转换为 actor 传入 handle_request；独立测试可直接传 actor"
+            },
+            "body": "无"
+          },
+          "response": {
+            "success_body_model": "OutboundOrderView",
+            "error_body_model": "ErrorResponse"
+          }
+        }
+      ]
+    },
+    "m7": {
+      "title": "「库存流水与库存不变量」方案与接口设计",
+      "files": [
+        "docs/design-m7.md"
+      ],
+      "public_api": [
+        "src.m7.models.Batch",
+        "src.m7.models.StockLedgerEntry",
+        "src.m7.models.AllocationItem",
+        "src.m7.models.StockLedgerError",
+        "src.m7.service.resolve_business_date(now: str | None = None) -> str",
+        "src.m7.service.resolve_actor(headers: dict | None = None, *, data_dir: str | None = None) -> dict",
+        "src.m7.service.list_stock_ledger(actor: dict | None, batch_id: int | None = None, warehouse_id: int | None = None, owner_id: int | None = None, ref_type: str | None = None, ref_id: str | None = None, page: int = 1, page_size: int = 20, *, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m7.service.list_batches(actor: dict | None, warehouse_id: int | None = None, owner_id: int | None = None, sku_id: int | None = None, inbound_order_id: int | None = None, frozen: bool | None = None, expired: bool | None = None, page: int = 1, page_size: int = 20, *, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m7.service.get_batch(actor: dict | None, batch_id: int, *, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m7.service.record_ledger_entry(batch_id: int, delta: int, operator_id: int, ref_type: str, ref_id: str, *, now: str | None = None, data_dir: str | None = None) -> dict",
+        "src.m7.service.verify_invariants(*, data_dir: str | None = None) -> dict",
+        "src.api.m7.handle_request(method: str, path: str, query: dict | None = None, body: dict | None = None, *, headers: dict | None = None, actor: dict | None = None, data_dir: str | None = None, now: str | None = None) -> tuple[int, dict]"
+      ],
+      "endpoints": [
+        {
+          "id": "M7-EP-01",
+          "method": "GET",
+          "path": "/api/stock-ledger",
+          "success_status": 200,
+          "error_statuses": [
+            401
+          ],
+          "request": {
+            "path_params": {},
+            "headers": {
+              "Authorization": "可选；Bearer <token>。未携带 actor 且无法从会话解析出有效用户时返回 401 UNAUTHORIZED"
+            },
+            "query": {
+              "batchId": {
+                "type": "integer",
+                "required": false,
+                "description": "按批次筛选；非整数按无匹配处理（返回空 items，不返回 400），不存在批次返回 200 且 items=[]"
+              },
+              "warehouseId": {
+                "type": "integer",
+                "required": false,
+                "description": "仓库筛选；非管理员仅能与自身可见范围取交集，不能借筛选越权"
+              },
+              "ownerId": {
+                "type": "integer",
+                "required": false,
+                "description": "货主筛选；与角色可见范围取交集"
+              },
+              "refType": {
+                "type": "string",
+                "required": false,
+                "description": "枚举：receive / ship / count_adjust；未知值返回空 items"
+              },
+              "refId": {
+                "type": "string",
+                "required": false,
+                "description": "业务单据 id（入库单/出库单/盘点任务）"
+              },
+              "page": {
+                "type": "integer",
+                "required": false,
+                "default": 1,
+                "description": "非法值回退为 1；小于 1 回退为 1"
+              },
+              "pageSize": {
+                "type": "integer",
+                "required": false,
+                "default": 20,
+                "description": "非法值回退为 20；范围 1..1000，超过 1000 截断为 1000"
+              }
+            }
+          },
+          "response": {
+            "status": 200,
+            "content_type": "application/json",
+            "body": {
+              "items": "StockLedgerEntry 数组，按 id 升序（即记账顺序）",
+              "page": "integer",
+              "pageSize": "integer",
+              "total": "integer，筛选后、分页前的总条数"
+            }
+          }
+        },
+        {
+          "id": "M7-EP-02",
+          "method": "GET",
+          "path": "/api/batches",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            500
+          ],
+          "request": {
+            "path_params": {},
+            "headers": {
+              "Authorization": "可选；Bearer <token>。未携带 actor 且无法从会话解析出有效用户时返回 401 UNAUTHORIZED"
+            },
+            "query": {
+              "warehouseId": {
+                "type": "integer",
+                "required": false,
+                "description": "仓库筛选；非管理员仅能与自身可见范围取交集"
+              },
+              "ownerId": {
+                "type": "integer",
+                "required": false,
+                "description": "货主筛选；与角色可见范围取交集"
+              },
+              "skuId": {
+                "type": "integer",
+                "required": false
+              },
+              "inboundOrderId": {
+                "type": "integer",
+                "required": false,
+                "description": "按来源入库计划筛选（验收条款使用 inboundOrderId 查询批次）"
+              },
+              "frozen": {
+                "type": "boolean",
+                "required": false,
+                "description": "true/false 字符串；非法值忽略该筛选"
+              },
+              "expired": {
+                "type": "boolean",
+                "required": false,
+                "description": "true/false 字符串；过期判断以业务日期 now > expiryDate 为真，expiryDate 当天不算过期"
+              },
+              "page": {
+                "type": "integer",
+                "required": false,
+                "default": 1,
+                "description": "非法值回退为 1"
+              },
+              "pageSize": {
+                "type": "integer",
+                "required": false,
+                "default": 20,
+                "description": "范围 1..1000，超过 1000 截断为 1000"
+              }
+            }
+          },
+          "response": {
+            "status": 200,
+            "content_type": "application/json",
+            "body": {
+              "items": "Batch 数组，按 id 升序；每条包含 quantity、reserved、availableQuantity(=quantity-reserved)、frozen、expired",
+              "page": "integer",
+              "pageSize": "integer",
+              "total": "integer，筛选后、分页前的总条数"
+            }
+          }
+        },
+        {
+          "id": "M7-EP-03",
+          "method": "GET",
+          "path": "/api/batches/{param}",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            404
+          ],
+          "request": {
+            "path_params": {
+              "param": {
+                "name": "batchId",
+                "type": "integer",
+                "required": true,
+                "description": "批次 id；非整数、不存在或不在当前角色可见范围内均返回 404 NOT_FOUND"
+              }
+            },
+            "headers": {
+              "Authorization": "可选；Bearer <token>。未携带 actor 且无法从会话解析出有效用户时返回 401 UNAUTHORIZED"
+            },
+            "query": {}
+          },
+          "response": {
+            "status": 200,
+            "content_type": "application/json",
+            "body": "Batch 对象（包含 id、warehouseId、ownerId、skuId、inboundOrderId、batchNo、expiryDate、quantity、reserved、availableQuantity、frozen、expired）"
+          }
+        }
+      ]
+    },
+    "m5": {
+      "title": "「统一业务时间与过期检查」方案与接口设计",
+      "files": [
+        "docs/design-m5.md"
+      ],
+      "public_api": [
+        "src.m5.service.resolve_business_date(now: str | None = None) -> str",
+        "src.m5.service.is_expired(expiry_date: str, business_date: str) -> bool",
+        "src.m5.service.is_batch_expired(batch: dict, business_date: str) -> bool",
+        "src.m5.service.is_batch_allocatable(batch: dict, business_date: str) -> bool",
+        "src.m5.service.filter_allocatable_batches(batches: list[dict], business_date: str) -> list[dict]",
+        "src.m5.service.lazy_check_batch_expiry(data_dir: str, batch_id: str, *, now: str | None = None) -> dict",
+        "src.m5.service.lazy_expire_batches_for_query(data_dir: str, *, warehouse_id: str | None = None, batch_ids: list[str] | None = None, now: str | None = None) -> dict",
+        "src.m5.service.prepare_allocation_batches(data_dir: str, warehouse_id: str, sku_id: str, *, now: str | None = None) -> list[dict]",
+        "src.m5.service.pre_ship_expire_check(data_dir: str, batch_ids: list[str], *, now: str | None = None) -> dict",
+        "src.m5.service.expire_check(data_dir: str, actor_role: str, actor_id: str, actor_warehouse_id: str | None = None, warehouse_id: str | None = None, *, now: str | None = None) -> dict",
+        "src.m5.models.ServiceError"
+      ],
+      "endpoints": [
+        {
+          "id": "maintenance-expire-check",
+          "method": "POST",
+          "path": "/api/maintenance/expire-check",
+          "success_status": 200,
+          "error_statuses": [
+            400,
+            401,
+            403,
+            404
+          ],
+          "request": {
+            "model": "ExpireCheckRequest",
+            "fields": {
+              "warehouseId": {
+                "type": "string",
+                "required": false,
+                "description": "要执行过期检查的仓库 id。管理员省略时扫描全局；主管省略时默认其本仓；主管传入非本仓返回 404。"
+              }
+            }
+          },
+          "response": {
+            "model": "ExpireCheckResponse",
+            "fields": {
+              "expired": {
+                "type": "integer",
+                "required": true,
+                "description": "本次新标记为 expired 的批次数；重复调用为 0。"
+              },
+              "scanned": {
+                "type": "integer",
+                "required": true,
+                "description": "本次作用域内扫描的批次数。"
+              },
+              "warehouseId": {
+                "type": "string|null",
+                "required": true,
+                "description": "实际作用仓库 id；管理员全局扫描时为 null。"
+              },
+              "businessDate": {
+                "type": "string",
+                "required": true,
+                "description": "本次检查使用的业务日期，格式 YYYY-MM-DD。"
+              },
+              "markedBatchIds": {
+                "type": "array<string>",
+                "required": true,
+                "description": "本次新标记的批次 id 列表。"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "m6": {
+      "title": "「按批次盘点、录入与审批」方案与接口设计",
+      "files": [
+        "docs/design-m6.md"
+      ],
+      "public_api": [
+        "src.m6.service.ServiceError",
+        "src.m6.models.CountTask",
+        "src.m6.models.CountTaskItem",
+        "src.m6.models.BatchRelease",
+        "src.m6.models.CountTaskPage",
+        "src.m6.models.Batch",
+        "src.m6.models.StockLedgerEntry",
+        "src.m6.models.AuditLog",
+        "src.m6.service.resolve_actor(headers: dict, data_dir: str | None = None) -> dict",
+        "src.m6.service.create_count_task(actor: dict, payload: dict, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m6.service.list_count_tasks(actor: dict, page: int = 1, page_size: int = 20, status: str | None = None, warehouse_id: str | None = None, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m6.service.get_count_task(actor: dict, task_id: str, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m6.service.record_count(actor: dict, task_id: str, payload: dict, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m6.service.submit_count_task(actor: dict, task_id: str, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m6.service.approve_count_task(actor: dict, task_id: str, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.m6.service.reject_count_task(actor: dict, task_id: str, reason: str, data_dir: str | None = None, now: str | None = None) -> dict",
+        "src.api.m6.handle_request(method: str, path: str, headers: dict | None = None, body: dict | None = None, data_dir: str | None = None, now: str | None = None) -> tuple[int, dict]"
+      ],
+      "endpoints": [
+        {
+          "id": "count-tasks-create",
+          "method": "POST",
+          "path": "/api/count-tasks",
+          "success_status": 201,
+          "error_statuses": [
+            400,
+            401,
+            403,
+            404,
+            409
+          ],
+          "request": {
+            "headers": {
+              "Authorization": "Bearer <token>（必填）"
+            },
+            "body": {
+              "batchIds": {
+                "type": "array[string]",
+                "required": true,
+                "nonEmpty": true,
+                "description": "本仓待盘点批次 id；去重后按请求顺序快照"
+              },
+              "warehouseId": {
+                "type": "string",
+                "required": false,
+                "description": "可省略；省略时取主管所属仓库。传入且非本仓按越权对象处理 404"
+              }
+            }
+          },
+          "response": {
+            "status": 201,
+            "model": "CountTask",
+            "description": "返回创建后的盘点任务对象，status=counting；items 每项包含 batchId、snapshotQuantity、countedQuantity(null)、quantity、released(false)"
+          }
+        },
+        {
+          "id": "count-tasks-list",
+          "method": "GET",
+          "path": "/api/count-tasks",
+          "success_status": 200,
+          "error_statuses": [
+            401
+          ],
+          "request": {
+            "headers": {
+              "Authorization": "Bearer <token>（必填）"
+            },
+            "query": {
+              "page": {
+                "type": "integer",
+                "required": false,
+                "default": 1
+              },
+              "pageSize": {
+                "type": "integer",
+                "required": false,
+                "default": 20,
+                "maximum": 1000
+              },
+              "status": {
+                "type": "string",
+                "required": false,
+                "description": "counting/review/approved/rejected"
+              },
+              "warehouseId": {
+                "type": "string",
+                "required": false,
+                "description": "管理员可用；主管/仓管员强制按本仓过滤"
+              }
+            }
+          },
+          "response": {
+            "status": 200,
+            "model": "CountTaskPage",
+            "description": "{items:[CountTask], total, page, pageSize}；货主列表为空；不返回角色不可见数据"
+          }
+        },
+        {
+          "id": "count-tasks-get",
+          "method": "GET",
+          "path": "/api/count-tasks/{param}",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            404
+          ],
+          "request": {
+            "headers": {
+              "Authorization": "Bearer <token>（必填）"
+            },
+            "path": {
+              "param": {
+                "type": "string",
+                "required": true,
+                "description": "盘点任务 id"
+              }
+            }
+          },
+          "response": {
+            "status": 200,
+            "model": "CountTask",
+            "description": "返回盘点任务对象；终态任务可附带 releasedBatches:[BatchRelease]"
+          }
+        },
+        {
+          "id": "count-tasks-count",
+          "method": "POST",
+          "path": "/api/count-tasks/{param}/count",
+          "success_status": 200,
+          "error_statuses": [
+            400,
+            401,
+            403,
+            404,
+            409
+          ],
+          "request": {
+            "headers": {
+              "Authorization": "Bearer <token>（必填）"
+            },
+            "path": {
+              "param": {
+                "type": "string",
+                "required": true,
+                "description": "盘点任务 id"
+              }
+            },
+            "body": {
+              "batchId": {
+                "type": "string",
+                "required": false,
+                "description": "任务仅一个批次时可省略；多批次时必须指定且属于任务"
+              },
+              "countedQuantity": {
+                "type": "integer",
+                "required": true,
+                "minimum": 0,
+                "description": "实盘数量；counting 阶段可多次覆盖"
+              }
+            }
+          },
+          "response": {
+            "status": 200,
+            "model": "CountTask",
+            "description": "返回更新后的任务对象；对应 item.countedQuantity 更新"
+          }
+        },
+        {
+          "id": "count-tasks-submit",
+          "method": "POST",
+          "path": "/api/count-tasks/{param}/submit",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            403,
+            404,
+            409
+          ],
+          "request": {
+            "headers": {
+              "Authorization": "Bearer <token>（必填）"
+            },
+            "path": {
+              "param": {
+                "type": "string",
+                "required": true,
+                "description": "盘点任务 id"
+              }
+            },
+            "body": {
+              "description": "可为空对象或省略；忽略额外字段"
+            }
+          },
+          "response": {
+            "status": 200,
+            "model": "CountTask",
+            "description": "返回 status=review 的任务对象；所有批次必须已有 countedQuantity，否则 409 INVALID_STATE"
+          }
+        },
+        {
+          "id": "count-tasks-approve",
+          "method": "POST",
+          "path": "/api/count-tasks/{param}/approve",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            403,
+            404,
+            409
+          ],
+          "request": {
+            "headers": {
+              "Authorization": "Bearer <token>（必填）"
+            },
+            "path": {
+              "param": {
+                "type": "string",
+                "required": true,
+                "description": "盘点任务 id"
+              }
+            },
+            "body": {
+              "description": "可为空对象或省略；忽略额外字段"
+            }
+          },
+          "response": {
+            "status": 200,
+            "model": "CountTask",
+            "fields": {
+              "releasedBatches": {
+                "type": "array[BatchRelease]",
+                "items": {
+                  "batchId": "string",
+                  "quantity": "integer",
+                  "released": "boolean"
+                },
+                "description": "每个批次释放冻结；审批通过时 quantity 为更新后的批次数量"
+              }
+            },
+            "description": "任务 approved；批次 quantity=实盘，frozen=false，status 不因盘盈改为可用；有差异时写 COUNT_TASK 调整流水"
+          }
+        },
+        {
+          "id": "count-tasks-reject",
+          "method": "POST",
+          "path": "/api/count-tasks/{param}/reject",
+          "success_status": 200,
+          "error_statuses": [
+            400,
+            401,
+            403,
+            404,
+            409
+          ],
+          "request": {
+            "headers": {
+              "Authorization": "Bearer <token>（必填）"
+            },
+            "path": {
+              "param": {
+                "type": "string",
+                "required": true,
+                "description": "盘点任务 id"
+              }
+            },
+            "body": {
+              "reason": {
+                "type": "string",
+                "required": true,
+                "nonBlank": true,
+                "description": "驳回理由；空或全空白返回 400 VALIDATION_ERROR，状态仍 review"
+              }
+            }
+          },
+          "response": {
+            "status": 200,
+            "model": "CountTask",
+            "fields": {
+              "releasedBatches": {
+                "type": "array[BatchRelease]",
+                "items": {
+                  "batchId": "string",
+                  "quantity": "integer",
+                  "released": "boolean"
+                }
+              }
+            },
+            "description": "任务 rejected；批次 quantity 不变，frozen=false；不写调整流水"
+          }
+        }
+      ]
+    },
+    "m10": {
+      "title": "「本地 JSON 持久化与单进程并发安全」方案与接口设计",
+      "files": [
+        "docs/design-json.md"
+      ],
+      "public_api": [
+        "src.json.models.BatchRecord",
+        "src.json.models.LedgerEntry",
+        "src.json.models.JsonStoreData",
+        "src.json.models.AllocationResult",
+        "src.json.models.JsonStoreError",
+        "src.json.models.JsonValidationError",
+        "src.json.models.JsonIntegrityError",
+        "src.json.models.JsonStorageError",
+        "src.json.service.resolve_data_file(data_file: str | None = None) -> str",
+        "src.json.service.create_default_store(now: str | None = None) -> dict",
+        "src.json.service.ensure_store(data_file: str | None = None, now: str | None = None) -> dict",
+        "src.json.service.read_store(data_file: str | None = None) -> dict",
+        "src.json.service.write_store(data: dict, data_file: str | None = None) -> None",
+        "src.json.service.transaction(mutator: Callable[[dict], dict], data_file: str | None = None, now: str | None = None) -> dict",
+        "src.json.service.validate_store(data: dict) -> None",
+        "src.json.service.atomic_write_json(path: str, data: dict) -> None",
+        "src.json.service.read_json_file(path: str) -> dict",
+        "src.json.service.list_batches(data_file: str | None = None) -> list[dict]",
+        "src.api.json.success_response(data: dict, status: int = 200) -> tuple[int, dict]",
+        "src.api.json.error_response(code: str, message: str, status: int) -> tuple[int, dict]",
+        "src.api.json.parse_json_body(raw_body: bytes | str | None) -> dict"
+      ],
+      "endpoints": []
+    },
+    "m9": {
+      "title": "「四角色工作台前端 UI 与交互规范」方案与接口设计",
+      "files": [
+        "docs/design-m9.md"
+      ],
+      "public_api": [
+        "src.api.m9.render_workbench_html() -> str"
+      ],
+      "endpoints": []
+    },
+    "m1": {
+      "title": "「平台基础数据、账号与对象级隔离」方案与接口设计",
+      "files": [
+        "docs/design-m1.md"
+      ],
+      "public_api": [
+        "src.api.m1.handle_request(method: str, path: str, headers: dict[str, str] | None = None, body: dict[str, Any] | None = None, data_dir: str | None = None, now: str | None = None) -> tuple[int, dict[str, Any]]",
+        "src.m1.service.resolve_business_date(now: str | None = None) -> str",
+        "src.m1.service.ensure_seed_data(data_dir: str | None = None) -> dict[str, Any]",
+        "src.m1.service.create_session(username: str, password: str, data_dir: str | None = None, now: str | None = None) -> dict[str, Any]",
+        "src.m1.service.authenticate(token: str, data_dir: str | None = None, now: str | None = None) -> dict[str, Any]",
+        "src.m1.service.list_warehouses(token: str, page: int = 1, page_size: int = 20, data_dir: str | None = None) -> dict[str, Any]",
+        "src.m1.service.get_warehouse(token: str, warehouse_id: str, data_dir: str | None = None) -> dict[str, Any]",
+        "src.m1.service.create_warehouse(token: str, payload: dict[str, Any], data_dir: str | None = None, now: str | None = None) -> dict[str, Any]",
+        "src.m1.service.list_owners(token: str, page: int = 1, page_size: int = 20, data_dir: str | None = None) -> dict[str, Any]",
+        "src.m1.service.create_owner(token: str, payload: dict[str, Any], data_dir: str | None = None, now: str | None = None) -> dict[str, Any]",
+        "src.m1.service.list_skus(token: str, page: int = 1, page_size: int = 20, data_dir: str | None = None) -> dict[str, Any]",
+        "src.m1.service.create_sku(token: str, payload: dict[str, Any], data_dir: str | None = None, now: str | None = None) -> dict[str, Any]",
+        "src.m1.service.list_accounts(token: str, page: int = 1, page_size: int = 20, data_dir: str | None = None) -> dict[str, Any]",
+        "src.m1.service.create_account(token: str, payload: dict[str, Any], data_dir: str | None = None, now: str | None = None) -> dict[str, Any]",
+        "src.m1.models.M1Error",
+        "src.m1.models.ROLE_ADMIN",
+        "src.m1.models.ROLE_SUPERVISOR",
+        "src.m1.models.ROLE_KEEPER",
+        "src.m1.models.ROLE_OWNER",
+        "src.m1.models.DEFAULT_ADMIN_USERNAME",
+        "src.m1.models.DEFAULT_ADMIN_PASSWORD",
+        "src.m1.models.Warehouse",
+        "src.m1.models.Owner",
+        "src.m1.models.Sku",
+        "src.m1.models.Account",
+        "src.m1.models.AccountPublic",
+        "src.m1.models.Session",
+        "src.m1.models.SessionResponse",
+        "src.m1.models.PageResult",
+        "src.m1.models.ErrorResponse",
+        "src.m1.models.ShipResult",
+        "src.m1.models.HealthResponse"
+      ],
+      "endpoints": [
+        {
+          "id": "M1-HEALTH-GET",
+          "method": "GET",
+          "path": "/api/health",
+          "success_status": 200,
+          "error_statuses": [],
+          "request": {
+            "headers": "无鉴权要求"
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "status": "string"
+            }
+          }
+        },
+        {
+          "id": "M1-SESSION-CREATE",
+          "method": "POST",
+          "path": "/api/session",
+          "success_status": 200,
+          "error_statuses": [
+            400
+          ],
+          "request": {
+            "body": {
+              "username": "string, 必填",
+              "password": "string, 必填"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "token": "string",
+              "user": "AccountPublic"
+            }
+          }
+        },
+        {
+          "id": "M1-WAREHOUSE-LIST",
+          "method": "GET",
+          "path": "/api/warehouses",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            403
+          ],
+          "request": {
+            "headers": {
+              "Authorization": "Bearer <token>, 受保护接口"
+            },
+            "query": {
+              "page": "int, 可选, 默认 1",
+              "pageSize": "int, 可选, 默认 20, 最大 1000"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "items": "Warehouse[]",
+              "total": "int",
+              "page": "int",
+              "pageSize": "int"
+            }
+          }
+        },
+        {
+          "id": "M1-WAREHOUSE-CREATE",
+          "method": "POST",
+          "path": "/api/warehouses",
+          "success_status": 201,
+          "error_statuses": [
+            400,
+            401,
+            403
+          ],
+          "request": {
+            "headers": {
+              "Authorization": "Bearer <token>, 仅 admin"
+            },
+            "body": {
+              "code": "string, 必填, 唯一",
+              "name": "string, 必填",
+              "address": "string, 可选"
+            }
+          },
+          "response": {
+            "status": 201,
+            "body": "Warehouse"
+          }
+        },
+        {
+          "id": "M1-WAREHOUSE-GET",
+          "method": "GET",
+          "path": "/api/warehouses/{param}",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            404
+          ],
+          "request": {
+            "headers": {
+              "Authorization": "Bearer <token>, 受保护接口"
+            },
+            "path": {
+              "param": "string, 仓库 id"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": "Warehouse"
+          }
+        },
+        {
+          "id": "M1-OWNER-LIST",
+          "method": "GET",
+          "path": "/api/owners",
+          "success_status": 200,
+          "error_statuses": [
+            401
+          ],
+          "request": {
+            "headers": {
+              "Authorization": "Bearer <token>, 受保护接口"
+            },
+            "query": {
+              "page": "int, 可选, 默认 1",
+              "pageSize": "int, 可选, 默认 20, 最大 1000"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "items": "Owner[]",
+              "total": "int",
+              "page": "int",
+              "pageSize": "int"
+            }
+          }
+        },
+        {
+          "id": "M1-OWNER-CREATE",
+          "method": "POST",
+          "path": "/api/owners",
+          "success_status": 201,
+          "error_statuses": [
+            400,
+            401,
+            403
+          ],
+          "request": {
+            "headers": {
+              "Authorization": "Bearer <token>, 仅 admin"
+            },
+            "body": {
+              "name": "string, 必填",
+              "contact": "string, 可选"
+            }
+          },
+          "response": {
+            "status": 201,
+            "body": "Owner"
+          }
+        },
+        {
+          "id": "M1-SKU-LIST",
+          "method": "GET",
+          "path": "/api/skus",
+          "success_status": 200,
+          "error_statuses": [
+            401
+          ],
+          "request": {
+            "headers": {
+              "Authorization": "Bearer <token>, 受保护接口"
+            },
+            "query": {
+              "page": "int, 可选, 默认 1",
+              "pageSize": "int, 可选, 默认 20, 最大 1000"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "items": "Sku[]",
+              "total": "int",
+              "page": "int",
+              "pageSize": "int"
+            }
+          }
+        },
+        {
+          "id": "M1-SKU-CREATE",
+          "method": "POST",
+          "path": "/api/skus",
+          "success_status": 201,
+          "error_statuses": [
+            400,
+            401,
+            403
+          ],
+          "request": {
+            "headers": {
+              "Authorization": "Bearer <token>, 仅 admin"
+            },
+            "body": {
+              "skuCode": "string, 必填, 唯一",
+              "name": "string, 必填",
+              "unit": "string, 可选"
+            }
+          },
+          "response": {
+            "status": 201,
+            "body": "Sku"
+          }
+        },
+        {
+          "id": "M1-ACCOUNT-LIST",
+          "method": "GET",
+          "path": "/api/accounts",
+          "success_status": 200,
+          "error_statuses": [
+            401,
+            403
+          ],
+          "request": {
+            "headers": {
+              "Authorization": "Bearer <token>, 仅 admin"
+            },
+            "query": {
+              "page": "int, 可选, 默认 1",
+              "pageSize": "int, 可选, 默认 20, 最大 1000"
+            }
+          },
+          "response": {
+            "status": 200,
+            "body": {
+              "items": "AccountPublic[]",
+              "total": "int",
+              "page": "int",
+              "pageSize": "int"
+            }
+          }
+        },
+        {
+          "id": "M1-ACCOUNT-CREATE",
+          "method": "POST",
+          "path": "/api/accounts",
+          "success_status": 201,
+          "error_statuses": [
+            400,
+            401,
+            403
+          ],
+          "request": {
+            "headers": {
+              "Authorization": "Bearer <token>, 仅 admin"
+            },
+            "body": {
+              "username": "string, 必填, 唯一",
+              "password": "string, 必填",
+              "role": "string, 必填, 取值 admin|supervisor|keeper|owner",
+              "warehouseId": "string|null, role 为 supervisor 或 keeper 时必填且必须存在",
+              "ownerId": "string|null, role 为 owner 时必填且必须存在"
+            }
+          },
+          "response": {
+            "status": 201,
+            "body": "AccountPublic"
+          }
+        }
+      ]
+    }
+  }
+}

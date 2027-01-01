@@ -362,6 +362,17 @@ class TestApiGateTest(unittest.TestCase):
         problems = contract.api_test_problems(tree, "tests/test_x.py", api)
         self.assertEqual([], problems)
 
+    def test_boolean_literals_are_not_treated_as_http_status_codes(self):
+        # bool 是 int 的子类，但测试里的 `assert helper(...) is True`
+        # 是布尔断言，不是 HTTP 状态码期望；不能被状态码门禁误报。
+        true_expr = ast.parse("helper('/api/x') is True").body[0].value
+        false_expr = ast.parse("helper('/api/x') is False").body[0].value
+        self.assertEqual([], contract._api_compare_expected(true_expr))
+        self.assertEqual([], contract._api_compare_expected(false_expr))
+        # 同一容器里真正的状态码仍要保留。
+        mixed = ast.parse("status in (200, True, False)").body[0].value.comparators[0]
+        self.assertEqual([200], contract._api_compare_expected(mixed))
+
     def test_flags_wrong_status_for_unknown_path(self):
         problems = self._scope(
             "def test_bad(client):\n"

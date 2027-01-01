@@ -1,0 +1,26 @@
+[
+  {
+    "createdAt": "2026-12-31T12:40:48+00:00",
+    "expiryDate": "2030-12-31",
+    "id": "sku_1798720848821_d62827",
+    "name": "预置商品 1",
+    "skuCode": "SKU-1",
+    "unit": null
+  },
+  {
+    "createdAt": "2026-12-31T12:40:48+00:00",
+    "expiryDate": "2030-12-31",
+    "id": "sku_1798720848821_a7fd84",
+    "name": "预置商品 2",
+    "skuCode": "SKU-2",
+    "unit": null
+  },
+  {
+    "createdAt": "2026-12-31T12:40:48+00:00",
+    "expiryDate": "2030-12-31",
+    "id": "sku_1798720848821_6dccc7",
+    "name": "预置商品 3",
+    "skuCode": "SKU-3",
+    "unit": null
+  }
+]

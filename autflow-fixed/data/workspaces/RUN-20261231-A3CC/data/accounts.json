@@ -1,0 +1,65 @@
+[
+  {
+    "createdAt": "2026-12-31T12:40:48+00:00",
+    "id": "acc_1798720848817_615aaa",
+    "ownerId": null,
+    "passwordHash": "240be518fabd2724ddb6f04eeb1da5967448d7e831c08c8fa822809f74c720a9",
+    "role": "admin",
+    "username": "admin",
+    "warehouseId": null
+  },
+  {
+    "createdAt": "2026-12-31T12:40:48+00:00",
+    "id": "acc_1798720848822_9b1013",
+    "ownerId": null,
+    "passwordHash": "1c8b3a939e438b44507d10fe725bc34c206a0a9d0189be00e47300b4e8e6d6d9",
+    "role": "supervisor",
+    "username": "sup_a",
+    "warehouseId": "wh_1798720848818_e8f1b9"
+  },
+  {
+    "createdAt": "2026-12-31T12:40:48+00:00",
+    "id": "acc_1798720848822_673ff3",
+    "ownerId": null,
+    "passwordHash": "1c8b3a939e438b44507d10fe725bc34c206a0a9d0189be00e47300b4e8e6d6d9",
+    "role": "supervisor",
+    "username": "sup_b",
+    "warehouseId": "wh_1798720848818_8c4749"
+  },
+  {
+    "createdAt": "2026-12-31T12:40:48+00:00",
+    "id": "acc_1798720848822_20931b",
+    "ownerId": null,
+    "passwordHash": "3fef5c1bb564c29eb2f645042e37dbb360d322f66361148424f8b13258530c46",
+    "role": "keeper",
+    "username": "keeper_a",
+    "warehouseId": "wh_1798720848818_e8f1b9"
+  },
+  {
+    "createdAt": "2026-12-31T12:40:48+00:00",
+    "id": "acc_1798720848822_711a6b",
+    "ownerId": null,
+    "passwordHash": "3fef5c1bb564c29eb2f645042e37dbb360d322f66361148424f8b13258530c46",
+    "role": "keeper",
+    "username": "keeper_b",
+    "warehouseId": "wh_1798720848818_8c4749"
+  },
+  {
+    "createdAt": "2026-12-31T12:40:48+00:00",
+    "id": "acc_1798720848822_6ac4a9",
+    "ownerId": "own_1798720848819_de281b",
+    "passwordHash": "43a0d17178a9d26c9e0fe9a74b0b45e38d32f27aed887a008a54bf6e033bf7b9",
+    "role": "owner",
+    "username": "owner_a",
+    "warehouseId": null
+  },
+  {
+    "createdAt": "2026-12-31T12:40:48+00:00",
+    "id": "acc_1798720848822_57db00",
+    "ownerId": "own_1798720848819_5d22d1",
+    "passwordHash": "43a0d17178a9d26c9e0fe9a74b0b45e38d32f27aed887a008a54bf6e033bf7b9",
+    "role": "owner",
+    "username": "owner_b",
+    "warehouseId": null
+  }
+]
