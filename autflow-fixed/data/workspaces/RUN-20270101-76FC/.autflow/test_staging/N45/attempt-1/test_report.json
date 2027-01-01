@@ -1,0 +1,37 @@
+{
+  "summary": {
+    "passed": 0,
+    "failed": 0,
+    "skipped": 0,
+    "collect_errors": 1
+  },
+  "cases": [],
+  "coverage": [
+    {
+      "acceptance_id": "AC-1",
+      "status": "uncovered",
+      "case_id": ""
+    }
+  ],
+  "uncovered_acceptance": [
+    "AC-1"
+  ],
+  "manual_pending": [],
+  "error_code": "FAILED_TEST",
+  "failure_owner": "test",
+  "failure_signature": "test import outside module scope",
+  "output_tail": "ImportError: 测试导入了本模块之外的实现文件。只能依赖本模块声明的实现文件，不能借用其他模块的 API/路由。\ntests/test_m8_ac1.py 是模块 M8 的测试，但依赖了应用装配入口/静态首页（src.app）；该入口不属于本模块声明的实现文件，端到端根页面/服务入口测试应由集成任务覆盖，请改为只验证本模块声明的文件",
+  "test_repairable": true,
+  "execution": {
+    "kind": "unknown",
+    "runner": "",
+    "mock": false,
+    "demo": false,
+    "real_tests": false,
+    "runtime_verified": false,
+    "executed_cases": 0
+  },
+  "runtime_verified": false,
+  "mock": false,
+  "demo": false
+}

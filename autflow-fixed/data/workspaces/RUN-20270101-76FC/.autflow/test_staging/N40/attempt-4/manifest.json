@@ -1,0 +1,16 @@
+{
+  "node_id": "N40",
+  "task_id": "T36",
+  "acceptance": [
+    {
+      "id": "AC-1",
+      "text": "M7 模块的公开接口在独立测试中可完成核心行为（不启动应用服务）",
+      "source": "AC-M7-MOD"
+    }
+  ],
+  "files": [
+    "tests/test_m7.py",
+    "tests/test_m7_ac1.py"
+  ],
+  "created_at": 1798803105.3470047
+}

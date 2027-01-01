@@ -1,0 +1,145 @@
+{
+  "summary": {
+    "passed": 9,
+    "failed": 0,
+    "skipped": 0,
+    "collect_errors": 0
+  },
+  "cases": [
+    {
+      "id": "tests.test_m8_ac1::test_ac1_agent_labels_present",
+      "case_id": "test_ac1_agent_labels_present",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m8_ac1::test_ac1_case",
+      "case_id": "test_ac1_case",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m8_ac1::test_ac1_employee_labels_present",
+      "case_id": "test_ac1_employee_labels_present",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m8_ac1::test_ac1_platform_admin_labels_present",
+      "case_id": "test_ac1_platform_admin_labels_present",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m8_ac1::test_ac1_style_css_delivered",
+      "case_id": "test_ac1_style_css_delivered",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m8_ac1::test_ac1_tenant_admin_labels_present",
+      "case_id": "test_ac1_tenant_admin_labels_present",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m8_ac1::test_ac1_view_js_delivered",
+      "case_id": "test_ac1_view_js_delivered",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m8_ac1::test_ac1_view_source_declares_four_roles",
+      "case_id": "test_ac1_view_source_declares_four_roles",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m8_ac1::test_ac1_workspace_modules_are_isolated",
+      "case_id": "test_ac1_workspace_modules_are_isolated",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    }
+  ],
+  "coverage": [
+    {
+      "acceptance_id": "AC-1",
+      "status": "covered",
+      "case_id": "test_ac1_agent_labels_present"
+    }
+  ],
+  "uncovered_acceptance": [],
+  "manual_pending": [],
+  "command": "'C:\\Users\\XieZiyi\\Desktop\\rj-Teamwork-master\\rj-Teamwork-master\\autflow-fixed\\data\\workspaces\\RUN-20270101-76FC\\.venv\\Scripts\\python.exe' -m pytest -q -rA '--junitxml=C:\\Users\\XieZiyi\\Desktop\\rj-Teamwork-master\\rj-Teamwork-master\\autflow-fixed\\data\\workspaces\\RUN-20270101-76FC\\.autflow\\test_exec\\exec-am7d0uk3\\.autflow\\junit-N47.xml' tests/test_m8_ac1.py::test_ac1_agent_labels_present tests/test_m8_ac1.py::test_ac1_case tests/test_m8_ac1.py::test_ac1_employee_labels_present tests/test_m8_ac1.py::test_ac1_platform_admin_labels_present tests/test_m8_ac1.py::test_ac1_style_css_delivered tests/test_m8_ac1.py::test_ac1_tenant_admin_labels_present tests/test_m8_ac1.py::test_ac1_view_js_delivered tests/test_m8_ac1.py::test_ac1_view_source_declares_four_roles tests/test_m8_ac1.py::test_ac1_workspace_modules_are_isolated",
+  "exit_code": 0,
+  "duration_ms": 727,
+  "timeout": 60,
+  "runner": "pytest",
+  "env": {
+    "venv": "C:\\Users\\XieZiyi\\Desktop\\rj-Teamwork-master\\rj-Teamwork-master\\autflow-fixed\\data\\workspaces\\RUN-20270101-76FC\\.venv\\Scripts\\python.exe",
+    "created": false,
+    "installed": [],
+    "requirements": "",
+    "template": "C:\\Users\\XieZiyi\\.autflow-venv\\3.13"
+  },
+  "selected_tests": [
+    "tests/test_m8_ac1.py::test_ac1_agent_labels_present",
+    "tests/test_m8_ac1.py::test_ac1_case",
+    "tests/test_m8_ac1.py::test_ac1_employee_labels_present",
+    "tests/test_m8_ac1.py::test_ac1_platform_admin_labels_present",
+    "tests/test_m8_ac1.py::test_ac1_style_css_delivered",
+    "tests/test_m8_ac1.py::test_ac1_tenant_admin_labels_present",
+    "tests/test_m8_ac1.py::test_ac1_view_js_delivered",
+    "tests/test_m8_ac1.py::test_ac1_view_source_declares_four_roles",
+    "tests/test_m8_ac1.py::test_ac1_workspace_modules_are_isolated"
+  ],
+  "output_tail": ".........                                                                [100%]\n=================================== PASSES ====================================\n=========================== short test summary info ===========================\nPASSED tests/test_m8_ac1.py::test_ac1_agent_labels_present\nPASSED tests/test_m8_ac1.py::test_ac1_case\nPASSED tests/test_m8_ac1.py::test_ac1_employee_labels_present\nPASSED tests/test_m8_ac1.py::test_ac1_platform_admin_labels_present\nPASSED tests/test_m8_ac1.py::test_ac1_style_css_delivered\nPASSED tests/test_m8_ac1.py::test_ac1_tenant_admin_labels_present\nPASSED tests/test_m8_ac1.py::test_ac1_view_js_delivered\nPASSED tests/test_m8_ac1.py::test_ac1_view_source_declares_four_roles\nPASSED tests/test_m8_ac1.py::test_ac1_workspace_modules_are_isolated\n9 passed in 0.15s",
+  "execution": {
+    "kind": "real",
+    "runner": "pytest",
+    "mock": false,
+    "demo": false,
+    "real_tests": true,
+    "runtime_verified": true,
+    "executed_cases": 9
+  },
+  "runtime_verified": true,
+  "mock": false,
+  "demo": false
+}

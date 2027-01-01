@@ -1,0 +1,34 @@
+{
+  "_default": {
+    "work_hours": {
+      "weekdays": [1, 2, 3, 4, 5],
+      "start": "09:00",
+      "end": "18:00",
+      "timezone": "UTC"
+    },
+    "holidays": [],
+    "policies": {
+      "P1": {
+        "priority": "P1",
+        "first_response_minutes": 30,
+        "resolution_minutes": 240
+      },
+      "P2": {
+        "priority": "P2",
+        "first_response_minutes": 60,
+        "resolution_minutes": 480
+      },
+      "P3": {
+        "priority": "P3",
+        "first_response_minutes": 120,
+        "resolution_minutes": 1440
+      },
+      "P4": {
+        "priority": "P4",
+        "first_response_minutes": 240,
+        "resolution_minutes": 2880
+      }
+    },
+    "alerts": []
+  }
+}

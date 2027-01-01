@@ -1,0 +1,15 @@
+{
+  "node_id": "N31",
+  "task_id": "T27",
+  "acceptance": [
+    {
+      "id": "AC-1",
+      "text": "M5 模块的公开接口在独立测试中可完成核心行为（不启动应用服务）",
+      "source": "AC-M5-MOD"
+    }
+  ],
+  "files": [
+    "tests/test_sla_ac1.py"
+  ],
+  "created_at": 1798802855.6276426
+}

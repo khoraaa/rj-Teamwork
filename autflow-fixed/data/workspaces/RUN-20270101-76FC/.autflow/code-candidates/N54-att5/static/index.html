@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>多租户工单与 SLA 管理平台</title>
+<link rel="stylesheet" href="/static/style.css">
+<style>
+body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;background:#f4f6f9;color:#1f2933}
+header{display:flex;align-items:center;gap:16px;padding:12px 24px;background:#1f3a5f;color:#fff}
+header h1{font-size:18px;margin:0}
+main{max-width:900px;margin:0 auto;padding:24px}
+.card{background:#fff;border-radius:8px;padding:20px;margin-bottom:16px;box-shadow:0 1px 3px rgba(15,23,42,.08)}
+label{display:block;font-size:13px;margin:10px 0 4px;color:#374151}
+input,select,textarea{width:100%;box-sizing:border-box;padding:8px;border:1px solid #cbd2dd;border-radius:6px;font-size:14px}
+button{margin-top:14px;cursor:pointer;border:0;border-radius:6px;padding:9px 16px;background:#2563eb;color:#fff;font-size:14px}
+.msg{margin-top:12px;font-size:13px;color:#b91c1c;white-space:pre-wrap}
+.muted{color:#6b7280;font-size:13px}
+.hidden{display:none}
+</style>
+</head>
+<body>
+<header><h1>多租户工单与 SLA 管理平台</h1></header>
+<main>
+  <div class="card" id="loginCard">
+    <h2>登录</h2>
+    <p class="muted">使用租户 ID、用户名与密码登录，系统会写入 session_id Cookie。</p>
+    <form id="loginForm">
+      <label for="tenant_id">租户 ID</label>
+      <input id="tenant_id" name="tenant_id" type="text" required placeholder="例如 tenant-a">
+      <label for="username">用户名</label>
+      <input id="username" name="username" type="text" required placeholder="alice">
+      <label for="password">密码</label>
+      <input id="password" name="password" type="password" required placeholder="Passw0rd!">
+      <button type="submit">登录</button>
+    </form>
+    <div class="msg" id="loginMsg"></div>
+  </div>
+
+  <div class="card hidden" id="workbench">
+    <h2 id="wbTitle">工作台</h2>
+    <p class="muted" id="whoami"></p>
+    <form id="ticketForm">
+      <h3>新建工单</h3>
+      <label for="t_title">标题 title</label>
+      <input id="t_title" type="text" required value="printer-down">
+      <label for="t_desc">描述 description</label>
+      <textarea id="t_desc" rows="3" required>无法打印</textarea>
+      <label for="t_priority">优先级 priority</label>
+      <select id="t_priority">
+        <option value="P1">P1</option>
+        <option value="P2">P2</option>
+        <option value="P3" selected>P3</option>
+        <option value="P4">P4</option>
+      </select>
+      <button type="submit">提交工单</button>
+    </form>
+    <div class="msg" id="ticketMsg"></div>
+  </div>
+</main>
+<script>
+const ROLE_HOME = {
+  employee: '/app/employee',
+  agent: '/app/agent',
+  tenant_admin: '/app/tenant-admin',
+  platform_admin: '/app/platform-admin'
+};
+
+async function call(path, options) {
+  const res = await fetch(path, Object.assign({
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' }
+  }, options || {}));
+  let data = null;
+  try { data = await res.json(); } catch (e) { data = null; }
+  if (!res.ok) {
+    const code = data && data.error ? data.error.code : String(res.status);
+    throw new Error(code + ' (HTTP ' + res.status + ')');
+  }
+  return data;
+}
+
+document.getElementById('loginForm').addEventListener('submit', async function (ev) {
+  ev.preventDefault();
+  const msg = document.getElementById('loginMsg');
+  msg.textContent = '';
+  const payload = {
+    tenant_id: document.getElementById('tenant_id').value.trim(),
+    username: document.getElementById('username').value.trim(),
+    password: document.getElementById('password').value
+  };
+  try {
+    const me = await call('/api/auth/login', { method: 'POST', body: JSON.stringify(payload) });
+    const role = me && me.role ? me.role : (me && me.user ? me.user.role : 'employee');
+    document.getElementById('loginCard').classList.add('hidden');
+    document.getElementById('workbench').classList.remove('hidden');
+    document.getElementById('whoami').textContent =
+      '当前用户：' + (payload.username || '') + ' / 角色：' + role + ' / 租户：' + (payload.tenant_id || '');
+    const home = ROLE_HOME[role];
+    if (home) {
+      const link = document.createElement('p');
+      link.innerHTML = '<a href="' + home + '">进入 ' + role + ' 工作台</a>';
+      document.getElementById('workbench').appendChild(link);
+    }
+  } catch (err) {
+    msg.textContent = '登录失败：' + err.message;
+  }
+});
+
+document.getElementById('ticketForm').addEventListener('submit', async function (ev) {
+  ev.preventDefault();
+  const msg = document.getElementById('ticketMsg');
+  msg.textContent = '';
+  const payload = {
+    title: document.getElementById('t_title').value.trim(),
+    description: document.getElementById('t_desc').value.trim(),
+    priority: document.getElementById('t_priority').value
+  };
+  try {
+    const ticket = await call('/api/tickets', { method: 'POST', body: JSON.stringify(payload) });
+    msg.style.color = '#15803d';
+    msg.textContent = '已创建工单 ' + ticket.id + '，首次响应期限 ' + ticket.first_response_due_at +
+      '，解决期限 ' + ticket.resolution_due_at;
+  } catch (err) {
+    msg.style.color = '#b91c1c';
+    msg.textContent = '创建失败：' + err.message;
+  }
+});
+
+(async function autoDetect() {
+  try {
+    const me = await call('/api/auth/me');
+    if (me && me.role) {
+      document.getElementById('loginCard').classList.add('hidden');
+      document.getElementById('workbench').classList.remove('hidden');
+      document.getElementById('whoami').textContent = '当前用户：' + (me.username || me.id) + ' / 角色：' + me.role;
+    }
+  } catch (e) { /* not logged in: keep login form */ }
+})();
+</script>
+</body>
+</html>

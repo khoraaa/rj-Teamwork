@@ -1,0 +1,252 @@
+{
+  "summary": {
+    "passed": 4,
+    "failed": 0,
+    "skipped": 0,
+    "collect_errors": 0
+  },
+  "cases": [
+    {
+      "id": "tests.test_m4_ac1::test_ac1_case",
+      "case_id": "test_ac1_case",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m4_ac1::test_ac1_employee_cannot_resolve_via_service",
+      "case_id": "test_ac1_employee_cannot_resolve_via_service",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m4_ac1::test_ac1_internal_comment_hidden_from_employee",
+      "case_id": "test_ac1_internal_comment_hidden_from_employee",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m4_ac1::test_ac1_missing_ticket_raises_service_error",
+      "case_id": "test_ac1_missing_ticket_raises_service_error",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    }
+  ],
+  "coverage": [
+    {
+      "acceptance_id": "AC-1",
+      "status": "covered",
+      "case_id": "test_ac1_case"
+    }
+  ],
+  "uncovered_acceptance": [],
+  "manual_pending": [],
+  "command": "'C:\\Users\\XieZiyi\\Desktop\\rj-Teamwork-master\\rj-Teamwork-master\\autflow-fixed\\data\\workspaces\\RUN-20270101-76FC\\.venv\\Scripts\\python.exe' -m pytest -q -rA '--junitxml=C:\\Users\\XieZiyi\\Desktop\\rj-Teamwork-master\\rj-Teamwork-master\\autflow-fixed\\data\\workspaces\\RUN-20270101-76FC\\.autflow\\test_exec\\exec-9mvv6sz9\\.autflow\\junit-N28.xml' tests/test_m4_ac1.py::test_ac1_case tests/test_m4_ac1.py::test_ac1_employee_cannot_resolve_via_service tests/test_m4_ac1.py::test_ac1_internal_comment_hidden_from_employee tests/test_m4_ac1.py::test_ac1_missing_ticket_raises_service_error",
+  "exit_code": 0,
+  "duration_ms": 776,
+  "timeout": 60,
+  "runner": "pytest",
+  "env": {
+    "venv": "C:\\Users\\XieZiyi\\Desktop\\rj-Teamwork-master\\rj-Teamwork-master\\autflow-fixed\\data\\workspaces\\RUN-20270101-76FC\\.venv\\Scripts\\python.exe",
+    "created": true,
+    "installed": [],
+    "requirements": "",
+    "template": "C:\\Users\\XieZiyi\\.autflow-venv\\3.13"
+  },
+  "selected_tests": [
+    "tests/test_m4_ac1.py::test_ac1_case",
+    "tests/test_m4_ac1.py::test_ac1_employee_cannot_resolve_via_service",
+    "tests/test_m4_ac1.py::test_ac1_internal_comment_hidden_from_employee",
+    "tests/test_m4_ac1.py::test_ac1_missing_ticket_raises_service_error"
+  ],
+  "output_tail": "....                                                                     [100%]\n=================================== PASSES ====================================\n=========================== short test summary info ===========================\nPASSED tests/test_m4_ac1.py::test_ac1_case\nPASSED tests/test_m4_ac1.py::test_ac1_employee_cannot_resolve_via_service\nPASSED tests/test_m4_ac1.py::test_ac1_internal_comment_hidden_from_employee\nPASSED tests/test_m4_ac1.py::test_ac1_missing_ticket_raises_service_error\n4 passed in 0.19s",
+  "execution": {
+    "kind": "real",
+    "runner": "pytest",
+    "mock": false,
+    "demo": false,
+    "real_tests": true,
+    "runtime_verified": true,
+    "executed_cases": 4
+  },
+  "runtime_verified": true,
+  "mock": false,
+  "demo": false,
+  "candidate": {
+    "id": "N27-att2",
+    "kind": "workspace-snapshot",
+    "root": ".autflow/code-candidates/N27-att2",
+    "root_abs": "C:\\Users\\XieZiyi\\Desktop\\rj-Teamwork-master\\rj-Teamwork-master\\autflow-fixed\\data\\workspaces\\RUN-20270101-76FC\\.autflow\\code-candidates\\N27-att2",
+    "files": [
+      {
+        "path": ".pytest_cache/.gitignore",
+        "hash": "3ed731b65d06150c138e2dadb0be0697550888a6b47eb8c45ecc9adba8b8e9bd",
+        "bytes": 37
+      },
+      {
+        "path": ".pytest_cache/CACHEDIR.TAG",
+        "hash": "37dc88ef9a0abeddbe81053a6dd8fdfb13afb613045ea1eb4a5c815a74a3bde4",
+        "bytes": 191
+      },
+      {
+        "path": ".pytest_cache/README.md",
+        "hash": "73fd6fccdd802c419a6b2d983d6c3173b7da97558ac4b589edec2dfe443db9ad",
+        "bytes": 302
+      },
+      {
+        "path": ".pytest_cache/v/cache/lastfailed",
+        "hash": "e27424eba619238138b8d440d2fb096b12e61afcfaa06ad5c04f3e7ea0e3661a",
+        "bytes": 36
+      },
+      {
+        "path": ".pytest_cache/v/cache/nodeids",
+        "hash": "cbb5b88c8ede9873ab550b7b8e55c12d3e456827c7d088eb2c401cf0842f3dd2",
+        "bytes": 963
+      },
+      {
+        "path": "data/sla.json",
+        "hash": "603a1fb6968a265777fcd6abe332566a6c30e6387f734c3c309e068f9214f15f",
+        "bytes": 705
+      },
+      {
+        "path": "data/tickets.json",
+        "hash": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "bytes": 3
+      },
+      {
+        "path": "docs/design-json.md",
+        "hash": "1080f48d7b4bcfad6df6ed6eddc89ac31d4329e813263d6c21853decbb03c928",
+        "bytes": 10643
+      },
+      {
+        "path": "docs/design-m1.md",
+        "hash": "1ab2b5ca22b525ec844fe5116d66c30f595f8be266191c8398fd477cdc82cb34",
+        "bytes": 11151
+      },
+      {
+        "path": "docs/design-m2.md",
+        "hash": "a9fc4f34d5fdde9b5009b74983de118ed581072a98f623ceebbb2dabd91dc8ad",
+        "bytes": 8200
+      },
+      {
+        "path": "docs/design-m3.md",
+        "hash": "4507bea2397e6bb8ff4b7c18f644ae3b9161da7d2f02aca4c3b92aaed5ee97b6",
+        "bytes": 13006
+      },
+      {
+        "path": "docs/design-m4.md",
+        "hash": "7fd7e68e2b9bb4ab8e46b2a6b3fc933476cfe3d4f42e6f176d0d50ea221ce3c3",
+        "bytes": 9434
+      },
+      {
+        "path": "docs/design-m6.md",
+        "hash": "525ef636859d9079dd4a823ae0ca0a51146312e8888f9982af25bf2f03ecda93",
+        "bytes": 15770
+      },
+      {
+        "path": "docs/design-m8.md",
+        "hash": "efbc5dc301b94ab3f7c923325b6e1e8d0295adadf9a8ee6377fe5889209a31ef",
+        "bytes": 19772
+      },
+      {
+        "path": "docs/design-sla.md",
+        "hash": "6b04086f7f33e9e3784c2e5edcc59268076cc19057d345153734c2a828c0f619",
+        "bytes": 11314
+      },
+      {
+        "path": "src/__init__.py",
+        "hash": "a6aa843baf18084e7207c94538ac1fe61811bf55b6ea67ea55c96473fdf90739",
+        "bytes": 626
+      },
+      {
+        "path": "src/m2/__init__.py",
+        "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      {
+        "path": "src/m2/models.py",
+        "hash": "44b29db6d224522dfdba8269de7f70d6a6b5e42d8a72fc0e3fd623ab7988a4c7",
+        "bytes": 10680
+      },
+      {
+        "path": "src/m2/service.py",
+        "hash": "aaa5a58f32c0c11e83467907e2b5273a8a076c8177a9d236d355adce6e4d7884",
+        "bytes": 16463
+      },
+      {
+        "path": "src/m3/models.py",
+        "hash": "56119da0e6c5c2b466bca27a0cdab41f6730bc902f66cc42cb6908326241414a",
+        "bytes": 11344
+      },
+      {
+        "path": "src/m3/service.py",
+        "hash": "2bf9dc2ca0904dd8ac8b30b86a02533591bd43102c14f69c9f20aed3c2ce3198",
+        "bytes": 18271
+      },
+      {
+        "path": "src/m4/__init__.py",
+        "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      {
+        "path": "src/m4/models.py",
+        "hash": "e1c313fc6087d6972e623f15397c37b22b424277944ff738edd1a0f4035dfb78",
+        "bytes": 13032
+      },
+      {
+        "path": "src/m4/service.py",
+        "hash": "9b9519965f75c9611c1a5022e24f8e9b7bf46be99864c6bd8c45262e8dc0f6cc",
+        "bytes": 13569
+      },
+      {
+        "path": "tests/__init__.py",
+        "hash": "00b224c60ab01db2c970df5a6074e04194728ae679f4acf07f6e1c7460c028f4",
+        "bytes": 174
+      },
+      {
+        "path": "tests/test_m2_ac1.py",
+        "hash": "42b9bc49f99a430567f59c09aff1c488ce479aeed0af384b483b861bd673631f",
+        "bytes": 5945
+      },
+      {
+        "path": "tests/test_m3_ac1.py",
+        "hash": "528d5106bd08d88811287d5816faf9e2db51f878f4cd522d1ffa940744a10338",
+        "bytes": 7480
+      },
+      {
+        "path": "tests/test_m4_ac1.py",
+        "hash": "ae2c43239d7f2cd58605fdcfa72c25514095d9471fddb7e9ba3250eb5cc3cb78",
+        "bytes": 7345
+      },
+      {
+        "path": "tests/test_smoke.py",
+        "hash": "fa5684356efcece7f7444d1d320f412b0bae564d833d6aefca700a7281b4f7b1",
+        "bytes": 1452
+      }
+    ],
+    "file_count": 29,
+    "hash": "4bf9b2dd59b0fb521cba9b9d3173edad6ca413ac9d90232876883d6511cd09a1",
+    "created_at": 1798802848.9547188,
+    "node_id": "N27",
+    "node_name": "T23 「评论、首次响应与客户可见性」功能实现",
+    "task_id": "T23",
+    "task_kind": "implementation",
+    "executor": "tool",
+    "mode": "llm"
+  }
+}

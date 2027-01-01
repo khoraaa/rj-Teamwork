@@ -1,0 +1,670 @@
+{
+  "summary": {
+    "passed": 27,
+    "failed": 0,
+    "skipped": 0,
+    "collect_errors": 0
+  },
+  "cases": [
+    {
+      "id": "tests.test_m1::test_ac1_api_create_tenant_as_tenant_admin_returns_403",
+      "case_id": "test_ac1_api_create_tenant_as_tenant_admin_returns_403",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_api_login_returns_200_and_session_cookie",
+      "case_id": "test_ac1_api_login_returns_200_and_session_cookie",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_api_login_wrong_password_returns_401",
+      "case_id": "test_ac1_api_login_wrong_password_returns_401",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_api_me_with_cookie_returns_200",
+      "case_id": "test_ac1_api_me_with_cookie_returns_200",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_api_me_without_cookie_returns_401",
+      "case_id": "test_ac1_api_me_without_cookie_returns_401",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_create_platform_user_default_role",
+      "case_id": "test_ac1_create_platform_user_default_role",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_create_tenant_requires_platform_admin",
+      "case_id": "test_ac1_create_tenant_requires_platform_admin",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_create_tenant_returns_summary",
+      "case_id": "test_ac1_create_tenant_returns_summary",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_create_tenant_user_default_role_is_employee",
+      "case_id": "test_ac1_create_tenant_user_default_role_is_employee",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_create_tenant_user_rejects_unknown_role",
+      "case_id": "test_ac1_create_tenant_user_rejects_unknown_role",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_list_platform_users_contains_created_user",
+      "case_id": "test_ac1_list_platform_users_contains_created_user",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_list_tenant_users_returns_items",
+      "case_id": "test_ac1_list_tenant_users_returns_items",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_list_tenants_requires_platform_admin",
+      "case_id": "test_ac1_list_tenants_requires_platform_admin",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_list_tenants_returns_items_with_summary_fields",
+      "case_id": "test_ac1_list_tenants_returns_items_with_summary_fields",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_login_unknown_tenant_is_rejected",
+      "case_id": "test_ac1_login_unknown_tenant_is_rejected",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_login_unknown_username_is_rejected",
+      "case_id": "test_ac1_login_unknown_username_is_rejected",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_login_wrong_password_is_rejected",
+      "case_id": "test_ac1_login_wrong_password_is_rejected",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_resolve_actor_carries_role",
+      "case_id": "test_ac1_resolve_actor_carries_role",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_resolve_actor_keeps_tenant_and_identity",
+      "case_id": "test_ac1_resolve_actor_keeps_tenant_and_identity",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_resolve_actor_rejects_empty_session",
+      "case_id": "test_ac1_resolve_actor_rejects_empty_session",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_resolve_actor_rejects_unknown_session",
+      "case_id": "test_ac1_resolve_actor_rejects_unknown_session",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_same_username_logs_in_independently_per_tenant",
+      "case_id": "test_ac1_same_username_logs_in_independently_per_tenant",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_tenant_admin_cannot_create_platform_user",
+      "case_id": "test_ac1_tenant_admin_cannot_create_platform_user",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_tenant_admin_cannot_create_tenant",
+      "case_id": "test_ac1_tenant_admin_cannot_create_tenant",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_tenant_admin_cannot_create_user_in_other_tenant",
+      "case_id": "test_ac1_tenant_admin_cannot_create_user_in_other_tenant",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_tenant_admin_cannot_list_other_tenant_users",
+      "case_id": "test_ac1_tenant_admin_cannot_list_other_tenant_users",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_tenant_passwords_are_isolated",
+      "case_id": "test_ac1_tenant_passwords_are_isolated",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    }
+  ],
+  "coverage": [
+    {
+      "acceptance_id": "AC-1",
+      "status": "covered",
+      "case_id": "test_ac1_api_create_tenant_as_tenant_admin_returns_403"
+    }
+  ],
+  "uncovered_acceptance": [],
+  "manual_pending": [],
+  "command": "'C:\\Users\\XieZiyi\\Desktop\\rj-Teamwork-master\\rj-Teamwork-master\\autflow-fixed\\data\\workspaces\\RUN-20270101-76FC\\.venv\\Scripts\\python.exe' -m pytest -q -rA '--junitxml=C:\\Users\\XieZiyi\\Desktop\\rj-Teamwork-master\\rj-Teamwork-master\\autflow-fixed\\data\\workspaces\\RUN-20270101-76FC\\.autflow\\test_exec\\exec-8nn96j89\\.autflow\\junit-N11.xml' tests/test_m1.py::test_ac1_api_create_tenant_as_tenant_admin_returns_403 tests/test_m1.py::test_ac1_api_login_returns_200_and_session_cookie tests/test_m1.py::test_ac1_api_login_wrong_password_returns_401 tests/test_m1.py::test_ac1_api_me_with_cookie_returns_200 tests/test_m1.py::test_ac1_api_me_without_cookie_returns_401 tests/test_m1.py::test_ac1_create_platform_user_default_role tests/test_m1.py::test_ac1_create_tenant_requires_platform_admin tests/test_m1.py::test_ac1_create_tenant_returns_summary tests/test_m1.py::test_ac1_create_tenant_user_default_role_is_employee tests/test_m1.py::test_ac1_create_tenant_user_rejects_unknown_role tests/test_m1.py::test_ac1_list_platform_users_contains_created_user tests/test_m1.py::test_ac1_list_tenant_users_returns_items tests/test_m1.py::test_ac1_list_tenants_requires_platform_admin tests/test_m1.py::test_ac1_list_tenants_returns_items_with_summary_fields tests/test_m1.py::test_ac1_login_unknown_tenant_is_rejected tests/test_m1.py::test_ac1_login_unknown_username_is_rejected tests/test_m1.py::test_ac1_login_wrong_password_is_rejected tests/test_m1.py::test_ac1_resolve_actor_carries_role tests/test_m1.py::test_ac1_resolve_actor_keeps_tenant_and_identity tests/test_m1.py::test_ac1_resolve_actor_rejects_empty_session tests/test_m1.py::test_ac1_resolve_actor_rejects_unknown_session tests/test_m1.py::test_ac1_same_username_logs_in_independently_per_tenant tests/test_m1.py::test_ac1_tenant_admin_cannot_create_platform_user tests/test_m1.py::test_ac1_tenant_admin_cannot_create_tenant tests/test_m1.py::test_ac1_tenant_admin_cannot_create_user_in_other_tenant tests/test_m1.py::test_ac1_tenant_admin_cannot_list_other_tenant_users tests/test_m1.py::test_ac1_tenant_passwords_are_isolated",
+  "exit_code": 0,
+  "duration_ms": 4612,
+  "timeout": 60,
+  "runner": "pytest",
+  "env": {
+    "venv": "C:\\Users\\XieZiyi\\Desktop\\rj-Teamwork-master\\rj-Teamwork-master\\autflow-fixed\\data\\workspaces\\RUN-20270101-76FC\\.venv\\Scripts\\python.exe",
+    "created": false,
+    "installed": [],
+    "requirements": "",
+    "template": "C:\\Users\\XieZiyi\\.autflow-venv\\3.13"
+  },
+  "selected_tests": [
+    "tests/test_m1.py::test_ac1_api_create_tenant_as_tenant_admin_returns_403",
+    "tests/test_m1.py::test_ac1_api_login_returns_200_and_session_cookie",
+    "tests/test_m1.py::test_ac1_api_login_wrong_password_returns_401",
+    "tests/test_m1.py::test_ac1_api_me_with_cookie_returns_200",
+    "tests/test_m1.py::test_ac1_api_me_without_cookie_returns_401",
+    "tests/test_m1.py::test_ac1_create_platform_user_default_role",
+    "tests/test_m1.py::test_ac1_create_tenant_requires_platform_admin",
+    "tests/test_m1.py::test_ac1_create_tenant_returns_summary",
+    "tests/test_m1.py::test_ac1_create_tenant_user_default_role_is_employee",
+    "tests/test_m1.py::test_ac1_create_tenant_user_rejects_unknown_role",
+    "tests/test_m1.py::test_ac1_list_platform_users_contains_created_user",
+    "tests/test_m1.py::test_ac1_list_tenant_users_returns_items",
+    "tests/test_m1.py::test_ac1_list_tenants_requires_platform_admin",
+    "tests/test_m1.py::test_ac1_list_tenants_returns_items_with_summary_fields",
+    "tests/test_m1.py::test_ac1_login_unknown_tenant_is_rejected",
+    "tests/test_m1.py::test_ac1_login_unknown_username_is_rejected",
+    "tests/test_m1.py::test_ac1_login_wrong_password_is_rejected",
+    "tests/test_m1.py::test_ac1_resolve_actor_carries_role",
+    "tests/test_m1.py::test_ac1_resolve_actor_keeps_tenant_and_identity",
+    "tests/test_m1.py::test_ac1_resolve_actor_rejects_empty_session",
+    "tests/test_m1.py::test_ac1_resolve_actor_rejects_unknown_session",
+    "tests/test_m1.py::test_ac1_same_username_logs_in_independently_per_tenant",
+    "tests/test_m1.py::test_ac1_tenant_admin_cannot_create_platform_user",
+    "tests/test_m1.py::test_ac1_tenant_admin_cannot_create_tenant",
+    "tests/test_m1.py::test_ac1_tenant_admin_cannot_create_user_in_other_tenant",
+    "tests/test_m1.py::test_ac1_tenant_admin_cannot_list_other_tenant_users",
+    "tests/test_m1.py::test_ac1_tenant_passwords_are_isolated"
+  ],
+  "output_tail": "...........................                                              [100%]\n=================================== PASSES ====================================\n=========================== short test summary info ===========================\nPASSED tests/test_m1.py::test_ac1_api_create_tenant_as_tenant_admin_returns_403\nPASSED tests/test_m1.py::test_ac1_api_login_returns_200_and_session_cookie\nPASSED tests/test_m1.py::test_ac1_api_login_wrong_password_returns_401\nPASSED tests/test_m1.py::test_ac1_api_me_with_cookie_returns_200\nPASSED tests/test_m1.py::test_ac1_api_me_without_cookie_returns_401\nPASSED tests/test_m1.py::test_ac1_create_platform_user_default_role\nPASSED tests/test_m1.py::test_ac1_create_tenant_requires_platform_admin\nPASSED tests/test_m1.py::test_ac1_create_tenant_returns_summary\nPASSED tests/test_m1.py::test_ac1_create_tenant_user_default_role_is_employee\nPASSED tests/test_m1.py::test_ac1_create_tenant_user_rejects_unknown_role\nPASSED tests/test_m1.py::test_ac1_list_platform_users_contains_created_user\nPASSED tests/test_m1.py::test_ac1_list_tenant_users_returns_items\nPASSED tests/test_m1.py::test_ac1_list_tenants_requires_platform_admin\nPASSED tests/test_m1.py::test_ac1_list_tenants_returns_items_with_summary_fields\nPASSED tests/test_m1.py::test_ac1_login_unknown_tenant_is_rejected\nPASSED tests/test_m1.py::test_ac1_login_unknown_username_is_rejected\nPASSED tests/test_m1.py::test_ac1_login_wrong_password_is_rejected\nPASSED tests/test_m1.py::test_ac1_resolve_actor_carries_role\nPASSED tests/test_m1.py::test_ac1_resolve_actor_keeps_tenant_and_identity\nPASSED tests/test_m1.py::test_ac1_resolve_actor_rejects_empty_session\nPASSED tests/test_m1.py::test_ac1_resolve_actor_rejects_unknown_session\nPASSED tests/test_m1.py::test_ac1_same_username_logs_in_independently_per_tenant\nPASSED tests/test_m1.py::test_ac1_tenant_admin_cannot_create_platform_user\nPASSED tests/test_m1.py::test_ac1_tenant_admin_cannot_create_tenant\nPASSED tests/test_m1.py::test_ac1_tenant_admin_cannot_create_user_in_other_tenant\nPASSED tests/test_m1.py::test_ac1_tenant_admin_cannot_list_other_tenant_users\nPASSED tests/test_m1.py::test_ac1_tenant_passwords_are_isolated\n27 passed in 4.07s",
+  "execution": {
+    "kind": "real",
+    "runner": "pytest",
+    "mock": false,
+    "demo": false,
+    "real_tests": true,
+    "runtime_verified": true,
+    "executed_cases": 27
+  },
+  "runtime_verified": true,
+  "mock": false,
+  "demo": false,
+  "candidate": {
+    "id": "N10-att5",
+    "kind": "workspace-snapshot",
+    "root": ".autflow/code-candidates/N10-att5",
+    "root_abs": "C:\\Users\\XieZiyi\\Desktop\\rj-Teamwork-master\\rj-Teamwork-master\\autflow-fixed\\data\\workspaces\\RUN-20270101-76FC\\.autflow\\code-candidates\\N10-att5",
+    "files": [
+      {
+        "path": "test_report.json",
+        "hash": "93b1a552fba3126e4b13485f277296308f3c08b082da780969288f82666a6fb7",
+        "bytes": 8041
+      },
+      {
+        "path": ".pytest_cache/.gitignore",
+        "hash": "3ed731b65d06150c138e2dadb0be0697550888a6b47eb8c45ecc9adba8b8e9bd",
+        "bytes": 37
+      },
+      {
+        "path": ".pytest_cache/CACHEDIR.TAG",
+        "hash": "37dc88ef9a0abeddbe81053a6dd8fdfb13afb613045ea1eb4a5c815a74a3bde4",
+        "bytes": 191
+      },
+      {
+        "path": ".pytest_cache/README.md",
+        "hash": "73fd6fccdd802c419a6b2d983d6c3173b7da97558ac4b589edec2dfe443db9ad",
+        "bytes": 302
+      },
+      {
+        "path": ".pytest_cache/v/cache/lastfailed",
+        "hash": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        "bytes": 2
+      },
+      {
+        "path": ".pytest_cache/v/cache/nodeids",
+        "hash": "abf9fe61f23f45b36d3ecfbe7f5940db29b2659bb0e6881b6d3b991b3195bc3b",
+        "bytes": 11947
+      },
+      {
+        "path": "data/sla.json",
+        "hash": "603a1fb6968a265777fcd6abe332566a6c30e6387f734c3c309e068f9214f15f",
+        "bytes": 705
+      },
+      {
+        "path": "data/tickets.json",
+        "hash": "a5338d955b09046ec0b16f3a9625b7955c763aae07dc722e474e6078745f932f",
+        "bytes": 4
+      },
+      {
+        "path": "data/tickets.json.bak",
+        "hash": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "bytes": 3
+      },
+      {
+        "path": "docs/design-json.md",
+        "hash": "1080f48d7b4bcfad6df6ed6eddc89ac31d4329e813263d6c21853decbb03c928",
+        "bytes": 10643
+      },
+      {
+        "path": "docs/design-m1.md",
+        "hash": "1ab2b5ca22b525ec844fe5116d66c30f595f8be266191c8398fd477cdc82cb34",
+        "bytes": 11151
+      },
+      {
+        "path": "docs/design-m2.md",
+        "hash": "a9fc4f34d5fdde9b5009b74983de118ed581072a98f623ceebbb2dabd91dc8ad",
+        "bytes": 8200
+      },
+      {
+        "path": "docs/design-m3.md",
+        "hash": "4507bea2397e6bb8ff4b7c18f644ae3b9161da7d2f02aca4c3b92aaed5ee97b6",
+        "bytes": 13006
+      },
+      {
+        "path": "docs/design-m4.md",
+        "hash": "7fd7e68e2b9bb4ab8e46b2a6b3fc933476cfe3d4f42e6f176d0d50ea221ce3c3",
+        "bytes": 9434
+      },
+      {
+        "path": "docs/design-m6.md",
+        "hash": "525ef636859d9079dd4a823ae0ca0a51146312e8888f9982af25bf2f03ecda93",
+        "bytes": 15770
+      },
+      {
+        "path": "docs/design-m8.md",
+        "hash": "efbc5dc301b94ab3f7c923325b6e1e8d0295adadf9a8ee6377fe5889209a31ef",
+        "bytes": 19772
+      },
+      {
+        "path": "docs/design-sla.md",
+        "hash": "6b04086f7f33e9e3784c2e5edcc59268076cc19057d345153734c2a828c0f619",
+        "bytes": 11314
+      },
+      {
+        "path": "src/__init__.py",
+        "hash": "a6aa843baf18084e7207c94538ac1fe61811bf55b6ea67ea55c96473fdf90739",
+        "bytes": 626
+      },
+      {
+        "path": "src/api/__init__.py",
+        "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      {
+        "path": "src/api/m1.py",
+        "hash": "594b7f0d8ba288576a580de4d87fa5e3382a6ae8bb0e64069b9e11625bdf327c",
+        "bytes": 13042
+      },
+      {
+        "path": "src/api/m2.py",
+        "hash": "f1a31b26ec2fde57c945d60517ba334b39808ff67b3781b749e7010fd8d5b35c",
+        "bytes": 2395
+      },
+      {
+        "path": "src/api/m3.py",
+        "hash": "fff76e58f9054628f686dbde03fb11052d4767ba61026801d0ae7db586b33b98",
+        "bytes": 30811
+      },
+      {
+        "path": "src/json/__init__.py",
+        "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      {
+        "path": "src/json/models.py",
+        "hash": "fe65bdfaeb5424fa1e5f82b489b3f318cc8fbae7b0974332dd933b586783da9b",
+        "bytes": 18413
+      },
+      {
+        "path": "src/json/service.py",
+        "hash": "89d73cdde7f2ea3b448a057abdb4a9236ec484225f1a533962ba665881122779",
+        "bytes": 13718
+      },
+      {
+        "path": "src/m1/__init__.py",
+        "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      {
+        "path": "src/m1/models.py",
+        "hash": "842419e690579786217da053152c7b0aae39d963e690fd757a9d7e6d11e3873b",
+        "bytes": 10445
+      },
+      {
+        "path": "src/m1/service.py",
+        "hash": "06eb26613f2be0cf318191e4eee37adbe835940bf1ff93adbda5b0c4ff8eeb23",
+        "bytes": 18954
+      },
+      {
+        "path": "src/m2/__init__.py",
+        "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      {
+        "path": "src/m2/models.py",
+        "hash": "44b29db6d224522dfdba8269de7f70d6a6b5e42d8a72fc0e3fd623ab7988a4c7",
+        "bytes": 10680
+      },
+      {
+        "path": "src/m2/service.py",
+        "hash": "90b9be414a80d84212aa11d666d383d3e241fc4d9c84c1ce850b6d0e99c495d6",
+        "bytes": 18494
+      },
+      {
+        "path": "src/m3/__init__.py",
+        "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      {
+        "path": "src/m3/models.py",
+        "hash": "56119da0e6c5c2b466bca27a0cdab41f6730bc902f66cc42cb6908326241414a",
+        "bytes": 11344
+      },
+      {
+        "path": "src/m3/service.py",
+        "hash": "29956b130e3071b450fc76246d16266ebeb07caeb2e6bc5a10576c523c2979c6",
+        "bytes": 19636
+      },
+      {
+        "path": "src/m4/__init__.py",
+        "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      {
+        "path": "src/m4/models.py",
+        "hash": "1fbb39b962a5c8e143317d24686d622d85af0528e3984d097d064f1b5d5dabc2",
+        "bytes": 12996
+      },
+      {
+        "path": "src/m4/service.py",
+        "hash": "f2f857b688156f604ec8094bdef62d8701ff8570a2a68fb85994b53750364d46",
+        "bytes": 16657
+      },
+      {
+        "path": "src/m6/__init__.py",
+        "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      {
+        "path": "src/m6/models.py",
+        "hash": "5aed298c82d0f6af37b64e408ad8e79ffb4e0ae05bbdef3d265304eb1814ae2c",
+        "bytes": 13718
+      },
+      {
+        "path": "src/m6/service.py",
+        "hash": "8d8ecad3282264577bf582043708db836b9dca544f8434261ad43b9a3d4d29d4",
+        "bytes": 24257
+      },
+      {
+        "path": "src/m7/__init__.py",
+        "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      {
+        "path": "src/m7/models.py",
+        "hash": "cca09e81b0593d108675035425946e30a5e500401d479668253db328f36402e8",
+        "bytes": 5581
+      },
+      {
+        "path": "src/m7/service.py",
+        "hash": "5fd14e0422fec9932acf0a92f59d55d54aea07a0657b53e024ca3f53d1bf71a8",
+        "bytes": 8106
+      },
+      {
+        "path": "src/m8/style.css",
+        "hash": "a86e4920ae6edc628911ba685242bf3ff368ce619beb43cc4278b33eac399dee",
+        "bytes": 8724
+      },
+      {
+        "path": "src/m8/view.js",
+        "hash": "35426a952af96ebd7f0f4911cbcfa4472b60e01157b8869b7c504323eab4d7ab",
+        "bytes": 29798
+      },
+      {
+        "path": "src/sla/__init__.py",
+        "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      {
+        "path": "src/sla/models.py",
+        "hash": "dd03461a7ad97ae5af90a143d71be0019414982ccabf51dfc76773e25538dea2",
+        "bytes": 17265
+      },
+      {
+        "path": "src/sla/service.py",
+        "hash": "e7c97313b36fc2656c6783b293eda320a262182670c381ae2d55217444dbf9d9",
+        "bytes": 18678
+      },
+      {
+        "path": "tests/__init__.py",
+        "hash": "00b224c60ab01db2c970df5a6074e04194728ae679f4acf07f6e1c7460c028f4",
+        "bytes": 174
+      },
+      {
+        "path": "tests/test_json_ac1.py",
+        "hash": "331af8e67576086351c153631bf33006361024940139761c1505348ba7fe4717",
+        "bytes": 10454
+      },
+      {
+        "path": "tests/test_m1.py",
+        "hash": "4800d62828cd90854cb9b16e9d506d80d8cb4f436bc2b97e77e5055133ba6100",
+        "bytes": 17518
+      },
+      {
+        "path": "tests/test_m2_ac1.py",
+        "hash": "42b9bc49f99a430567f59c09aff1c488ce479aeed0af384b483b861bd673631f",
+        "bytes": 5945
+      },
+      {
+        "path": "tests/test_m3_ac1.py",
+        "hash": "528d5106bd08d88811287d5816faf9e2db51f878f4cd522d1ffa940744a10338",
+        "bytes": 7480
+      },
+      {
+        "path": "tests/test_m4_ac1.py",
+        "hash": "ae2c43239d7f2cd58605fdcfa72c25514095d9471fddb7e9ba3250eb5cc3cb78",
+        "bytes": 7345
+      },
+      {
+        "path": "tests/test_m6.py",
+        "hash": "672d4199bdebc9e9d0d297a8f6eeee283c3103403fd615fa1f80b3e4f9366181",
+        "bytes": 14480
+      },
+      {
+        "path": "tests/test_m6_ac1.py",
+        "hash": "672d4199bdebc9e9d0d297a8f6eeee283c3103403fd615fa1f80b3e4f9366181",
+        "bytes": 14480
+      },
+      {
+        "path": "tests/test_m7.py",
+        "hash": "81791058156078218c8eb734e56e1e447e6cae6c158b3fab634c30722bca1ddb",
+        "bytes": 13891
+      },
+      {
+        "path": "tests/test_m7_ac1.py",
+        "hash": "81791058156078218c8eb734e56e1e447e6cae6c158b3fab634c30722bca1ddb",
+        "bytes": 13891
+      },
+      {
+        "path": "tests/test_m8_ac1.py",
+        "hash": "c57122fa48c457c364c4a2d458e18970d8b46f3daba4e9c3a404981eda7df85e",
+        "bytes": 6450
+      },
+      {
+        "path": "tests/test_sla_ac1.py",
+        "hash": "8fe803474d1f72a9ceac631b79d26fb5d97039fd56c7661ae6d20c561aab585d",
+        "bytes": 9777
+      },
+      {
+        "path": "tests/test_smoke.py",
+        "hash": "fa5684356efcece7f7444d1d320f412b0bae564d833d6aefca700a7281b4f7b1",
+        "bytes": 1452
+      },
+      {
+        "path": "tests/test_supervised_regression.py",
+        "hash": "2fcb21480385c56b54841300e72a5e9227f6ef76248247192f68a5db4e91a74a",
+        "bytes": 7533
+      }
+    ],
+    "file_count": 62,
+    "hash": "86f19209f89391f3b3d2e17c5dd73659a5f4d2f99ccdf4a02f98827c9da8de48",
+    "created_at": 1798804207.7294943,
+    "node_id": "N10",
+    "node_name": "T6 「租户、账号与鉴权」接口实现",
+    "task_id": "T6",
+    "task_kind": "implementation",
+    "executor": "tool",
+    "mode": "llm"
+  }
+}

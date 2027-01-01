@@ -1,0 +1,773 @@
+{
+  "summary": {
+    "passed": 40,
+    "failed": 0,
+    "skipped": 0,
+    "collect_errors": 0
+  },
+  "cases": [
+    {
+      "id": "tests.test_m7::test_ac1_audit_logs_contains_assign_and_resolve",
+      "case_id": "test_ac1_audit_logs_contains_assign_and_resolve",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m7::test_ac1_audit_logs_empty_returns_empty_entries",
+      "case_id": "test_ac1_audit_logs_empty_returns_empty_entries",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m7::test_ac1_audit_logs_entries_expose_required_fields",
+      "case_id": "test_ac1_audit_logs_entries_expose_required_fields",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m7::test_ac1_audit_logs_forbidden_for_employee",
+      "case_id": "test_ac1_audit_logs_forbidden_for_employee",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m7::test_ac1_audit_logs_isolated_by_tenant",
+      "case_id": "test_ac1_audit_logs_isolated_by_tenant",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m7::test_ac1_list_tenants_forbidden_for_tenant_admin",
+      "case_id": "test_ac1_list_tenants_forbidden_for_tenant_admin",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m7::test_ac1_list_tenants_items_have_required_fields",
+      "case_id": "test_ac1_list_tenants_items_have_required_fields",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m7::test_ac1_list_tenants_response_hides_ticket_title_and_description",
+      "case_id": "test_ac1_list_tenants_response_hides_ticket_title_and_description",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m7::test_ac1_list_tenants_ticket_count_matches_tickets_file",
+      "case_id": "test_ac1_list_tenants_ticket_count_matches_tickets_file",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m7::test_ac1_stats_overview_by_status_counts",
+      "case_id": "test_ac1_stats_overview_by_status_counts",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m7::test_ac1_stats_overview_by_status_has_all_five_keys",
+      "case_id": "test_ac1_stats_overview_by_status_has_all_five_keys",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m7::test_ac1_stats_overview_counts_overdue_after_deadline",
+      "case_id": "test_ac1_stats_overview_counts_overdue_after_deadline",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m7::test_ac1_stats_overview_empty_tenant_returns_zeros",
+      "case_id": "test_ac1_stats_overview_empty_tenant_returns_zeros",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m7::test_ac1_stats_overview_excludes_other_tenant_secret_ticket",
+      "case_id": "test_ac1_stats_overview_excludes_other_tenant_secret_ticket",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m7::test_ac1_stats_overview_forbidden_for_employee",
+      "case_id": "test_ac1_stats_overview_forbidden_for_employee",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m7::test_ac1_stats_overview_no_overdue_before_deadlines",
+      "case_id": "test_ac1_stats_overview_no_overdue_before_deadlines",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m7::test_ac1_stats_overview_sla_overdue_is_non_negative_int",
+      "case_id": "test_ac1_stats_overview_sla_overdue_is_non_negative_int",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m7::test_ac1_stats_overview_total_counts_only_own_tenant",
+      "case_id": "test_ac1_stats_overview_total_counts_only_own_tenant",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m7::test_ac1_stats_overview_unknown_tenant_returns_zero",
+      "case_id": "test_ac1_stats_overview_unknown_tenant_returns_zero",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m7::test_ac1_stats_overview_works_without_now",
+      "case_id": "test_ac1_stats_overview_works_without_now",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m7_ac1::test_ac1_audit_logs_contains_assign_and_resolve",
+      "case_id": "test_ac1_audit_logs_contains_assign_and_resolve",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m7_ac1::test_ac1_audit_logs_empty_returns_empty_entries",
+      "case_id": "test_ac1_audit_logs_empty_returns_empty_entries",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m7_ac1::test_ac1_audit_logs_entries_expose_required_fields",
+      "case_id": "test_ac1_audit_logs_entries_expose_required_fields",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m7_ac1::test_ac1_audit_logs_forbidden_for_employee",
+      "case_id": "test_ac1_audit_logs_forbidden_for_employee",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m7_ac1::test_ac1_audit_logs_isolated_by_tenant",
+      "case_id": "test_ac1_audit_logs_isolated_by_tenant",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m7_ac1::test_ac1_list_tenants_forbidden_for_tenant_admin",
+      "case_id": "test_ac1_list_tenants_forbidden_for_tenant_admin",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m7_ac1::test_ac1_list_tenants_items_have_required_fields",
+      "case_id": "test_ac1_list_tenants_items_have_required_fields",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m7_ac1::test_ac1_list_tenants_response_hides_ticket_title_and_description",
+      "case_id": "test_ac1_list_tenants_response_hides_ticket_title_and_description",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m7_ac1::test_ac1_list_tenants_ticket_count_matches_tickets_file",
+      "case_id": "test_ac1_list_tenants_ticket_count_matches_tickets_file",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m7_ac1::test_ac1_stats_overview_by_status_counts",
+      "case_id": "test_ac1_stats_overview_by_status_counts",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m7_ac1::test_ac1_stats_overview_by_status_has_all_five_keys",
+      "case_id": "test_ac1_stats_overview_by_status_has_all_five_keys",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m7_ac1::test_ac1_stats_overview_counts_overdue_after_deadline",
+      "case_id": "test_ac1_stats_overview_counts_overdue_after_deadline",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m7_ac1::test_ac1_stats_overview_empty_tenant_returns_zeros",
+      "case_id": "test_ac1_stats_overview_empty_tenant_returns_zeros",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m7_ac1::test_ac1_stats_overview_excludes_other_tenant_secret_ticket",
+      "case_id": "test_ac1_stats_overview_excludes_other_tenant_secret_ticket",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m7_ac1::test_ac1_stats_overview_forbidden_for_employee",
+      "case_id": "test_ac1_stats_overview_forbidden_for_employee",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m7_ac1::test_ac1_stats_overview_no_overdue_before_deadlines",
+      "case_id": "test_ac1_stats_overview_no_overdue_before_deadlines",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m7_ac1::test_ac1_stats_overview_sla_overdue_is_non_negative_int",
+      "case_id": "test_ac1_stats_overview_sla_overdue_is_non_negative_int",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m7_ac1::test_ac1_stats_overview_total_counts_only_own_tenant",
+      "case_id": "test_ac1_stats_overview_total_counts_only_own_tenant",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m7_ac1::test_ac1_stats_overview_unknown_tenant_returns_zero",
+      "case_id": "test_ac1_stats_overview_unknown_tenant_returns_zero",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m7_ac1::test_ac1_stats_overview_works_without_now",
+      "case_id": "test_ac1_stats_overview_works_without_now",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    }
+  ],
+  "coverage": [
+    {
+      "acceptance_id": "AC-1",
+      "status": "covered",
+      "case_id": "test_ac1_audit_logs_contains_assign_and_resolve"
+    }
+  ],
+  "uncovered_acceptance": [],
+  "manual_pending": [],
+  "command": "'C:\\Users\\XieZiyi\\Desktop\\rj-Teamwork-master\\rj-Teamwork-master\\autflow-fixed\\data\\workspaces\\RUN-20270101-76FC\\.venv\\Scripts\\python.exe' -m pytest -q -rA '--junitxml=C:\\Users\\XieZiyi\\Desktop\\rj-Teamwork-master\\rj-Teamwork-master\\autflow-fixed\\data\\workspaces\\RUN-20270101-76FC\\.autflow\\test_exec\\exec-x0tyttmc\\.autflow\\junit-N42.xml' tests/test_m7.py::test_ac1_audit_logs_contains_assign_and_resolve tests/test_m7.py::test_ac1_audit_logs_empty_returns_empty_entries tests/test_m7.py::test_ac1_audit_logs_entries_expose_required_fields tests/test_m7.py::test_ac1_audit_logs_forbidden_for_employee tests/test_m7.py::test_ac1_audit_logs_isolated_by_tenant tests/test_m7.py::test_ac1_list_tenants_forbidden_for_tenant_admin tests/test_m7.py::test_ac1_list_tenants_items_have_required_fields tests/test_m7.py::test_ac1_list_tenants_response_hides_ticket_title_and_description tests/test_m7.py::test_ac1_list_tenants_ticket_count_matches_tickets_file tests/test_m7.py::test_ac1_stats_overview_by_status_counts tests/test_m7.py::test_ac1_stats_overview_by_status_has_all_five_keys tests/test_m7.py::test_ac1_stats_overview_counts_overdue_after_deadline tests/test_m7.py::test_ac1_stats_overview_empty_tenant_returns_zeros tests/test_m7.py::test_ac1_stats_overview_excludes_other_tenant_secret_ticket tests/test_m7.py::test_ac1_stats_overview_forbidden_for_employee tests/test_m7.py::test_ac1_stats_overview_no_overdue_before_deadlines tests/test_m7.py::test_ac1_stats_overview_sla_overdue_is_non_negative_int tests/test_m7.py::test_ac1_stats_overview_total_counts_only_own_tenant tests/test_m7.py::test_ac1_stats_overview_unknown_tenant_returns_zero tests/test_m7.py::test_ac1_stats_overview_works_without_now tests/test_m7_ac1.py::test_ac1_audit_logs_contains_assign_and_resolve tests/test_m7_ac1.py::test_ac1_audit_logs_empty_returns_empty_entries tests/test_m7_ac1.py::test_ac1_audit_logs_entries_expose_required_fields tests/test_m7_ac1.py::test_ac1_audit_logs_forbidden_for_employee tests/test_m7_ac1.py::test_ac1_audit_logs_isolated_by_tenant tests/test_m7_ac1.py::test_ac1_list_tenants_forbidden_for_tenant_admin tests/test_m7_ac1.py::test_ac1_list_tenants_items_have_required_fields tests/test_m7_ac1.py::test_ac1_list_tenants_response_hides_ticket_title_and_description tests/test_m7_ac1.py::test_ac1_list_tenants_ticket_count_matches_tickets_file tests/test_m7_ac1.py::test_ac1_stats_overview_by_status_counts tests/test_m7_ac1.py::test_ac1_stats_overview_by_status_has_all_five_keys tests/test_m7_ac1.py::test_ac1_stats_overview_counts_overdue_after_deadline tests/test_m7_ac1.py::test_ac1_stats_overview_empty_tenant_returns_zeros tests/test_m7_ac1.py::test_ac1_stats_overview_excludes_other_tenant_secret_ticket tests/test_m7_ac1.py::test_ac1_stats_overview_forbidden_for_employee tests/test_m7_ac1.py::test_ac1_stats_overview_no_overdue_before_deadlines tests/test_m7_ac1.py::test_ac1_stats_overview_sla_overdue_is_non_negative_int tests/test_m7_ac1.py::test_ac1_stats_overview_total_counts_only_own_tenant tests/test_m7_ac1.py::test_ac1_stats_overview_unknown_tenant_returns_zero tests/test_m7_ac1.py::test_ac1_stats_overview_works_without_now",
+  "exit_code": 0,
+  "duration_ms": 915,
+  "timeout": 60,
+  "runner": "pytest",
+  "env": {
+    "venv": "C:\\Users\\XieZiyi\\Desktop\\rj-Teamwork-master\\rj-Teamwork-master\\autflow-fixed\\data\\workspaces\\RUN-20270101-76FC\\.venv\\Scripts\\python.exe",
+    "created": false,
+    "installed": [],
+    "requirements": "",
+    "template": "C:\\Users\\XieZiyi\\.autflow-venv\\3.13"
+  },
+  "selected_tests": [
+    "tests/test_m7.py::test_ac1_audit_logs_contains_assign_and_resolve",
+    "tests/test_m7.py::test_ac1_audit_logs_empty_returns_empty_entries",
+    "tests/test_m7.py::test_ac1_audit_logs_entries_expose_required_fields",
+    "tests/test_m7.py::test_ac1_audit_logs_forbidden_for_employee",
+    "tests/test_m7.py::test_ac1_audit_logs_isolated_by_tenant",
+    "tests/test_m7.py::test_ac1_list_tenants_forbidden_for_tenant_admin",
+    "tests/test_m7.py::test_ac1_list_tenants_items_have_required_fields",
+    "tests/test_m7.py::test_ac1_list_tenants_response_hides_ticket_title_and_description",
+    "tests/test_m7.py::test_ac1_list_tenants_ticket_count_matches_tickets_file",
+    "tests/test_m7.py::test_ac1_stats_overview_by_status_counts",
+    "tests/test_m7.py::test_ac1_stats_overview_by_status_has_all_five_keys",
+    "tests/test_m7.py::test_ac1_stats_overview_counts_overdue_after_deadline",
+    "tests/test_m7.py::test_ac1_stats_overview_empty_tenant_returns_zeros",
+    "tests/test_m7.py::test_ac1_stats_overview_excludes_other_tenant_secret_ticket",
+    "tests/test_m7.py::test_ac1_stats_overview_forbidden_for_employee",
+    "tests/test_m7.py::test_ac1_stats_overview_no_overdue_before_deadlines",
+    "tests/test_m7.py::test_ac1_stats_overview_sla_overdue_is_non_negative_int",
+    "tests/test_m7.py::test_ac1_stats_overview_total_counts_only_own_tenant",
+    "tests/test_m7.py::test_ac1_stats_overview_unknown_tenant_returns_zero",
+    "tests/test_m7.py::test_ac1_stats_overview_works_without_now",
+    "tests/test_m7_ac1.py::test_ac1_audit_logs_contains_assign_and_resolve",
+    "tests/test_m7_ac1.py::test_ac1_audit_logs_empty_returns_empty_entries",
+    "tests/test_m7_ac1.py::test_ac1_audit_logs_entries_expose_required_fields",
+    "tests/test_m7_ac1.py::test_ac1_audit_logs_forbidden_for_employee",
+    "tests/test_m7_ac1.py::test_ac1_audit_logs_isolated_by_tenant",
+    "tests/test_m7_ac1.py::test_ac1_list_tenants_forbidden_for_tenant_admin",
+    "tests/test_m7_ac1.py::test_ac1_list_tenants_items_have_required_fields",
+    "tests/test_m7_ac1.py::test_ac1_list_tenants_response_hides_ticket_title_and_description",
+    "tests/test_m7_ac1.py::test_ac1_list_tenants_ticket_count_matches_tickets_file",
+    "tests/test_m7_ac1.py::test_ac1_stats_overview_by_status_counts",
+    "tests/test_m7_ac1.py::test_ac1_stats_overview_by_status_has_all_five_keys",
+    "tests/test_m7_ac1.py::test_ac1_stats_overview_counts_overdue_after_deadline",
+    "tests/test_m7_ac1.py::test_ac1_stats_overview_empty_tenant_returns_zeros",
+    "tests/test_m7_ac1.py::test_ac1_stats_overview_excludes_other_tenant_secret_ticket",
+    "tests/test_m7_ac1.py::test_ac1_stats_overview_forbidden_for_employee",
+    "tests/test_m7_ac1.py::test_ac1_stats_overview_no_overdue_before_deadlines",
+    "tests/test_m7_ac1.py::test_ac1_stats_overview_sla_overdue_is_non_negative_int",
+    "tests/test_m7_ac1.py::test_ac1_stats_overview_total_counts_only_own_tenant",
+    "tests/test_m7_ac1.py::test_ac1_stats_overview_unknown_tenant_returns_zero",
+    "tests/test_m7_ac1.py::test_ac1_stats_overview_works_without_now"
+  ],
+  "output_tail": "........................................                                 [100%]\n=================================== PASSES ====================================\n=========================== short test summary info ===========================\nPASSED tests/test_m7.py::test_ac1_audit_logs_contains_assign_and_resolve\nPASSED tests/test_m7.py::test_ac1_audit_logs_empty_returns_empty_entries\nPASSED tests/test_m7.py::test_ac1_audit_logs_entries_expose_required_fields\nPASSED tests/test_m7.py::test_ac1_audit_logs_forbidden_for_employee\nPASSED tests/test_m7.py::test_ac1_audit_logs_isolated_by_tenant\nPASSED tests/test_m7.py::test_ac1_list_tenants_forbidden_for_tenant_admin\nPASSED tests/test_m7.py::test_ac1_list_tenants_items_have_required_fields\nPASSED tests/test_m7.py::test_ac1_list_tenants_response_hides_ticket_title_and_description\nPASSED tests/test_m7.py::test_ac1_list_tenants_ticket_count_matches_tickets_file\nPASSED tests/test_m7.py::test_ac1_stats_overview_by_status_counts\nPASSED tests/test_m7.py::test_ac1_stats_overview_by_status_has_all_five_keys\nPASSED tests/test_m7.py::test_ac1_stats_overview_counts_overdue_after_deadline\nPASSED tests/test_m7.py::test_ac1_stats_overview_empty_tenant_returns_zeros\nPASSED tests/test_m7.py::test_ac1_stats_overview_excludes_other_tenant_secret_ticket\nPASSED tests/test_m7.py::test_ac1_stats_overview_forbidden_for_employee\nPASSED tests/test_m7.py::test_ac1_stats_overview_no_overdue_before_deadlines\nPASSED tests/test_m7.py::test_ac1_stats_overview_sla_overdue_is_non_negative_int\nPASSED tests/test_m7.py::test_ac1_stats_overview_total_counts_only_own_tenant\nPASSED tests/test_m7.py::test_ac1_stats_overview_unknown_tenant_returns_zero\nPASSED tests/test_m7.py::test_ac1_stats_overview_works_without_now\nPASSED tests/test_m7_ac1.py::test_ac1_audit_logs_contains_assign_and_resolve\nPASSED tests/test_m7_ac1.py::test_ac1_audit_logs_empty_returns_empty_entries\nPASSED tests/test_m7_ac1.py::test_ac1_audit_logs_entries_expose_required_fields\nPASSED tests/test_m7_ac1.py::test_ac1_audit_logs_forbidden_for_employee\nPASSED tests/test_m7_ac1.py::test_ac1_audit_logs_isolated_by_tenant\nPASSED tests/test_m7_ac1.py::test_ac1_list_tenants_forbidden_for_tenant_admin\nPASSED tests/test_m7_ac1.py::test_ac1_list_tenants_items_have_required_fields\nPASSED tests/test_m7_ac1.py::test_ac1_list_tenants_response_hides_ticket_title_and_description\nPASSED tests/test_m7_ac1.py::test_ac1_list_tenants_ticket_count_matches_tickets_file\nPASSED tests/test_m7_ac1.py::test_ac1_stats_overview_by_status_counts\nPASSED tests/test_m7_ac1.py::test_ac1_stats_overview_by_status_has_all_five_keys\nPASSED tests/test_m7_ac1.py::test_ac1_stats_overview_counts_overdue_after_deadline\nPASSED tests/test_m7_ac1.py::test_ac1_stats_overview_empty_tenant_returns_zeros\nPASSED tests/test_m7_ac1.py::test_ac1_stats_overview_excludes_other_tenant_secret_ticket\nPASSED tests/test_m7_ac1.py::test_ac1_stats_overview_forbidden_for_employee\nPASSED tests/test_m7_ac1.py::test_ac1_stats_overview_no_overdue_before_deadlines\nPASSED tests/test_m7_ac1.py::test_ac1_stats_overview_sla_overdue_is_non_negative_int\nPASSED tests/test_m7_ac1.py::test_ac1_stats_overview_total_counts_only_own_tenant\nPASSED tests/test_m7_ac1.py::test_ac1_stats_overview_unknown_tenant_returns_zero\nPASSED tests/test_m7_ac1.py::test_ac1_stats_overview_works_without_now\n40 passed in 0.37s",
+  "execution": {
+    "kind": "real",
+    "runner": "pytest",
+    "mock": false,
+    "demo": false,
+    "real_tests": true,
+    "runtime_verified": true,
+    "executed_cases": 40
+  },
+  "runtime_verified": true,
+  "mock": false,
+  "demo": false,
+  "candidate": {
+    "id": "N41-att5",
+    "kind": "workspace-snapshot",
+    "root": ".autflow/code-candidates/N41-att5",
+    "root_abs": "C:\\Users\\XieZiyi\\Desktop\\rj-Teamwork-master\\rj-Teamwork-master\\autflow-fixed\\data\\workspaces\\RUN-20270101-76FC\\.autflow\\code-candidates\\N41-att5",
+    "files": [
+      {
+        "path": ".pytest_cache/.gitignore",
+        "hash": "3ed731b65d06150c138e2dadb0be0697550888a6b47eb8c45ecc9adba8b8e9bd",
+        "bytes": 37
+      },
+      {
+        "path": ".pytest_cache/CACHEDIR.TAG",
+        "hash": "37dc88ef9a0abeddbe81053a6dd8fdfb13afb613045ea1eb4a5c815a74a3bde4",
+        "bytes": 191
+      },
+      {
+        "path": ".pytest_cache/README.md",
+        "hash": "73fd6fccdd802c419a6b2d983d6c3173b7da97558ac4b589edec2dfe443db9ad",
+        "bytes": 302
+      },
+      {
+        "path": ".pytest_cache/v/cache/lastfailed",
+        "hash": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        "bytes": 2
+      },
+      {
+        "path": ".pytest_cache/v/cache/nodeids",
+        "hash": "9c3be73a6497a828f2b5bd58c73d7f4a94ca8e0d834d52a06d77b0ff1997025d",
+        "bytes": 9043
+      },
+      {
+        "path": "data/sla.json",
+        "hash": "603a1fb6968a265777fcd6abe332566a6c30e6387f734c3c309e068f9214f15f",
+        "bytes": 705
+      },
+      {
+        "path": "data/tickets.json",
+        "hash": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+        "bytes": 3
+      },
+      {
+        "path": "docs/design-json.md",
+        "hash": "1080f48d7b4bcfad6df6ed6eddc89ac31d4329e813263d6c21853decbb03c928",
+        "bytes": 10643
+      },
+      {
+        "path": "docs/design-m1.md",
+        "hash": "1ab2b5ca22b525ec844fe5116d66c30f595f8be266191c8398fd477cdc82cb34",
+        "bytes": 11151
+      },
+      {
+        "path": "docs/design-m2.md",
+        "hash": "a9fc4f34d5fdde9b5009b74983de118ed581072a98f623ceebbb2dabd91dc8ad",
+        "bytes": 8200
+      },
+      {
+        "path": "docs/design-m3.md",
+        "hash": "4507bea2397e6bb8ff4b7c18f644ae3b9161da7d2f02aca4c3b92aaed5ee97b6",
+        "bytes": 13006
+      },
+      {
+        "path": "docs/design-m4.md",
+        "hash": "7fd7e68e2b9bb4ab8e46b2a6b3fc933476cfe3d4f42e6f176d0d50ea221ce3c3",
+        "bytes": 9434
+      },
+      {
+        "path": "docs/design-m6.md",
+        "hash": "525ef636859d9079dd4a823ae0ca0a51146312e8888f9982af25bf2f03ecda93",
+        "bytes": 15770
+      },
+      {
+        "path": "docs/design-m8.md",
+        "hash": "efbc5dc301b94ab3f7c923325b6e1e8d0295adadf9a8ee6377fe5889209a31ef",
+        "bytes": 19772
+      },
+      {
+        "path": "docs/design-sla.md",
+        "hash": "6b04086f7f33e9e3784c2e5edcc59268076cc19057d345153734c2a828c0f619",
+        "bytes": 11314
+      },
+      {
+        "path": "src/__init__.py",
+        "hash": "a6aa843baf18084e7207c94538ac1fe61811bf55b6ea67ea55c96473fdf90739",
+        "bytes": 626
+      },
+      {
+        "path": "src/api/__init__.py",
+        "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      {
+        "path": "src/api/m2.py",
+        "hash": "d4ff5e9633995155f14d3e13d4f4ed7b5250499f5f49a98879d94f062806ab33",
+        "bytes": 13235
+      },
+      {
+        "path": "src/api/m3.py",
+        "hash": "e1ec42ae53f22971b21a90e3b9bece11beaf497c6fac2965890f6107ac883540",
+        "bytes": 26479
+      },
+      {
+        "path": "src/json/__init__.py",
+        "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      {
+        "path": "src/json/models.py",
+        "hash": "d6247c8c26966ac8cdf2bf5835e64111017acb0dbf6c278ac1ed49308bdea215",
+        "bytes": 17696
+      },
+      {
+        "path": "src/json/service.py",
+        "hash": "06a44f597cf5a165343eea11b6ca5d432ff5decfa3157830edf7f08788fd0935",
+        "bytes": 11095
+      },
+      {
+        "path": "src/m2/__init__.py",
+        "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      {
+        "path": "src/m2/models.py",
+        "hash": "44b29db6d224522dfdba8269de7f70d6a6b5e42d8a72fc0e3fd623ab7988a4c7",
+        "bytes": 10680
+      },
+      {
+        "path": "src/m2/service.py",
+        "hash": "aaa5a58f32c0c11e83467907e2b5273a8a076c8177a9d236d355adce6e4d7884",
+        "bytes": 16463
+      },
+      {
+        "path": "src/m3/__init__.py",
+        "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      {
+        "path": "src/m3/models.py",
+        "hash": "56119da0e6c5c2b466bca27a0cdab41f6730bc902f66cc42cb6908326241414a",
+        "bytes": 11344
+      },
+      {
+        "path": "src/m3/service.py",
+        "hash": "a5c0da5ee4054059308ac6b3e599abe769b5da41e419b9a0f0050a49e5989cda",
+        "bytes": 18662
+      },
+      {
+        "path": "src/m4/__init__.py",
+        "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      {
+        "path": "src/m4/models.py",
+        "hash": "1fbb39b962a5c8e143317d24686d622d85af0528e3984d097d064f1b5d5dabc2",
+        "bytes": 12996
+      },
+      {
+        "path": "src/m4/service.py",
+        "hash": "cfb904db738d9eed1027162a5324645b830fb93c3dc6b8ec7b5a20b09faa01e6",
+        "bytes": 14043
+      },
+      {
+        "path": "src/m6/__init__.py",
+        "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      {
+        "path": "src/m6/models.py",
+        "hash": "5aed298c82d0f6af37b64e408ad8e79ffb4e0ae05bbdef3d265304eb1814ae2c",
+        "bytes": 13718
+      },
+      {
+        "path": "src/m6/service.py",
+        "hash": "8d1983adcf507411c07991eb559cf21dc8ec0f6ffd245c4d1e70be5e559197f7",
+        "bytes": 24603
+      },
+      {
+        "path": "src/m7/__init__.py",
+        "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      {
+        "path": "src/m7/models.py",
+        "hash": "cca09e81b0593d108675035425946e30a5e500401d479668253db328f36402e8",
+        "bytes": 5581
+      },
+      {
+        "path": "src/m7/service.py",
+        "hash": "23ede9e0ebd06256fe963b1f8e3f1394f74994768c49c99d16c327717ec104a8",
+        "bytes": 7399
+      },
+      {
+        "path": "src/m8/style.css",
+        "hash": "a86e4920ae6edc628911ba685242bf3ff368ce619beb43cc4278b33eac399dee",
+        "bytes": 8724
+      },
+      {
+        "path": "src/m8/view.js",
+        "hash": "288af8080fc7006bd7d75c3aeb4c53f73cf67c194e1fb212be61714c9d304bb0",
+        "bytes": 27134
+      },
+      {
+        "path": "src/sla/__init__.py",
+        "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      {
+        "path": "src/sla/models.py",
+        "hash": "c5d6986b19cca1b0333abb61b4d88afca18d3dc8f7ed323b0a26a77eb8c136f0",
+        "bytes": 17157
+      },
+      {
+        "path": "src/sla/service.py",
+        "hash": "d18cbdcaaa7f6d9dd12c0803be414cbd55f8ccc5357214e2d9594e0be40bef93",
+        "bytes": 16488
+      },
+      {
+        "path": "tests/__init__.py",
+        "hash": "00b224c60ab01db2c970df5a6074e04194728ae679f4acf07f6e1c7460c028f4",
+        "bytes": 174
+      },
+      {
+        "path": "tests/test_json_ac1.py",
+        "hash": "331af8e67576086351c153631bf33006361024940139761c1505348ba7fe4717",
+        "bytes": 10454
+      },
+      {
+        "path": "tests/test_m2_ac1.py",
+        "hash": "42b9bc49f99a430567f59c09aff1c488ce479aeed0af384b483b861bd673631f",
+        "bytes": 5945
+      },
+      {
+        "path": "tests/test_m3_ac1.py",
+        "hash": "528d5106bd08d88811287d5816faf9e2db51f878f4cd522d1ffa940744a10338",
+        "bytes": 7480
+      },
+      {
+        "path": "tests/test_m4_ac1.py",
+        "hash": "ae2c43239d7f2cd58605fdcfa72c25514095d9471fddb7e9ba3250eb5cc3cb78",
+        "bytes": 7345
+      },
+      {
+        "path": "tests/test_m6.py",
+        "hash": "672d4199bdebc9e9d0d297a8f6eeee283c3103403fd615fa1f80b3e4f9366181",
+        "bytes": 14480
+      },
+      {
+        "path": "tests/test_m6_ac1.py",
+        "hash": "672d4199bdebc9e9d0d297a8f6eeee283c3103403fd615fa1f80b3e4f9366181",
+        "bytes": 14480
+      },
+      {
+        "path": "tests/test_m7.py",
+        "hash": "81791058156078218c8eb734e56e1e447e6cae6c158b3fab634c30722bca1ddb",
+        "bytes": 13891
+      },
+      {
+        "path": "tests/test_m7_ac1.py",
+        "hash": "81791058156078218c8eb734e56e1e447e6cae6c158b3fab634c30722bca1ddb",
+        "bytes": 13891
+      },
+      {
+        "path": "tests/test_m8_ac1.py",
+        "hash": "c57122fa48c457c364c4a2d458e18970d8b46f3daba4e9c3a404981eda7df85e",
+        "bytes": 6450
+      },
+      {
+        "path": "tests/test_sla_ac1.py",
+        "hash": "8fe803474d1f72a9ceac631b79d26fb5d97039fd56c7661ae6d20c561aab585d",
+        "bytes": 9777
+      },
+      {
+        "path": "tests/test_smoke.py",
+        "hash": "fa5684356efcece7f7444d1d320f412b0bae564d833d6aefca700a7281b4f7b1",
+        "bytes": 1452
+      }
+    ],
+    "file_count": 54,
+    "hash": "37642e8ff6d938659fb9ac89f6493b4eb3cd638baa8d62fd980604514991617f",
+    "created_at": 1798803314.238186,
+    "node_id": "N41",
+    "node_name": "T37 「统计、审计与平台管理」功能实现",
+    "task_id": "T37",
+    "task_kind": "implementation",
+    "executor": "tool",
+    "mode": "llm"
+  }
+}

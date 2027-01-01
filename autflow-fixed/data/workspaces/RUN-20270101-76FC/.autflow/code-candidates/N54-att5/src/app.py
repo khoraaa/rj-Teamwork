@@ -1,0 +1,1087 @@
+"""Single WSGI application assembling every module of the platform.
+
+Entry point: ``python -m src.app`` (or ``create_app()`` for WSGI servers).
+Environment: HOST/APP_HOST, PORT/APP_PORT, APP_DATA_DIR, APP_NOW.
+"""
+
+from __future__ import annotations
+
+import inspect
+import json
+import os
+import re
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import parse_qs
+
+from src.api import m1, m2, m3
+from src.m4 import service as m4_service
+from src.sla import service as sla_service
+
+try:
+    from src.m7 import service as m7_service
+except Exception:  # pragma: no cover
+    m7_service = None
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+STATIC_DIR = PROJECT_ROOT / "static"
+M8_DIR = PROJECT_ROOT / "src" / "m8"
+
+JSON_CT = "application/json; charset=utf-8"
+HTML_CT = "text/html; charset=utf-8"
+
+# One outer lock covers the whole read-modify-write transaction of a request so
+# modules with independent file locks can never lose each other's writes.
+_LOCK = threading.RLock()
+
+ROLE_HOMES = {
+    "employee": "/app/employee",
+    "agent": "/app/agent",
+    "tenant_admin": "/app/tenant-admin",
+    "platform_admin": "/app/platform-admin",
+}
+
+STATUS_CODES = {
+    400: "VALIDATION_ERROR",
+    401: "UNAUTHENTICATED",
+    403: "FORBIDDEN",
+    404: "NOT_FOUND",
+    409: "VERSION_CONFLICT",
+    500: "INTERNAL_ERROR",
+}
+
+REASONS = {
+    200: "OK", 201: "Created", 204: "No Content", 302: "Found", 400: "Bad Request",
+    401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed",
+    409: "Conflict", 500: "Internal Server Error",
+}
+
+
+def _now() -> datetime:
+    raw = os.environ.get("APP_NOW")
+    if raw:
+        text = raw.strip()
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        try:
+            parsed = datetime.fromisoformat(text)
+        except ValueError:
+            parsed = None
+        if parsed is not None:
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            return parsed.astimezone(timezone.utc)
+    return datetime.now(timezone.utc)
+
+
+def _iso(value) -> str:
+    if isinstance(value, datetime):
+        dt = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return str(value)
+
+
+def _data_dir() -> Path:
+    target = Path(os.environ.get("APP_DATA_DIR") or (PROJECT_ROOT / "data"))
+    if not target.is_absolute():
+        target = PROJECT_ROOT / target
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    return target
+
+
+def _read_json_file(path: Path, default):
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return default
+
+
+def _json_response(status: int, payload):
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    return int(status), {"Content-Type": JSON_CT}, body
+
+
+def _error(status: int, code: str, message: str = ""):
+    if not message:
+        message = {
+            400: "validation failed", 401: "authentication required", 403: "forbidden",
+            404: "resource not found", 409: "conflict", 500: "internal error",
+        }.get(int(status), "request failed")
+    return _json_response(status, {"error": {"code": code, "message": message}})
+
+
+def _html(status: int, markup: str, extra: dict | None = None):
+    headers = {"Content-Type": HTML_CT}
+    if extra:
+        headers.update(extra)
+    return int(status), headers, markup.encode("utf-8")
+
+
+def _with_ct(headers: dict, content_type: str) -> dict:
+    result = dict(headers or {})
+    if not any(str(k).lower() == "content-type" for k in result):
+        result["Content-Type"] = content_type
+    return result
+
+
+def _looks_json(headers: dict) -> bool:
+    for key, value in (headers or {}).items():
+        if str(key).lower() == "content-type" and "json" in str(value).lower():
+            return True
+    return False
+
+
+def _invoke(fn, bag: dict):
+    """Call ``fn`` passing only the keyword arguments it declares."""
+    try:
+        signature = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return fn()
+    positional, keyword = [], {}
+    for name, param in signature.parameters.items():
+        if param.kind in (param.VAR_POSITIONAL, param.VAR_KEYWORD):
+            continue
+        if name not in bag:
+            continue
+        value = bag[name]
+        if name == "now" and param.annotation in (str, "str") and isinstance(value, datetime):
+            value = _iso(value)
+        if param.kind is param.POSITIONAL_ONLY:
+            positional.append(value)
+        else:
+            keyword[name] = value
+    return fn(*positional, **keyword)
+
+
+def _first_attr(module, names):
+    for name in names:
+        target = getattr(module, name, None) if module is not None else None
+        if callable(target):
+            return target
+    return None
+
+
+def _coerce(result):
+    """Normalise a module handler result into (status, headers, body_bytes, data)."""
+    status, headers, body = 200, {}, result
+    if isinstance(result, tuple):
+        if len(result) >= 3:
+            status, headers, body = result[0], result[1], result[2]
+        elif len(result) == 2:
+            status, body = result
+        elif len(result) == 1:
+            body = result[0]
+    elif isinstance(result, dict) and "body" in result and (
+        isinstance(result.get("status"), int) or "headers" in result
+    ):
+        status = result.get("status", 200)
+        headers = result.get("headers") or {}
+        body = result.get("body")
+    headers = dict(headers or {})
+    data = None
+    if isinstance(body, (dict, list)):
+        data = body
+        body_bytes = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        headers = _with_ct(headers, JSON_CT)
+    elif isinstance(body, str):
+        body_bytes = body.encode("utf-8")
+        try:
+            data = json.loads(body)
+        except ValueError:
+            data = None
+    elif body is None:
+        body_bytes = b""
+    else:
+        body_bytes = bytes(body)
+        if _looks_json(headers):
+            try:
+                data = json.loads(body_bytes.decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                data = None
+    try:
+        status = int(status)
+    except (TypeError, ValueError):
+        status = 200
+    if status >= 400:
+        if isinstance(data, dict) and ("error" in data or "code" in data):
+            return status, headers, body_bytes, data
+        return _error(status, STATUS_CODES.get(status, "INTERNAL_ERROR"))
+    return status, headers, body_bytes, data
+
+
+def _from_exception(exc: Exception):
+    status = getattr(exc, "status", None) or getattr(exc, "status_code", None)
+    code = getattr(exc, "code", None) or getattr(exc, "error_code", None)
+    name = type(exc).__name__
+    if not isinstance(status, int):
+        if "NotFound" in name:
+            status = 404
+        elif "Forbidden" in name or "Permission" in name:
+            status = 403
+        elif "Unauthenticated" in name or "Unauthorized" in name or "Session" in name:
+            status = 401
+        elif "Conflict" in name or "Version" in name:
+            status = 409
+        elif "Invalid" in name or "Validation" in name or isinstance(exc, (KeyError, ValueError)):
+            status = 400
+        else:
+            status = 500
+    if not isinstance(code, str) or not code:
+        code = STATUS_CODES.get(status, "INTERNAL_ERROR")
+    return _error(status, code, "")
+
+
+def _bag(ctx, **extra) -> dict:
+    bag = {
+        "method": ctx.method, "path": ctx.path, "query": ctx.query,
+        "query_string": ctx.query_string, "headers": ctx.headers, "body": ctx.body,
+        "payload": ctx.body, "raw_body": ctx.raw_body, "actor": ctx.actor,
+        "data_dir": ctx.data_dir, "now": ctx.now,
+    }
+    bag.update(extra)
+    return bag
+
+
+def _session_id(headers: dict):
+    raw = headers.get("Cookie") or headers.get("cookie") or ""
+    for chunk in str(raw).split(";"):
+        name, sep, value = chunk.strip().partition("=")
+        if sep and name.strip() == "session_id":
+            return value.strip().strip('"')
+    return None
+
+
+def _resolve_actor(ctx):
+    session_id = _session_id(ctx.headers)
+    if not session_id:
+        return None
+    resolver = getattr(m1, "resolve_actor", None)
+    if not callable(resolver):
+        return None
+    try:
+        actor = _invoke(resolver, {"session_id": session_id, "data_dir": ctx.data_dir, "now": ctx.now})
+    except Exception:
+        return None
+    if isinstance(actor, dict) and isinstance(actor.get("actor"), dict):
+        actor = actor["actor"]
+    if isinstance(actor, dict):
+        if actor.get("id") is None and actor.get("user_id") is not None:
+            actor["id"] = actor["user_id"]
+        if actor.get("id") is None:
+            return None
+        actor.setdefault("user_id", actor["id"])
+        return actor
+    ident = getattr(actor, "id", None)
+    if ident is not None:
+        return {
+            "id": ident, "user_id": getattr(actor, "user_id", ident),
+            "tenant_id": getattr(actor, "tenant_id", None),
+            "role": getattr(actor, "role", None),
+            "username": getattr(actor, "username", None),
+        }
+    return None
+
+
+def _read_tickets(data_dir: Path) -> list:
+    payload = _read_json_file(data_dir / "tickets.json", [])
+    if isinstance(payload, dict):
+        payload = payload.get("items") or payload.get("tickets") or []
+    return payload if isinstance(payload, list) else []
+
+
+def _strip_internal(ticket, actor: dict):
+    if not isinstance(ticket, dict) or actor.get("role") in ("agent", "tenant_admin"):
+        return ticket
+    copy = dict(ticket)
+    comments = copy.get("comments")
+    if isinstance(comments, list):
+        copy["comments"] = [
+            c for c in comments
+            if not (isinstance(c, dict) and str(c.get("visibility") or "public").lower() == "internal")
+        ]
+    return copy
+
+
+def _int_param(value, default: int) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _delegate_m1(ctx):
+    return _coerce(_invoke(m1.handle_request, _bag(ctx, session_id=_session_id(ctx.headers))))
+
+
+def _delegate_m3(ctx, **extra):
+    return _coerce(_invoke(m3.handle_request, _bag(ctx, **extra)))
+
+
+def _auth_login(ctx):
+    return _delegate_m1(ctx)
+
+
+def _tenants_list(ctx):
+    status, headers, body_bytes, data = _delegate_m1(ctx)
+    if status == 200 and isinstance(data, dict) and isinstance(data.get("items"), list):
+        counts: dict = {}
+        for ticket in _read_tickets(ctx.data_dir):
+            if isinstance(ticket, dict):
+                key = ticket.get("tenant_id")
+                counts[key] = counts.get(key, 0) + 1
+        for item in data["items"]:
+            if isinstance(item, dict):
+                item["ticket_count"] = counts.get(item.get("id"), 0)
+        return _json_response(200, data)
+    return status, headers, body_bytes
+
+
+def _tickets_collection(ctx):
+    if ctx.method == "GET":
+        return _ticket_list(ctx)
+    return _coerce(_invoke(m2.handle_request, _bag(ctx)))
+
+
+def _ticket_list(ctx):
+    actor = ctx.actor
+    role = actor.get("role")
+    if role == "platform_admin":
+        return _error(403, "FORBIDDEN", "platform administrators cannot read tickets")
+    items = [
+        t for t in _read_tickets(ctx.data_dir)
+        if isinstance(t, dict) and t.get("tenant_id") == actor.get("tenant_id")
+    ]
+    if role == "employee":
+        items = [t for t in items if t.get("created_by") == actor.get("id")]
+    query = ctx.query
+    if query.get("status"):
+        wanted = {p.strip() for p in str(query["status"]).split(",") if p.strip()}
+        items = [t for t in items if t.get("status") in wanted]
+    if query.get("priority"):
+        items = [t for t in items if t.get("priority") == query["priority"]]
+    if query.get("assignee_id"):
+        items = [t for t in items if t.get("assignee_id") == query["assignee_id"]]
+    if query.get("q"):
+        needle = str(query["q"]).lower()
+        items = [
+            t for t in items
+            if needle in str(t.get("title") or "").lower()
+            or needle in str(t.get("description") or "").lower()
+        ]
+    items.sort(key=lambda t: (str(t.get("created_at") or ""), str(t.get("id") or "")), reverse=True)
+    total = len(items)
+    page = max(1, _int_param(query.get("page"), 1))
+    page_size = _int_param(query.get("page_size"), 20)
+    if page_size < 1:
+        page_size = 20
+    page_size = min(page_size, 500)
+    start = (page - 1) * page_size
+    page_items = [_strip_internal(t, actor) for t in items[start:start + page_size]]
+    return _json_response(200, {"items": page_items, "meta": {"page": page, "page_size": page_size, "total": total}})
+
+
+def _ticket_item(ctx):
+    ticket_id = ctx.params.get("ticket_id")
+    if ctx.method == "GET":
+        return _ticket_detail(ctx, ticket_id)
+    return _delegate_m3(ctx, ticket_id=ticket_id)
+
+
+def _ticket_detail(ctx, ticket_id):
+    actor = ctx.actor
+    if actor.get("role") == "platform_admin":
+        return _error(403, "FORBIDDEN", "platform administrators cannot read ticket content")
+    getter = _first_attr(m4_service, ("get_ticket_detail", "get_detail", "ticket_detail"))
+    if getter is None:
+        return _error(500, "INTERNAL_ERROR", "ticket detail service unavailable")
+    try:
+        result = _invoke(getter, _bag(ctx, ticket_id=ticket_id, ticketId=ticket_id, id=ticket_id))
+    except Exception as exc:  # noqa: BLE001
+        return _from_exception(exc)
+    status, headers, body_bytes, data = _coerce(result)
+    if isinstance(data, dict) and status < 400:
+        return _json_response(status, _strip_internal(data, actor))
+    return status, headers, body_bytes
+
+
+def _ticket_comments(ctx):
+    ticket_id = ctx.params.get("ticket_id")
+    actor = ctx.actor
+    if ctx.method == "GET":
+        status, headers, body_bytes = _ticket_detail(ctx, ticket_id)
+        if status >= 400:
+            return status, headers, body_bytes
+        data = json.loads(body_bytes.decode("utf-8"))
+        comments = data.get("comments") if isinstance(data, dict) else data
+        comments = comments if isinstance(comments, list) else []
+        if actor.get("role") not in ("agent", "tenant_admin"):
+            comments = [
+                c for c in comments
+                if not (isinstance(c, dict) and str(c.get("visibility") or "public").lower() == "internal")
+            ]
+        return _json_response(200, {"items": comments})
+    adder = _first_attr(m4_service, ("add_comment",))
+    if adder is None:
+        return _delegate_m3(ctx, ticket_id=ticket_id)
+    payload = ctx.body if isinstance(ctx.body, dict) else {}
+    visibility = str(payload.get("visibility") or "public")
+    try:
+        result = _invoke(adder, _bag(
+            ctx, ticket_id=ticket_id, ticketId=ticket_id, comment=payload,
+            text=payload.get("body"), content=payload.get("body"),
+            message=payload.get("body"), visibility=visibility,
+        ))
+    except Exception as exc:  # noqa: BLE001
+        return _from_exception(exc)
+    return _coerce(result)
+
+
+def _ticket_action(ctx):
+    return _delegate_m3(ctx, ticket_id=ctx.params.get("ticket_id"))
+
+
+def _sla_policies(ctx):
+    if ctx.method == "GET":
+        return _coerce(_invoke(m2.handle_request, _bag(ctx)))
+    updater = _first_attr(
+        sla_service,
+        ("update_policy", "upsert_policy", "set_policy", "update_policies", "update_sla_policy"),
+    )
+    if updater is None:
+        return _error(500, "INTERNAL_ERROR", "sla policy service unavailable")
+    try:
+        result = _invoke(updater, _bag(ctx, policy=ctx.body))
+    except Exception as exc:  # noqa: BLE001
+        return _from_exception(exc)
+    return _coerce(result)
+
+
+def _work_hours(ctx):
+    fn = _first_attr(
+        sla_service,
+        ("get_work_hours",) if ctx.method == "GET" else ("update_work_hours", "set_work_hours"),
+    )
+    if fn is None:
+        return _error(500, "INTERNAL_ERROR", "sla service unavailable")
+    try:
+        result = _invoke(fn, _bag(ctx, work_hours=ctx.body))
+    except Exception as exc:  # noqa: BLE001
+        return _from_exception(exc)
+    return _coerce(result)
+
+
+def _holidays(ctx):
+    fn = _first_attr(
+        sla_service,
+        ("list_holidays", "get_holidays") if ctx.method == "GET" else ("add_holiday", "create_holiday"),
+    )
+    if fn is None:
+        return _error(500, "INTERNAL_ERROR", "sla service unavailable")
+    try:
+        result = _invoke(fn, _bag(ctx, holiday=ctx.body))
+    except Exception as exc:  # noqa: BLE001
+        return _from_exception(exc)
+    return _coerce(result)
+
+
+def _sla_scan(ctx):
+    scanner = _first_attr(sla_service, ("scan_sla", "scan", "run_scan"))
+    if scanner is None:
+        return _error(500, "INTERNAL_ERROR", "sla service unavailable")
+    try:
+        result = _invoke(scanner, _bag(ctx))
+    except Exception as exc:  # noqa: BLE001
+        return _from_exception(exc)
+    return _coerce(result)
+
+
+def _alerts(ctx):
+    lister = _first_attr(sla_service, ("list_alerts", "get_alerts"))
+    if lister is None:
+        return _error(500, "INTERNAL_ERROR", "sla service unavailable")
+    try:
+        result = _invoke(lister, _bag(ctx))
+    except Exception as exc:  # noqa: BLE001
+        return _from_exception(exc)
+    status, headers, body_bytes, data = _coerce(result)
+    if isinstance(data, dict) and "alerts" not in data and isinstance(data.get("items"), list):
+        return _json_response(status, {"alerts": data["items"]})
+    return status, headers, body_bytes
+
+
+def _stats_overview(ctx):
+    status, headers, body_bytes, data = _delegate_m3(ctx)
+    if status == 404:
+        lister = _first_attr(m7_service, ("overview", "stats_overview", "get_overview", "tenant_overview"))
+        if lister is None:
+            return status, headers, body_bytes
+        try:
+            status, headers, body_bytes, data = _coerce(_invoke(lister, _bag(ctx)))
+        except Exception as exc:  # noqa: BLE001
+            return _from_exception(exc)
+    if isinstance(data, dict) and status < 400:
+        by_status = data.get("by_status")
+        if isinstance(by_status, dict):
+            for key in ("new", "open", "pending", "resolved", "closed"):
+                by_status.setdefault(key, 0)
+        if "total" not in data and isinstance(by_status, dict):
+            data["total"] = sum(v for v in by_status.values() if isinstance(v, int))
+        data.setdefault("sla_overdue", 0)
+        return _json_response(status, data)
+    return status, headers, body_bytes
+
+
+def _audit_logs(ctx):
+    status, headers, body_bytes, data = _delegate_m3(ctx)
+    if status == 404:
+        lister = _first_attr(
+            m7_service,
+            ("list_audit_entries", "audit_log", "list_audit", "get_audit_entries", "list_entries"),
+        )
+        if lister is None:
+            return status, headers, body_bytes
+        try:
+            status, headers, body_bytes, data = _coerce(_invoke(lister, _bag(ctx)))
+        except Exception as exc:  # noqa: BLE001
+            return _from_exception(exc)
+    if isinstance(data, dict) and status < 400 and "entries" not in data:
+        if isinstance(data.get("items"), list):
+            return _json_response(status, {"entries": data["items"]})
+    return status, headers, body_bytes
+
+
+def _passthrough_m3(ctx):
+    return _delegate_m3(ctx)
+
+
+def _build_routes():
+    routes = [
+        ("GET", r"^/api/auth/me$", _delegate_m1),
+        ("POST", r"^/api/auth/logout$", _delegate_m1),
+        ("GET", r"^/api/tenants$", _tenants_list),
+        ("POST", r"^/api/tenants$", _delegate_m1),
+        ("GET", r"^/api/tenants/(?P<tenant_id>[^/]+)$", _delegate_m1),
+        ("GET", r"^/api/tenants/(?P<tenant_id>[^/]+)/users$", _delegate_m1),
+        ("POST", r"^/api/tenants/(?P<tenant_id>[^/]+)/users$", _delegate_m1),
+        ("GET", r"^/api/tenants/(?P<tenant_id>[^/]+)/users/(?P<user_id>[^/]+)$", _delegate_m1),
+        ("PATCH", r"^/api/tenants/(?P<tenant_id>[^/]+)/users/(?P<user_id>[^/]+)$", _delegate_m1),
+        ("GET", r"^/api/platform/users$", _delegate_m1),
+        ("POST", r"^/api/platform/users$", _delegate_m1),
+        ("GET", r"^/api/platform/users/(?P<user_id>[^/]+)$", _delegate_m1),
+        ("PATCH", r"^/api/platform/users/(?P<user_id>[^/]+)$", _delegate_m1),
+        ("GET", r"^/api/platform/overview$", _passthrough_m3),
+        ("GET", r"^/api/tickets$", _tickets_collection),
+        ("POST", r"^/api/tickets$", _tickets_collection),
+        ("GET", r"^/api/tickets/(?P<ticket_id>[^/]+)$", _ticket_item),
+        ("PATCH", r"^/api/tickets/(?P<ticket_id>[^/]+)$", _ticket_item),
+        ("GET", r"^/api/tickets/(?P<ticket_id>[^/]+)/comments$", _ticket_comments),
+        ("POST", r"^/api/tickets/(?P<ticket_id>[^/]+)/comments$", _ticket_comments),
+        ("POST", r"^/api/tickets/(?P<ticket_id>[^/]+)/(?P<action>[a-z_]+)$", _ticket_action),
+        ("GET", r"^/api/sla-policies$", _sla_policies),
+        ("PUT", r"^/api/sla-policies$", _sla_policies),
+        ("PATCH", r"^/api/sla-policies$", _sla_policies),
+        ("GET", r"^/api/work-hours$", _work_hours),
+        ("PUT", r"^/api/work-hours$", _work_hours),
+        ("PATCH", r"^/api/work-hours$", _work_hours),
+        ("GET", r"^/api/holidays$", _holidays),
+        ("POST", r"^/api/holidays$", _holidays),
+        ("POST", r"^/api/sla/scan$", _sla_scan),
+        ("POST", r"^/api/sla-scan$", _sla_scan),
+        ("GET", r"^/api/alerts$", _alerts),
+        ("GET", r"^/api/stats/overview$", _stats_overview),
+        ("GET", r"^/api/audit-logs$", _audit_logs),
+        ("GET", r"^/api/audit$", _audit_logs),
+        ("GET", r"^/api/audit/entries$", _audit_logs),
+        ("GET", r"^/api/tenants/(?P<tenant_id>[^/]+)/stats$", _passthrough_m3),
+    ]
+    return [(method, re.compile(pattern), handler) for method, pattern, handler in routes]
+
+
+_ROUTES = _build_routes()
+
+
+def _normalise_path(path: str) -> str:
+    path = re.sub(r"/{2,}", "/", path or "/")
+    if len(path) > 1 and path.endswith("/"):
+        path = path.rstrip("/") or "/"
+    return path
+
+
+def _parse_body(raw_body: bytes):
+    if not raw_body:
+        return {}
+    text = raw_body.decode("utf-8", errors="replace")
+    try:
+        return json.loads(text)
+    except ValueError:
+        pass
+    try:
+        return {k: v[0] for k, v in parse_qs(text, keep_blank_values=True).items()}
+    except ValueError:
+        return {}
+
+
+def _dispatch_api(method, path, query_string, headers, raw_body, data_dir):
+    body = _parse_body(raw_body)
+    ctx = SimpleNamespace(
+        method=method, path=path, query_string=query_string,
+        query={k: v[0] for k, v in parse_qs(query_string, keep_blank_values=True).items()},
+        headers=headers, body=body if isinstance(body, (dict, list)) else {},
+        raw_body=raw_body, data_dir=data_dir, now=_now(), actor=None, params={},
+    )
+    if path == "/api/auth/login" and method == "POST":
+        return _auth_login(ctx)
+    ctx.actor = _resolve_actor(ctx)
+    if not ctx.actor:
+        return _error(401, "UNAUTHENTICATED", "authentication required")
+    for route_method, pattern, handler in _ROUTES:
+        if route_method != method:
+            continue
+        match = pattern.match(path)
+        if not match:
+            continue
+        ctx.params = match.groupdict()
+        try:
+            status, resp_headers, body_bytes = handler(ctx)
+        except Exception as exc:  # noqa: BLE001
+            return _from_exception(exc)
+        return status, resp_headers, body_bytes
+    return _error(404, "NOT_FOUND", "resource not found")
+
+
+def _dispatch(method, raw_path, query_string, headers, raw_body, data_dir):
+    path = _normalise_path(raw_path)
+    if path.startswith("/static/"):
+        return _serve_static(path[len("/static/"):])
+    if path in ("/", "/index.html") and method == "GET":
+        return _serve_static("index.html")
+    if path == "/app/login" and method == "GET":
+        return _serve_static("index.html")
+    if path.startswith("/app/"):
+        return _serve_app_page(path, headers, data_dir)
+    if path == "/health":
+        return _json_response(200, {"status": "ok", "service": "ticket-sla-platform"})
+    if path.startswith("/api/"):
+        return _dispatch_api(method, path, query_string, headers, raw_body, data_dir)
+    return _error(404, "NOT_FOUND", "resource not found")
+
+
+def _serve_static(relative: str):
+    name = relative.strip("/")
+    candidates = [STATIC_DIR / name]
+    if name == "style.css":
+        candidates.append(M8_DIR / "style.css")
+    for candidate in candidates:
+        try:
+            if candidate.is_file():
+                blob = candidate.read_bytes()
+                suffix = candidate.suffix.lower()
+                content_type = {
+                    ".html": HTML_CT, ".css": "text/css; charset=utf-8",
+                    ".js": "application/javascript; charset=utf-8", ".json": JSON_CT,
+                    ".svg": "image/svg+xml",
+                }.get(suffix, "application/octet-stream")
+                return 200, {"Content-Type": content_type, "Content-Length": str(len(blob))}, blob
+        except OSError:
+            continue
+    return _error(404, "NOT_FOUND", "static asset not found")
+
+
+def _serve_app_page(path: str, headers: dict, data_dir: Path):
+    role_for_path = {v: k for k, v in ROLE_HOMES.items()}
+    required_role = role_for_path.get(path)
+    if required_role is None:
+        return _error(404, "NOT_FOUND", "page not found")
+    ctx = SimpleNamespace(headers=headers, data_dir=data_dir, now=_now())
+    actor = _resolve_actor(ctx)
+    if not actor:
+        return _html(302, "<html><body>redirecting</body></html>", {"Location": "/app/login"})
+    if actor.get("role") != required_role:
+        return _html(403, _forbidden_page(actor), None)
+    return _html(200, _render_role_page(required_role, actor), None)
+
+
+def _forbidden_page(actor) -> str:
+    return (
+        "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
+        "<title>无访问权限</title></head><body><h1>无访问权限</h1>"
+        "<p>当前账号无权访问该工作台。</p>"
+        "<p><a href=\"/app/login\">返回登录</a></p></body></html>"
+    )
+
+
+_SHELL_STYLE = (
+    "body{margin:0;font-family:system-ui,-apple-system,'Segoe UI',sans-serif;background:#f4f6f9;color:#1f2933}"
+    "header{display:flex;align-items:center;gap:16px;padding:12px 24px;background:#1f3a5f;color:#fff;flex-wrap:wrap}"
+    "header h1{font-size:17px;margin:0}nav{display:flex;gap:14px;flex:1}"
+    "nav a{color:#cfe0f5;text-decoration:none;font-size:14px}header a.logout{color:#fff;font-size:13px}"
+    "main{max-width:1100px;margin:0 auto;padding:24px}"
+    "section{background:#fff;border-radius:8px;padding:16px 20px;margin-bottom:18px;box-shadow:0 1px 3px rgba(15,23,42,.08)}"
+    "section h2{font-size:16px;margin:0 0 12px}table{width:100%;border-collapse:collapse;font-size:14px}"
+    "th,td{text-align:left;padding:6px 8px;border-bottom:1px solid #e5e9f0}"
+    "button{cursor:pointer;border:0;border-radius:6px;padding:6px 12px;background:#2563eb;color:#fff;font-size:13px}"
+    "input,select,textarea{padding:6px 8px;border:1px solid #cbd2dd;border-radius:6px;font-size:14px}"
+    "form{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px}"
+    ".muted{color:#6b7280;font-size:13px}"
+)
+
+_SHARED_JS = """
+function esc(v){return String(v==null?'':v).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
+async function api(path, options){
+  const res = await fetch(path, Object.assign({credentials:'same-origin',headers:{'Content-Type':'application/json'}}, options||{}));
+  let data=null; try{data=await res.json();}catch(e){data=null;}
+  if(!res.ok){const code=(data&&data.error)?data.error.code:String(res.status);throw new Error(code+' (HTTP '+res.status+')');}
+  return data;
+}
+function fillTable(id, items, cols){
+  const box=document.getElementById(id);
+  if(!box){return;}
+  if(!items||!items.length){box.innerHTML='<p class="muted">暂无数据</p>';return;}
+  const head='<tr>'+cols.map(function(c){return '<th>'+c.label+'</th>';}).join('')+'</tr>';
+  const rows=items.map(function(it){
+    return '<tr>'+cols.map(function(c){return '<td>'+(c.render?c.render(it):esc(it[c.key]))+'</td>';}).join('')+'</tr>';
+  }).join('');
+  box.innerHTML='<table>'+head+rows+'</table>';
+}
+"""
+
+_TICKET_COLS = (
+    "[{label:'ID',key:'id'},{label:'标题',key:'title'},{label:'状态',key:'status'},"
+    "{label:'优先级',key:'priority'},{label:'负责人',key:'assignee_id'}]"
+)
+
+
+def _shell(title: str, nav_items, body: str, script: str, actor: dict) -> str:
+    nav = "".join(f'<a href="#{anchor}">{label}</a>' for anchor, label in nav_items)
+    who = f"{actor.get('username') or actor.get('id')} / {actor.get('role')} / {actor.get('tenant_id')}"
+    return (
+        "<!DOCTYPE html>\n<html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
+        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+        f"<title>{title}</title><style>{_SHELL_STYLE}</style></head><body>"
+        f"<header><h1>{title}</h1><nav>{nav}</nav>"
+        f"<span class=\"muted\" style=\"color:#cfe0f5\">{who}</span>"
+        "<a class=\"logout\" href=\"/app/login\">切换账号</a></header>"
+        f"<main>{body}</main>"
+        "<script>"
+        f"var ACTOR = {json.dumps({'id': actor.get('id'), 'tenant_id': actor.get('tenant_id'), 'role': actor.get('role')}, ensure_ascii=False)};\n"
+        f"{_SHARED_JS}\n{script}</script></body></html>"
+    )
+
+
+def _employee_page(actor: dict) -> str:
+    body = (
+        '<section id="new"><h2>新建工单</h2>'
+        '<form id="ticketForm">'
+        '<input id="t_title" placeholder="标题 title" value="">'
+        '<input id="t_desc" placeholder="描述 description" value="">'
+        '<select id="t_priority"><option>P1</option><option>P2</option><option selected>P3</option><option>P4</option></select>'
+        '<button type="submit">提交工单</button></form>'
+        '<div class="muted" id="ticketMsg"></div></section>'
+        '<section id="my"><h2>我的工单</h2><div id="myTickets"></div></section>'
+    )
+    script = f"""
+document.getElementById('ticketForm').addEventListener('submit', async function(ev){{
+  ev.preventDefault();
+  const msg=document.getElementById('ticketMsg');
+  try{{
+    const t = await api('/api/tickets', {{method:'POST', body: JSON.stringify({{
+      title: document.getElementById('t_title').value.trim() || '未命名工单',
+      description: document.getElementById('t_desc').value.trim() || '无描述',
+      priority: document.getElementById('t_priority').value
+    }})}});
+    msg.textContent = '已创建 ' + t.id + '，首次响应期限 ' + t.first_response_due_at + '，解决期限 ' + t.resolution_due_at;
+    load();
+  }}catch(e){{ msg.textContent = '失败: ' + e.message; }}
+}});
+async function load(){{
+  try{{
+    const data = await api('/api/tickets?page=1&page_size=50');
+    fillTable('myTickets', (data && data.items) || [], {_TICKET_COLS});
+  }}catch(e){{ document.getElementById('myTickets').textContent = '加载失败: ' + e.message; }}
+}}
+load();
+"""
+    return _shell("甲方员工工作台", [("my", "我的工单"), ("new", "新建工单")], body, script, actor)
+
+
+def _agent_page(actor: dict) -> str:
+    cols = (
+        "[{label:'ID',key:'id'},{label:'标题',key:'title'},{label:'状态',key:'status'},"
+        "{label:'优先级',key:'priority'},{label:'负责人',key:'assignee_id'},{label:'操作',render:function(t){"
+        "return '<button data-act=\"assign\" data-id=\"'+esc(t.id)+'\" data-version=\"'+esc(t.version)+'\">指派给我</button>';}}]"
+    )
+    mine_cols = (
+        "[{label:'ID',key:'id'},{label:'标题',key:'title'},{label:'状态',key:'status'},"
+        "{label:'优先级',key:'priority'},{label:'操作',render:function(t){"
+        "return '<button data-act=\"suspend\" data-id=\"'+esc(t.id)+'\" data-version=\"'+esc(t.version)+'\">挂起</button> '"
+        "+'<button data-act=\"resolve\" data-id=\"'+esc(t.id)+'\" data-version=\"'+esc(t.version)+'\">解决</button>';}}]"
+    )
+    body = (
+        '<section id="queue"><h2>待处理队列</h2><div id="queue"></div></section>'
+        '<section id="mine"><h2>我负责的工单</h2><div id="mineTickets"></div></section>'
+    )
+    script = f"""
+async function load(){{
+  try{{
+    const data = await api('/api/tickets?page=1&page_size=100');
+    const all = (data && data.items) || [];
+    fillTable('queue', all.filter(function(t){{ return t.status === 'new' || t.status === 'open' || t.status === 'pending'; }}), {cols});
+    fillTable('mineTickets', all.filter(function(t){{ return t.assignee_id === ACTOR.id; }}), {mine_cols});
+  }}catch(e){{ document.getElementById('queue').textContent = '加载失败: ' + e.message; }}
+}}
+document.addEventListener('click', async function(ev){{
+  const btn = ev.target.closest ? ev.target.closest('button[data-act]') : null;
+  if(!btn){{ return; }}
+  const id = btn.getAttribute('data-id');
+  const act = btn.getAttribute('data-act');
+  const version = Number(btn.getAttribute('data-version'));
+  try{{
+    if(act === 'assign'){{
+      await api('/api/tickets/' + id + '/assign', {{method:'POST', body: JSON.stringify({{assignee_id: ACTOR.id, version: version}})}});
+    }} else if(act === 'suspend'){{
+      await api('/api/tickets/' + id + '/suspend', {{method:'POST', body: JSON.stringify({{version: version}})}});
+    }} else if(act === 'resolve'){{
+      const note = window.prompt('请输入解决说明');
+      if(!note){{ return; }}
+      await api('/api/tickets/' + id + '/resolve', {{method:'POST', body: JSON.stringify({{resolution_note: note, version: version}})}});
+    }}
+    load();
+  }}catch(e){{ window.alert('操作失败: ' + e.message); }}
+}});
+load();
+"""
+    return _shell("租户坐席工作台", [("queue", "待处理队列"), ("mine", "我负责的工单")], body, script, actor)
+
+
+def _tenant_admin_page(actor: dict) -> str:
+    body = (
+        '<section id="tickets"><h2>本租户工单</h2><div id="allTickets"></div></section>'
+        '<section id="members"><h2>成员</h2>'
+        '<form id="userForm">'
+        '<input id="u_username" placeholder="username">'
+        '<input id="u_password" type="password" placeholder="password" value="Passw0rd!">'
+        '<select id="u_role"><option value="employee">employee</option>'
+        '<option value="agent">agent</option><option value="tenant_admin">tenant_admin</option></select>'
+        '<button type="submit">创建成员</button></form>'
+        '<div id="membersList"></div></section>'
+        '<section id="sla"><h2>SLA 策略</h2>'
+        '<form id="slaForm">'
+        '<select id="s_priority"><option>P1</option><option>P2</option><option selected>P3</option><option>P4</option></select>'
+        '<input id="s_fr" type="number" value="30" placeholder="first_response_minutes">'
+        '<input id="s_res" type="number" value="240" placeholder="resolution_minutes">'
+        '<button type="submit">保存策略</button></form>'
+        '<div id="slaList"></div></section>'
+        '<section id="stats"><h2>统计</h2><div id="statsBox"></div></section>'
+        '<section id="audit"><h2>审计</h2><div id="auditBox"></div></section>'
+    )
+    script = f"""
+async function loadTickets(){{
+  try{{
+    const data = await api('/api/tickets?page=1&page_size=100');
+    fillTable('allTickets', (data && data.items) || [], {_TICKET_COLS});
+  }}catch(e){{ document.getElementById('allTickets').textContent = '加载失败: ' + e.message; }}
+}}
+async function loadMembers(){{
+  const box = document.getElementById('membersList');
+  try{{
+    const data = await api('/api/tenants/' + ACTOR.tenant_id + '/users');
+    fillTable('membersList', (data && data.items) || [], [{{label:'ID',key:'id'}},{{label:'用户名',key:'username'}},{{label:'角色',key:'role'}}]);
+  }}catch(e){{ box.textContent = '加载失败: ' + e.message; }}
+}}
+async function loadSla(){{
+  const box = document.getElementById('slaList');
+  try{{
+    const data = await api('/api/sla-policies');
+    const items = (data && data.items) || [];
+    fillTable('slaList', items, [{{label:'优先级',key:'priority'}},{{label:'首次响应(分钟)',key:'first_response_minutes'}},{{label:'解决(分钟)',key:'resolution_minutes'}}]);
+  }}catch(e){{ box.textContent = '加载失败: ' + e.message; }}
+}}
+async function loadStats(){{
+  const box = document.getElementById('statsBox');
+  try{{
+    const data = await api('/api/stats/overview');
+    const by = (data && data.by_status) || {{}};
+    box.innerHTML = '<p>工单总数: ' + esc(data.total) + '，超时工单: ' + esc(data.sla_overdue) + '</p>' +
+      '<p>new: ' + esc(by.new) + ' / open: ' + esc(by.open) + ' / pending: ' + esc(by.pending) +
+      ' / resolved: ' + esc(by.resolved) + ' / closed: ' + esc(by.closed) + '</p>';
+  }}catch(e){{ box.textContent = '加载失败: ' + e.message; }}
+}}
+async function loadAudit(){{
+  try{{
+    const data = await api('/api/audit-logs');
+    fillTable('auditBox', (data && data.entries) || [], [{{label:'时间',key:'created_at'}},{{label:'动作',key:'action'}},{{label:'操作者',key:'actor_id'}},{{label:'工单',key:'ticket_id'}}]);
+  }}catch(e){{ document.getElementById('auditBox').textContent = '加载失败: ' + e.message; }}
+}}
+document.getElementById('userForm').addEventListener('submit', async function(ev){{
+  ev.preventDefault();
+  try{{
+    await api('/api/tenants/' + ACTOR.tenant_id + '/users', {{method:'POST', body: JSON.stringify({{
+      username: document.getElementById('u_username').value.trim(),
+      password: document.getElementById('u_password').value,
+      role: document.getElementById('u_role').value
+    }})}});
+    document.getElementById('u_username').value = '';
+    loadMembers();
+  }}catch(e){{ window.alert('创建成员失败: ' + e.message); }}
+}});
+document.getElementById('slaForm').addEventListener('submit', async function(ev){{
+  ev.preventDefault();
+  try{{
+    await api('/api/sla-policies', {{method:'PUT', body: JSON.stringify({{
+      priority: document.getElementById('s_priority').value,
+      first_response_minutes: Number(document.getElementById('s_fr').value),
+      resolution_minutes: Number(document.getElementById('s_res').value)
+    }})}});
+    loadSla();
+  }}catch(e){{ window.alert('保存策略失败: ' + e.message); }}
+}});
+loadTickets(); loadMembers(); loadSla(); loadStats(); loadAudit();
+"""
+    return _shell(
+        "租户管理员工作台",
+        [("tickets", "本租户工单"), ("members", "成员"), ("sla", "SLA 策略"), ("stats", "统计"), ("audit", "审计")],
+        body,
+        script,
+        actor,
+    )
+
+
+def _platform_admin_page(actor: dict) -> str:
+    body = (
+        '<section id="tenants"><h2>租户管理</h2>'
+        '<form id="tenantForm">'
+        '<input id="t_id" placeholder="租户 ID (例如 tenant-a)">'
+        '<input id="t_name" placeholder="租户名称">'
+        '<button type="submit">创建租户</button></form>'
+        '<div id="tenantList"></div></section>'
+        '<section id="accounts"><h2>平台账号</h2>'
+        '<form id="platformUserForm">'
+        '<input id="p_username" placeholder="username">'
+        '<input id="p_password" type="password" placeholder="password" value="Passw0rd!">'
+        '<select id="p_role"><option value="platform_admin">platform_admin</option></select>'
+        '<button type="submit">创建平台账号</button></form>'
+        '<div id="platformUserList"></div></section>'
+        '<section id="global"><h2>全局配置</h2>'
+        '<p class="muted">全平台 SLA 工作日历：weekdays 1-5，09:00-18:00，时区 UTC；节假日按租户独立配置。</p>'
+        '<div id="globalBox"></div></section>'
+    )
+    script = """
+async function loadTenants(){
+  const box = document.getElementById('tenantList');
+  try{
+    const data = await api('/api/tenants');
+    fillTable('tenantList', (data && data.items) || [], [{label:'ID',key:'id'},{label:'名称',key:'name'},{label:'工单数',key:'ticket_count'}]);
+  }catch(e){ box.textContent = '加载失败: ' + e.message; }
+}
+async function loadPlatformUsers(){
+  const box = document.getElementById('platformUserList');
+  try{
+    const data = await api('/api/platform/users');
+    fillTable('platformUserList', (data && data.items) || [], [{label:'ID',key:'id'},{label:'用户名',key:'username'},{label:'角色',key:'role'}]);
+  }catch(e){ box.textContent = '加载失败: ' + e.message; }
+}
+async function loadGlobal(){
+  const box = document.getElementById('globalBox');
+  try{
+    const data = await api('/api/platform/overview');
+    box.innerHTML = '<p>租户总数: ' + esc(data.tenant_count) + '，工单总数: ' + esc(data.ticket_count) + '</p>';
+  }catch(e){ box.textContent = '暂无可展示的汇总指标'; }
+}
+document.getElementById('tenantForm').addEventListener('submit', async function(ev){
+  ev.preventDefault();
+  const id = document.getElementById('t_id').value.trim();
+  const name = document.getElementById('t_name').value.trim() || id;
+  const payload = { name: name };
+  if(id){ payload.id = id; }
+  try{
+    await api('/api/tenants', {method:'POST', body: JSON.stringify(payload)});
+    document.getElementById('t_id').value = '';
+    document.getElementById('t_name').value = '';
+    loadTenants(); loadGlobal();
+  }catch(e){ window.alert('创建租户失败: ' + e.message); }
+});
+document.getElementById('platformUserForm').addEventListener('submit', async function(ev){
+  ev.preventDefault();
+  try{
+    await api('/api/platform/users', {method:'POST', body: JSON.stringify({
+      username: document.getElementById('p_username').value.trim(),
+      password: document.getElementById('p_password').value,
+      role: document.getElementById('p_role').value
+    })});
+    document.getElementById('p_username').value = '';
+    loadPlatformUsers();
+  }catch(e){ window.alert('创建平台账号失败: ' + e.message); }
+});
+loadTenants(); loadPlatformUsers(); loadGlobal();
+"""
+    return _shell(
+        "平台管理员工作台",
+        [("tenants", "租户管理"), ("accounts", "平台账号"), ("global", "全局配置")],
+        body,
+        script,
+        actor,
+    )
+
+
+_PAGE_RENDERERS = {
+    "employee": _employee_page,
+    "agent": _agent_page,
+    "tenant_admin": _tenant_admin_page,
+    "platform_admin": _platform_admin_page,
+}
+
+
+def _render_role_page(role: str, actor: dict) -> str:
+    renderer = _PAGE_RENDERERS.get(role)
+    if renderer is None:
+        return _forbidden_page(actor)
+    return renderer(actor)
+
+
+def create_app():
+    def application(environ, start_response):
+        method = (environ.get("REQUEST_METHOD") or "GET").upper()
+        raw_path = environ.get("PATH_INFO") or "/"
+        query_string = environ.get("QUERY_STRING") or ""
+        try:
+            length = int(environ.get("CONTENT_LENGTH") or 0)
+        except ValueError:
+            length = 0
+        raw_body = environ["wsgi.input"].read(length) if length > 0 else b""
+        headers = {}
+        for key, value in environ.items():
+            if key.startswith("HTTP_"):
+                name = key[5:].replace("_", "-").title()
+                headers[name] = value
+                headers[name.lower()] = value
+        if environ.get("CONTENT_TYPE"):
+            headers["Content-Type"] = environ["CONTENT_TYPE"]
+            headers["content-type"] = environ["CONTENT_TYPE"]
+        data_dir = _data_dir()
+        with _LOCK:
+            try:
+                status, resp_headers, body = _dispatch(
+                    method, raw_path, query_string, headers, raw_body, data_dir
+                )
+            except Exception as exc:  # noqa: BLE001
+                status, resp_headers, body = _from_exception(exc)
+        start_response(f"{status} {REASONS.get(status, 'OK')}", [(k, str(v)) for k, v in resp_headers.items()])
+        return [body]
+
+    return application
+
+
+def main():
+    from src.server import run_server
+
+    run_server()
+
+
+if __name__ == "__main__":
+    main()

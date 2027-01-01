@@ -1,0 +1,167 @@
+{
+  "summary": {
+    "passed": 11,
+    "failed": 0,
+    "skipped": 0,
+    "collect_errors": 0
+  },
+  "cases": [
+    {
+      "id": "tests.test_json_ac1::test_ac1_concurrent_create_ticket_keeps_all_records_and_valid_json",
+      "case_id": "test_ac1_concurrent_create_ticket_keeps_all_records_and_valid_json",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_json_ac1::test_ac1_create_ticket_persists_and_returns_serializable_dict",
+      "case_id": "test_ac1_create_ticket_persists_and_returns_serializable_dict",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_json_ac1::test_ac1_create_ticket_rejects_invalid_priority",
+      "case_id": "test_ac1_create_ticket_rejects_invalid_priority",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_json_ac1::test_ac1_get_ticket_returns_stored_ticket",
+      "case_id": "test_ac1_get_ticket_returns_stored_ticket",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_json_ac1::test_ac1_list_tickets_empty_store_returns_empty_items",
+      "case_id": "test_ac1_list_tickets_empty_store_returns_empty_items",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_json_ac1::test_ac1_list_tickets_returns_items_and_meta_with_pagination",
+      "case_id": "test_ac1_list_tickets_returns_items_and_meta_with_pagination",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_json_ac1::test_ac1_read_tickets_missing_file_returns_empty_list",
+      "case_id": "test_ac1_read_tickets_missing_file_returns_empty_list",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_json_ac1::test_ac1_update_ticket_increments_version_and_persists",
+      "case_id": "test_ac1_update_ticket_increments_version_and_persists",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_json_ac1::test_ac1_update_ticket_missing_id_raises_not_found",
+      "case_id": "test_ac1_update_ticket_missing_id_raises_not_found",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_json_ac1::test_ac1_update_ticket_rejects_stale_expected_version",
+      "case_id": "test_ac1_update_ticket_rejects_stale_expected_version",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_json_ac1::test_ac1_write_then_read_roundtrip_keeps_json_array",
+      "case_id": "test_ac1_write_then_read_roundtrip_keeps_json_array",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    }
+  ],
+  "coverage": [
+    {
+      "acceptance_id": "AC-1",
+      "status": "covered",
+      "case_id": "test_ac1_concurrent_create_ticket_keeps_all_records_and_valid_json"
+    }
+  ],
+  "uncovered_acceptance": [],
+  "manual_pending": [],
+  "command": "'C:\\Users\\XieZiyi\\Desktop\\rj-Teamwork-master\\rj-Teamwork-master\\autflow-fixed\\data\\workspaces\\RUN-20270101-76FC\\.venv\\Scripts\\python.exe' -m pytest -q -rA '--junitxml=C:\\Users\\XieZiyi\\Desktop\\rj-Teamwork-master\\rj-Teamwork-master\\autflow-fixed\\data\\workspaces\\RUN-20270101-76FC\\.autflow\\test_exec\\exec-yyq01l1l\\.autflow\\junit-N52.xml' tests/test_json_ac1.py::test_ac1_concurrent_create_ticket_keeps_all_records_and_valid_json tests/test_json_ac1.py::test_ac1_create_ticket_persists_and_returns_serializable_dict tests/test_json_ac1.py::test_ac1_create_ticket_rejects_invalid_priority tests/test_json_ac1.py::test_ac1_get_ticket_returns_stored_ticket tests/test_json_ac1.py::test_ac1_list_tickets_empty_store_returns_empty_items tests/test_json_ac1.py::test_ac1_list_tickets_returns_items_and_meta_with_pagination tests/test_json_ac1.py::test_ac1_read_tickets_missing_file_returns_empty_list tests/test_json_ac1.py::test_ac1_update_ticket_increments_version_and_persists tests/test_json_ac1.py::test_ac1_update_ticket_missing_id_raises_not_found tests/test_json_ac1.py::test_ac1_update_ticket_rejects_stale_expected_version tests/test_json_ac1.py::test_ac1_write_then_read_roundtrip_keeps_json_array",
+  "exit_code": 0,
+  "duration_ms": 936,
+  "timeout": 60,
+  "runner": "pytest",
+  "env": {
+    "venv": "C:\\Users\\XieZiyi\\Desktop\\rj-Teamwork-master\\rj-Teamwork-master\\autflow-fixed\\data\\workspaces\\RUN-20270101-76FC\\.venv\\Scripts\\python.exe",
+    "created": false,
+    "installed": [],
+    "requirements": "",
+    "template": "C:\\Users\\XieZiyi\\.autflow-venv\\3.13"
+  },
+  "selected_tests": [
+    "tests/test_json_ac1.py::test_ac1_concurrent_create_ticket_keeps_all_records_and_valid_json",
+    "tests/test_json_ac1.py::test_ac1_create_ticket_persists_and_returns_serializable_dict",
+    "tests/test_json_ac1.py::test_ac1_create_ticket_rejects_invalid_priority",
+    "tests/test_json_ac1.py::test_ac1_get_ticket_returns_stored_ticket",
+    "tests/test_json_ac1.py::test_ac1_list_tickets_empty_store_returns_empty_items",
+    "tests/test_json_ac1.py::test_ac1_list_tickets_returns_items_and_meta_with_pagination",
+    "tests/test_json_ac1.py::test_ac1_read_tickets_missing_file_returns_empty_list",
+    "tests/test_json_ac1.py::test_ac1_update_ticket_increments_version_and_persists",
+    "tests/test_json_ac1.py::test_ac1_update_ticket_missing_id_raises_not_found",
+    "tests/test_json_ac1.py::test_ac1_update_ticket_rejects_stale_expected_version",
+    "tests/test_json_ac1.py::test_ac1_write_then_read_roundtrip_keeps_json_array"
+  ],
+  "output_tail": "...........                                                              [100%]\n=================================== PASSES ====================================\n=========================== short test summary info ===========================\nPASSED tests/test_json_ac1.py::test_ac1_concurrent_create_ticket_keeps_all_records_and_valid_json\nPASSED tests/test_json_ac1.py::test_ac1_create_ticket_persists_and_returns_serializable_dict\nPASSED tests/test_json_ac1.py::test_ac1_create_ticket_rejects_invalid_priority\nPASSED tests/test_json_ac1.py::test_ac1_get_ticket_returns_stored_ticket\nPASSED tests/test_json_ac1.py::test_ac1_list_tickets_empty_store_returns_empty_items\nPASSED tests/test_json_ac1.py::test_ac1_list_tickets_returns_items_and_meta_with_pagination\nPASSED tests/test_json_ac1.py::test_ac1_read_tickets_missing_file_returns_empty_list\nPASSED tests/test_json_ac1.py::test_ac1_update_ticket_increments_version_and_persists\nPASSED tests/test_json_ac1.py::test_ac1_update_ticket_missing_id_raises_not_found\nPASSED tests/test_json_ac1.py::test_ac1_update_ticket_rejects_stale_expected_version\nPASSED tests/test_json_ac1.py::test_ac1_write_then_read_roundtrip_keeps_json_array\n11 passed in 0.42s",
+  "execution": {
+    "kind": "real",
+    "runner": "pytest",
+    "mock": false,
+    "demo": false,
+    "real_tests": true,
+    "runtime_verified": true,
+    "executed_cases": 11
+  },
+  "runtime_verified": true,
+  "mock": false,
+  "demo": false
+}

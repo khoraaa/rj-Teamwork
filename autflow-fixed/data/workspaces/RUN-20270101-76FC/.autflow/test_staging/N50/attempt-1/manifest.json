@@ -1,0 +1,15 @@
+{
+  "node_id": "N50",
+  "task_id": "T46",
+  "acceptance": [
+    {
+      "id": "AC-1",
+      "text": "M9 模块的公开接口在独立测试中可完成核心行为（不启动应用服务）",
+      "source": "AC-M9-MOD"
+    }
+  ],
+  "files": [
+    "tests/test_json_ac1.py"
+  ],
+  "created_at": 1798802923.551723
+}

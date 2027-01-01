@@ -1,0 +1,12 @@
+# 多租户工单与 SLA 管理平台 —— 运行期依赖
+#
+# 本项目仅使用 Python 标准库（http.server/wsgiref、json、threading、uuid、
+# datetime、re 等）实现 HTTP 服务、JSON 存储、鉴权与业务逻辑，不依赖任何
+# 第三方运行时包，也不连接数据库或外部服务。
+#
+# 运行环境要求：Python >= 3.10（仅标准库，当前验证版本 3.13）。
+# 启动方式：./start.sh   或   python -m src.app
+# 就绪探针：GET /health
+# 可选测试依赖（非运行期必需）：pytest  （执行 python -m pytest -q）
+#
+# 因此此处不列出任何第三方运行时依赖。

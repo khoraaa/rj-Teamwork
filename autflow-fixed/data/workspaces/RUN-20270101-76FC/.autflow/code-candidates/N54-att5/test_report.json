@@ -1,0 +1,343 @@
+{
+  "summary": {
+    "passed": 27,
+    "failed": 0,
+    "skipped": 0,
+    "collect_errors": 0
+  },
+  "cases": [
+    {
+      "id": "tests.test_m1::test_ac1_api_create_tenant_as_tenant_admin_returns_403",
+      "case_id": "test_ac1_api_create_tenant_as_tenant_admin_returns_403",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_api_login_returns_200_and_session_cookie",
+      "case_id": "test_ac1_api_login_returns_200_and_session_cookie",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_api_login_wrong_password_returns_401",
+      "case_id": "test_ac1_api_login_wrong_password_returns_401",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_api_me_with_cookie_returns_200",
+      "case_id": "test_ac1_api_me_with_cookie_returns_200",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_api_me_without_cookie_returns_401",
+      "case_id": "test_ac1_api_me_without_cookie_returns_401",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_create_platform_user_default_role",
+      "case_id": "test_ac1_create_platform_user_default_role",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_create_tenant_requires_platform_admin",
+      "case_id": "test_ac1_create_tenant_requires_platform_admin",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_create_tenant_returns_summary",
+      "case_id": "test_ac1_create_tenant_returns_summary",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_create_tenant_user_default_role_is_employee",
+      "case_id": "test_ac1_create_tenant_user_default_role_is_employee",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_create_tenant_user_rejects_unknown_role",
+      "case_id": "test_ac1_create_tenant_user_rejects_unknown_role",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_list_platform_users_contains_created_user",
+      "case_id": "test_ac1_list_platform_users_contains_created_user",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_list_tenant_users_returns_items",
+      "case_id": "test_ac1_list_tenant_users_returns_items",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_list_tenants_requires_platform_admin",
+      "case_id": "test_ac1_list_tenants_requires_platform_admin",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_list_tenants_returns_items_with_summary_fields",
+      "case_id": "test_ac1_list_tenants_returns_items_with_summary_fields",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_login_unknown_tenant_is_rejected",
+      "case_id": "test_ac1_login_unknown_tenant_is_rejected",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_login_unknown_username_is_rejected",
+      "case_id": "test_ac1_login_unknown_username_is_rejected",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_login_wrong_password_is_rejected",
+      "case_id": "test_ac1_login_wrong_password_is_rejected",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_resolve_actor_carries_role",
+      "case_id": "test_ac1_resolve_actor_carries_role",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_resolve_actor_keeps_tenant_and_identity",
+      "case_id": "test_ac1_resolve_actor_keeps_tenant_and_identity",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_resolve_actor_rejects_empty_session",
+      "case_id": "test_ac1_resolve_actor_rejects_empty_session",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_resolve_actor_rejects_unknown_session",
+      "case_id": "test_ac1_resolve_actor_rejects_unknown_session",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_same_username_logs_in_independently_per_tenant",
+      "case_id": "test_ac1_same_username_logs_in_independently_per_tenant",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_tenant_admin_cannot_create_platform_user",
+      "case_id": "test_ac1_tenant_admin_cannot_create_platform_user",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_tenant_admin_cannot_create_tenant",
+      "case_id": "test_ac1_tenant_admin_cannot_create_tenant",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_tenant_admin_cannot_create_user_in_other_tenant",
+      "case_id": "test_ac1_tenant_admin_cannot_create_user_in_other_tenant",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_tenant_admin_cannot_list_other_tenant_users",
+      "case_id": "test_ac1_tenant_admin_cannot_list_other_tenant_users",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    },
+    {
+      "id": "tests.test_m1::test_ac1_tenant_passwords_are_isolated",
+      "case_id": "test_ac1_tenant_passwords_are_isolated",
+      "acceptance_id": "AC-1",
+      "status": "passed",
+      "file": "",
+      "detail": "",
+      "traceback": "",
+      "owner": ""
+    }
+  ],
+  "coverage": [
+    {
+      "acceptance_id": "AC-1",
+      "status": "covered",
+      "case_id": "test_ac1_api_create_tenant_as_tenant_admin_returns_403"
+    }
+  ],
+  "uncovered_acceptance": [],
+  "manual_pending": [],
+  "command": "'C:\\Users\\XieZiyi\\Desktop\\rj-Teamwork-master\\rj-Teamwork-master\\autflow-fixed\\data\\workspaces\\RUN-20270101-76FC\\.venv\\Scripts\\python.exe' -m pytest -q -rA '--junitxml=C:\\Users\\XieZiyi\\Desktop\\rj-Teamwork-master\\rj-Teamwork-master\\autflow-fixed\\data\\workspaces\\RUN-20270101-76FC\\.autflow\\test_exec\\exec-8nn96j89\\.autflow\\junit-N11.xml' tests/test_m1.py::test_ac1_api_create_tenant_as_tenant_admin_returns_403 tests/test_m1.py::test_ac1_api_login_returns_200_and_session_cookie tests/test_m1.py::test_ac1_api_login_wrong_password_returns_401 tests/test_m1.py::test_ac1_api_me_with_cookie_returns_200 tests/test_m1.py::test_ac1_api_me_without_cookie_returns_401 tests/test_m1.py::test_ac1_create_platform_user_default_role tests/test_m1.py::test_ac1_create_tenant_requires_platform_admin tests/test_m1.py::test_ac1_create_tenant_returns_summary tests/test_m1.py::test_ac1_create_tenant_user_default_role_is_employee tests/test_m1.py::test_ac1_create_tenant_user_rejects_unknown_role tests/test_m1.py::test_ac1_list_platform_users_contains_created_user tests/test_m1.py::test_ac1_list_tenant_users_returns_items tests/test_m1.py::test_ac1_list_tenants_requires_platform_admin tests/test_m1.py::test_ac1_list_tenants_returns_items_with_summary_fields tests/test_m1.py::test_ac1_login_unknown_tenant_is_rejected tests/test_m1.py::test_ac1_login_unknown_username_is_rejected tests/test_m1.py::test_ac1_login_wrong_password_is_rejected tests/test_m1.py::test_ac1_resolve_actor_carries_role tests/test_m1.py::test_ac1_resolve_actor_keeps_tenant_and_identity tests/test_m1.py::test_ac1_resolve_actor_rejects_empty_session tests/test_m1.py::test_ac1_resolve_actor_rejects_unknown_session tests/test_m1.py::test_ac1_same_username_logs_in_independently_per_tenant tests/test_m1.py::test_ac1_tenant_admin_cannot_create_platform_user tests/test_m1.py::test_ac1_tenant_admin_cannot_create_tenant tests/test_m1.py::test_ac1_tenant_admin_cannot_create_user_in_other_tenant tests/test_m1.py::test_ac1_tenant_admin_cannot_list_other_tenant_users tests/test_m1.py::test_ac1_tenant_passwords_are_isolated",
+  "exit_code": 0,
+  "duration_ms": 4612,
+  "timeout": 60,
+  "runner": "pytest",
+  "env": {
+    "venv": "C:\\Users\\XieZiyi\\Desktop\\rj-Teamwork-master\\rj-Teamwork-master\\autflow-fixed\\data\\workspaces\\RUN-20270101-76FC\\.venv\\Scripts\\python.exe",
+    "created": false,
+    "installed": [],
+    "requirements": "",
+    "template": "C:\\Users\\XieZiyi\\.autflow-venv\\3.13"
+  },
+  "selected_tests": [
+    "tests/test_m1.py::test_ac1_api_create_tenant_as_tenant_admin_returns_403",
+    "tests/test_m1.py::test_ac1_api_login_returns_200_and_session_cookie",
+    "tests/test_m1.py::test_ac1_api_login_wrong_password_returns_401",
+    "tests/test_m1.py::test_ac1_api_me_with_cookie_returns_200",
+    "tests/test_m1.py::test_ac1_api_me_without_cookie_returns_401",
+    "tests/test_m1.py::test_ac1_create_platform_user_default_role",
+    "tests/test_m1.py::test_ac1_create_tenant_requires_platform_admin",
+    "tests/test_m1.py::test_ac1_create_tenant_returns_summary",
+    "tests/test_m1.py::test_ac1_create_tenant_user_default_role_is_employee",
+    "tests/test_m1.py::test_ac1_create_tenant_user_rejects_unknown_role",
+    "tests/test_m1.py::test_ac1_list_platform_users_contains_created_user",
+    "tests/test_m1.py::test_ac1_list_tenant_users_returns_items",
+    "tests/test_m1.py::test_ac1_list_tenants_requires_platform_admin",
+    "tests/test_m1.py::test_ac1_list_tenants_returns_items_with_summary_fields",
+    "tests/test_m1.py::test_ac1_login_unknown_tenant_is_rejected",
+    "tests/test_m1.py::test_ac1_login_unknown_username_is_rejected",
+    "tests/test_m1.py::test_ac1_login_wrong_password_is_rejected",
+    "tests/test_m1.py::test_ac1_resolve_actor_carries_role",
+    "tests/test_m1.py::test_ac1_resolve_actor_keeps_tenant_and_identity",
+    "tests/test_m1.py::test_ac1_resolve_actor_rejects_empty_session",
+    "tests/test_m1.py::test_ac1_resolve_actor_rejects_unknown_session",
+    "tests/test_m1.py::test_ac1_same_username_logs_in_independently_per_tenant",
+    "tests/test_m1.py::test_ac1_tenant_admin_cannot_create_platform_user",
+    "tests/test_m1.py::test_ac1_tenant_admin_cannot_create_tenant",
+    "tests/test_m1.py::test_ac1_tenant_admin_cannot_create_user_in_other_tenant",
+    "tests/test_m1.py::test_ac1_tenant_admin_cannot_list_other_tenant_users",
+    "tests/test_m1.py::test_ac1_tenant_passwords_are_isolated"
+  ],
+  "output_tail": "...........................                                              [100%]\n=================================== PASSES ====================================\n=========================== short test summary info ===========================\nPASSED tests/test_m1.py::test_ac1_api_create_tenant_as_tenant_admin_returns_403\nPASSED tests/test_m1.py::test_ac1_api_login_returns_200_and_session_cookie\nPASSED tests/test_m1.py::test_ac1_api_login_wrong_password_returns_401\nPASSED tests/test_m1.py::test_ac1_api_me_with_cookie_returns_200\nPASSED tests/test_m1.py::test_ac1_api_me_without_cookie_returns_401\nPASSED tests/test_m1.py::test_ac1_create_platform_user_default_role\nPASSED tests/test_m1.py::test_ac1_create_tenant_requires_platform_admin\nPASSED tests/test_m1.py::test_ac1_create_tenant_returns_summary\nPASSED tests/test_m1.py::test_ac1_create_tenant_user_default_role_is_employee\nPASSED tests/test_m1.py::test_ac1_create_tenant_user_rejects_unknown_role\nPASSED tests/test_m1.py::test_ac1_list_platform_users_contains_created_user\nPASSED tests/test_m1.py::test_ac1_list_tenant_users_returns_items\nPASSED tests/test_m1.py::test_ac1_list_tenants_requires_platform_admin\nPASSED tests/test_m1.py::test_ac1_list_tenants_returns_items_with_summary_fields\nPASSED tests/test_m1.py::test_ac1_login_unknown_tenant_is_rejected\nPASSED tests/test_m1.py::test_ac1_login_unknown_username_is_rejected\nPASSED tests/test_m1.py::test_ac1_login_wrong_password_is_rejected\nPASSED tests/test_m1.py::test_ac1_resolve_actor_carries_role\nPASSED tests/test_m1.py::test_ac1_resolve_actor_keeps_tenant_and_identity\nPASSED tests/test_m1.py::test_ac1_resolve_actor_rejects_empty_session\nPASSED tests/test_m1.py::test_ac1_resolve_actor_rejects_unknown_session\nPASSED tests/test_m1.py::test_ac1_same_username_logs_in_independently_per_tenant\nPASSED tests/test_m1.py::test_ac1_tenant_admin_cannot_create_platform_user\nPASSED tests/test_m1.py::test_ac1_tenant_admin_cannot_create_tenant\nPASSED tests/test_m1.py::test_ac1_tenant_admin_cannot_create_user_in_other_tenant\nPASSED tests/test_m1.py::test_ac1_tenant_admin_cannot_list_other_tenant_users\nPASSED tests/test_m1.py::test_ac1_tenant_passwords_are_isolated\n27 passed in 4.07s",
+  "execution": {
+    "kind": "real",
+    "runner": "pytest",
+    "mock": false,
+    "demo": false,
+    "real_tests": true,
+    "runtime_verified": true,
+    "executed_cases": 27
+  },
+  "runtime_verified": true,
+  "mock": false,
+  "demo": false
+}

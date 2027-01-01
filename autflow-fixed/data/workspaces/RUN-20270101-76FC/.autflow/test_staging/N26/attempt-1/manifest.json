@@ -1,0 +1,15 @@
+{
+  "node_id": "N26",
+  "task_id": "T22",
+  "acceptance": [
+    {
+      "id": "AC-1",
+      "text": "M4 模块的公开接口在独立测试中可完成核心行为（不启动应用服务）",
+      "source": "AC-M4-MOD"
+    }
+  ],
+  "files": [
+    "tests/test_m4_ac1.py"
+  ],
+  "created_at": 1798802737.3985856
+}
