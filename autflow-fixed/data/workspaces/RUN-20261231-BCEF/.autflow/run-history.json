@@ -1,0 +1,2340 @@
+{
+  "run_id": "RUN-20261231-BCEF",
+  "workflow_id": "wf_login_001",
+  "workflow_name": "校园二手商品竞价交易平台需求草案 · 任务编排",
+  "workflow_version": "v7+草稿",
+  "requirement": "面向校园学生的二手商品竞价交易闭环：学生发布商品、管理员审核、学生浏览与出价、到期扫描与延时、中标下单与模拟支付、评价与争议裁决，并提供学生集市与管理员工作台两套明显不同的界面。",
+  "status": "SUCCESS",
+  "started_at": "2026-12-31 16:41:53",
+  "finished_at": "2026-12-31 20:48:35",
+  "elapsed_seconds": 6729.4,
+  "stats": {
+    "dispatched": 381,
+    "retries": 183,
+    "skipped": 3,
+    "human_waits": 25,
+    "approval_returns": 10,
+    "rollbacks": 3
+  },
+  "approval_history": [
+    {
+      "node_id": "N69",
+      "node_name": "项目契约确认",
+      "decision": "APPROVED",
+      "comment": "自动放行：方案与自测结果符合需求基线",
+      "approver": "值班工程师 · 张工",
+      "at": 0.72
+    },
+    {
+      "node_id": "N3",
+      "node_name": "需求与任务确认",
+      "decision": "APPROVED",
+      "comment": "自动放行：方案与自测结果符合需求基线",
+      "approver": "值班工程师 · 张工",
+      "at": 10.21
+    },
+    {
+      "node_id": "N59",
+      "node_name": "技术方案评审",
+      "decision": "APPROVED",
+      "comment": "自动放行：方案与自测结果符合需求基线",
+      "approver": "值班工程师 · 张工",
+      "at": 94.85
+    },
+    {
+      "node_id": "N60",
+      "node_name": "测试结果审核",
+      "decision": "APPROVED",
+      "comment": "测试结果人工审核通过",
+      "approver": "值班工程师 · 张工",
+      "at": 3805.61
+    },
+    {
+      "node_id": "N67",
+      "node_name": "交付审核",
+      "decision": "APPROVED",
+      "comment": "交付验收通过",
+      "approver": "值班工程师 · 张工",
+      "at": 6728.49
+    }
+  ],
+  "node_count": 69,
+  "edge_count": 122,
+  "nodes": [
+    {
+      "id": "N1",
+      "type": "start",
+      "name": "需求输入",
+      "part": "工程骨架",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 1,
+      "duration_seconds": 0.7,
+      "message": "需求已接收",
+      "approval_history": []
+    },
+    {
+      "id": "N2",
+      "type": "agent",
+      "name": "需求分析与拆分",
+      "part": "工程骨架",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 1,
+      "duration_seconds": 9.4,
+      "message": "完成并通过质量门",
+      "approval_history": []
+    },
+    {
+      "id": "N3",
+      "type": "approval",
+      "name": "需求与任务确认",
+      "part": "工程骨架",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 1,
+      "duration_seconds": 0.0,
+      "message": "审核通过",
+      "approval_history": [
+        {
+          "node_id": "N3",
+          "node_name": "需求与任务确认",
+          "decision": "APPROVED",
+          "comment": "自动放行：方案与自测结果符合需求基线",
+          "approver": "值班工程师 · 张工",
+          "at": 10.21
+        }
+      ]
+    },
+    {
+      "id": "N4",
+      "type": "agent",
+      "name": "架构与接口设计",
+      "part": "工程骨架",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 1,
+      "duration_seconds": 10.6,
+      "message": "完成并通过质量门",
+      "approval_history": []
+    },
+    {
+      "id": "N5",
+      "type": "agent",
+      "name": "T1 工程骨架与环境搭建",
+      "part": "工程骨架",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 1,
+      "duration_seconds": 35.0,
+      "message": "完成并通过质量门",
+      "approval_history": []
+    },
+    {
+      "id": "N6",
+      "type": "agent",
+      "name": "T2 固定数据文件与种子数据准备",
+      "part": "工程骨架",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 1,
+      "duration_seconds": 10.8,
+      "message": "完成并通过质量门",
+      "approval_history": []
+    },
+    {
+      "id": "N7",
+      "type": "agent",
+      "name": "T3 「身份认证与角色隔离」方案与接口设计",
+      "part": "工程骨架",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 1,
+      "duration_seconds": 14.9,
+      "message": "完成并通过质量门",
+      "approval_history": []
+    },
+    {
+      "id": "N8",
+      "type": "agent",
+      "name": "T4 「身份认证与角色隔离」验收测试冻结",
+      "part": "测试验证",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 10,
+      "duration_seconds": 44.1,
+      "message": "验收测试已冻结",
+      "approval_history": []
+    },
+    {
+      "id": "N9",
+      "type": "agent",
+      "name": "T5 「身份认证与角色隔离」功能实现",
+      "part": "功能实现",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 23,
+      "duration_seconds": 62.7,
+      "message": "完成并通过质量门",
+      "approval_history": []
+    },
+    {
+      "id": "N10",
+      "type": "agent",
+      "name": "T6 「身份认证与角色隔离」接口实现",
+      "part": "接口实现",
+      "status": "SKIPPED",
+      "retry_count": 4,
+      "attempts": 8,
+      "duration_seconds": 122.3,
+      "message": "人工跳过（操作者与理由已记录）",
+      "approval_history": []
+    },
+    {
+      "id": "N11",
+      "type": "agent",
+      "name": "T7 「身份认证与角色隔离」单元测试与回归",
+      "part": "测试验证",
+      "status": "SKIPPED",
+      "retry_count": 0,
+      "attempts": 0,
+      "duration_seconds": 0.0,
+      "message": "条件分支未命中，跳过",
+      "approval_history": []
+    },
+    {
+      "id": "N12",
+      "type": "agent",
+      "name": "T8 「身份认证与角色隔离」代码评审",
+      "part": "代码评审",
+      "status": "SKIPPED",
+      "retry_count": 0,
+      "attempts": 0,
+      "duration_seconds": 0.0,
+      "message": "条件分支未命中，跳过",
+      "approval_history": []
+    },
+    {
+      "id": "N13",
+      "type": "agent",
+      "name": "T9 「商品发布与审核」方案与接口设计",
+      "part": "工程骨架",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 1,
+      "duration_seconds": 6.9,
+      "message": "完成并通过质量门",
+      "approval_history": []
+    },
+    {
+      "id": "N14",
+      "type": "agent",
+      "name": "T10 「商品发布与审核」验收测试冻结",
+      "part": "测试验证",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 1,
+      "duration_seconds": 16.8,
+      "message": "验收测试已冻结",
+      "approval_history": []
+    },
+    {
+      "id": "N15",
+      "type": "agent",
+      "name": "T11 「商品发布与审核」功能实现",
+      "part": "功能实现",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 6,
+      "duration_seconds": 112.3,
+      "message": "完成并通过质量门",
+      "approval_history": []
+    },
+    {
+      "id": "N16",
+      "type": "agent",
+      "name": "T12 「商品发布与审核」接口实现",
+      "part": "接口实现",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 47,
+      "duration_seconds": 117.4,
+      "message": "完成并通过质量门",
+      "approval_history": []
+    },
+    {
+      "id": "N17",
+      "type": "agent",
+      "name": "T13 「商品发布与审核」单元测试与回归",
+      "part": "测试验证",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 2,
+      "duration_seconds": 3.7,
+      "message": "完成并通过质量门",
+      "approval_history": []
+    },
+    {
+      "id": "N18",
+      "type": "agent",
+      "name": "T14 「商品发布与审核」代码评审",
+      "part": "代码评审",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 2,
+      "duration_seconds": 9.0,
+      "message": "人工审核通过",
+      "approval_history": []
+    },
+    {
+      "id": "N19",
+      "type": "agent",
+      "name": "T15 「商品浏览、筛选与详情」方案与接口设计",
+      "part": "工程骨架",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 1,
+      "duration_seconds": 5.8,
+      "message": "完成并通过质量门",
+      "approval_history": []
+    },
+    {
+      "id": "N20",
+      "type": "agent",
+      "name": "T16 「商品浏览、筛选与详情」验收测试冻结",
+      "part": "测试验证",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 1,
+      "duration_seconds": 12.5,
+      "message": "验收测试已冻结",
+      "approval_history": []
+    },
+    {
+      "id": "N21",
+      "type": "agent",
+      "name": "T17 「商品浏览、筛选与详情」功能实现",
+      "part": "功能实现",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 4,
+      "duration_seconds": 52.2,
+      "message": "完成并通过质量门",
+      "approval_history": []
+    },
+    {
+      "id": "N22",
+      "type": "agent",
+      "name": "T18 「商品浏览、筛选与详情」接口实现",
+      "part": "接口实现",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 35,
+      "duration_seconds": 138.0,
+      "message": "完成并通过质量门",
+      "approval_history": []
+    },
+    {
+      "id": "N23",
+      "type": "agent",
+      "name": "T19 「商品浏览、筛选与详情」单元测试与回归",
+      "part": "测试验证",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 1,
+      "duration_seconds": 3.8,
+      "message": "完成并通过质量门",
+      "approval_history": []
+    },
+    {
+      "id": "N24",
+      "type": "agent",
+      "name": "T20 「商品浏览、筛选与详情」代码评审",
+      "part": "代码评审",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 1,
+      "duration_seconds": 8.0,
+      "message": "人工审核通过",
+      "approval_history": []
+    },
+    {
+      "id": "N25",
+      "type": "agent",
+      "name": "T21 「竞价出价与并发控制」方案与接口设计",
+      "part": "工程骨架",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 1,
+      "duration_seconds": 7.1,
+      "message": "完成并通过质量门",
+      "approval_history": []
+    },
+    {
+      "id": "N26",
+      "type": "agent",
+      "name": "T22 「竞价出价与并发控制」验收测试冻结",
+      "part": "测试验证",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 1,
+      "duration_seconds": 14.0,
+      "message": "验收测试已冻结",
+      "approval_history": []
+    },
+    {
+      "id": "N27",
+      "type": "agent",
+      "name": "T23 「竞价出价与并发控制」功能实现",
+      "part": "功能实现",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 4,
+      "duration_seconds": 31.8,
+      "message": "完成并通过质量门",
+      "approval_history": []
+    },
+    {
+      "id": "N28",
+      "type": "agent",
+      "name": "T24 「竞价出价与并发控制」单元测试与回归",
+      "part": "测试验证",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 3,
+      "duration_seconds": 3.6,
+      "message": "完成并通过质量门",
+      "approval_history": []
+    },
+    {
+      "id": "N29",
+      "type": "agent",
+      "name": "T25 「竞价出价与并发控制」代码评审",
+      "part": "代码评审",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 2,
+      "duration_seconds": 13.5,
+      "message": "人工审核通过",
+      "approval_history": []
+    },
+    {
+      "id": "N30",
+      "type": "agent",
+      "name": "T26 「拍卖延时与到期扫描」方案与接口设计",
+      "part": "工程骨架",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 1,
+      "duration_seconds": 6.2,
+      "message": "完成并通过质量门",
+      "approval_history": []
+    },
+    {
+      "id": "N31",
+      "type": "agent",
+      "name": "T27 「拍卖延时与到期扫描」验收测试冻结",
+      "part": "测试验证",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 2,
+      "duration_seconds": 18.7,
+      "message": "验收测试已冻结",
+      "approval_history": []
+    },
+    {
+      "id": "N32",
+      "type": "agent",
+      "name": "T28 「拍卖延时与到期扫描」功能实现",
+      "part": "功能实现",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 38,
+      "duration_seconds": 98.0,
+      "message": "完成并通过质量门",
+      "approval_history": []
+    },
+    {
+      "id": "N33",
+      "type": "agent",
+      "name": "T29 「拍卖延时与到期扫描」单元测试与回归",
+      "part": "测试验证",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 3,
+      "duration_seconds": 3.9,
+      "message": "完成并通过质量门",
+      "approval_history": []
+    },
+    {
+      "id": "N34",
+      "type": "agent",
+      "name": "T30 「拍卖延时与到期扫描」代码评审",
+      "part": "代码评审",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 3,
+      "duration_seconds": 7.5,
+      "message": "人工审核通过",
+      "approval_history": []
+    },
+    {
+      "id": "N35",
+      "type": "agent",
+      "name": "T31 「订单与模拟支付」方案与接口设计",
+      "part": "工程骨架",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 1,
+      "duration_seconds": 6.5,
+      "message": "完成并通过质量门",
+      "approval_history": []
+    },
+    {
+      "id": "N36",
+      "type": "agent",
+      "name": "T32 「订单与模拟支付」验收测试冻结",
+      "part": "测试验证",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 1,
+      "duration_seconds": 20.1,
+      "message": "验收测试已冻结",
+      "approval_history": []
+    },
+    {
+      "id": "N37",
+      "type": "agent",
+      "name": "T33 「订单与模拟支付」功能实现",
+      "part": "功能实现",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 6,
+      "duration_seconds": 37.8,
+      "message": "完成并通过质量门",
+      "approval_history": []
+    },
+    {
+      "id": "N38",
+      "type": "agent",
+      "name": "T34 「订单与模拟支付」单元测试与回归",
+      "part": "测试验证",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 4,
+      "duration_seconds": 3.7,
+      "message": "完成并通过质量门",
+      "approval_history": []
+    },
+    {
+      "id": "N39",
+      "type": "agent",
+      "name": "T35 「订单与模拟支付」代码评审",
+      "part": "代码评审",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 3,
+      "duration_seconds": 9.1,
+      "message": "人工审核通过",
+      "approval_history": []
+    },
+    {
+      "id": "N40",
+      "type": "agent",
+      "name": "T36 「评价与争议处理」方案与接口设计",
+      "part": "工程骨架",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 1,
+      "duration_seconds": 6.2,
+      "message": "完成并通过质量门",
+      "approval_history": []
+    },
+    {
+      "id": "N41",
+      "type": "agent",
+      "name": "T37 「评价与争议处理」验收测试冻结",
+      "part": "测试验证",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 2,
+      "duration_seconds": 15.2,
+      "message": "验收测试已冻结",
+      "approval_history": []
+    },
+    {
+      "id": "N42",
+      "type": "agent",
+      "name": "T38 「评价与争议处理」功能实现",
+      "part": "功能实现",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 5,
+      "duration_seconds": 181.9,
+      "message": "完成并通过质量门",
+      "approval_history": []
+    },
+    {
+      "id": "N43",
+      "type": "agent",
+      "name": "T39 「评价与争议处理」接口实现",
+      "part": "接口实现",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 34,
+      "duration_seconds": 53.7,
+      "message": "完成并通过质量门",
+      "approval_history": []
+    },
+    {
+      "id": "N44",
+      "type": "agent",
+      "name": "T40 「评价与争议处理」单元测试与回归",
+      "part": "测试验证",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 3,
+      "duration_seconds": 3.6,
+      "message": "完成并通过质量门",
+      "approval_history": []
+    },
+    {
+      "id": "N45",
+      "type": "agent",
+      "name": "T41 「评价与争议处理」代码评审",
+      "part": "代码评审",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 3,
+      "duration_seconds": 12.7,
+      "message": "人工审核通过",
+      "approval_history": []
+    },
+    {
+      "id": "N46",
+      "type": "agent",
+      "name": "T42 「统计与审计」验收测试冻结",
+      "part": "测试验证",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 3,
+      "duration_seconds": 17.2,
+      "message": "验收测试已冻结",
+      "approval_history": []
+    },
+    {
+      "id": "N47",
+      "type": "agent",
+      "name": "T43 「统计与审计」功能实现",
+      "part": "功能实现",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 2,
+      "duration_seconds": 44.2,
+      "message": "完成并通过质量门",
+      "approval_history": []
+    },
+    {
+      "id": "N48",
+      "type": "agent",
+      "name": "T44 「统计与审计」接口实现",
+      "part": "接口实现",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 33,
+      "duration_seconds": 236.4,
+      "message": "完成并通过质量门",
+      "approval_history": []
+    },
+    {
+      "id": "N49",
+      "type": "agent",
+      "name": "T45 「统计与审计」单元测试与回归",
+      "part": "测试验证",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 1,
+      "duration_seconds": 3.7,
+      "message": "完成并通过质量门",
+      "approval_history": []
+    },
+    {
+      "id": "N50",
+      "type": "agent",
+      "name": "T46 「统计与审计」代码评审",
+      "part": "代码评审",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 1,
+      "duration_seconds": 6.9,
+      "message": "人工审核通过",
+      "approval_history": []
+    },
+    {
+      "id": "N51",
+      "type": "agent",
+      "name": "T47 「前端界面与交互规范」方案与接口设计",
+      "part": "工程骨架",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 1,
+      "duration_seconds": 5.7,
+      "message": "完成并通过质量门",
+      "approval_history": []
+    },
+    {
+      "id": "N52",
+      "type": "agent",
+      "name": "T48 「前端界面与交互规范」验收测试冻结",
+      "part": "测试验证",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 5,
+      "duration_seconds": 59.7,
+      "message": "验收测试已冻结",
+      "approval_history": []
+    },
+    {
+      "id": "N53",
+      "type": "agent",
+      "name": "T49 「前端界面与交互规范」功能实现",
+      "part": "功能实现",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 21,
+      "duration_seconds": 68.5,
+      "message": "完成并通过质量门",
+      "approval_history": []
+    },
+    {
+      "id": "N54",
+      "type": "agent",
+      "name": "T50 「前端界面与交互规范」单元测试与回归",
+      "part": "测试验证",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 6,
+      "duration_seconds": 6.9,
+      "message": "完成并通过质量门",
+      "approval_history": []
+    },
+    {
+      "id": "N55",
+      "type": "agent",
+      "name": "T51 「前端界面与交互规范」代码评审",
+      "part": "代码评审",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 6,
+      "duration_seconds": 8.6,
+      "message": "人工审核通过",
+      "approval_history": []
+    },
+    {
+      "id": "N56",
+      "type": "agent",
+      "name": "T52 应用装配与运行入口",
+      "part": "集成验收",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 10,
+      "duration_seconds": 636.6,
+      "message": "完成并通过质量门",
+      "approval_history": []
+    },
+    {
+      "id": "N57",
+      "type": "agent",
+      "name": "T53 集成联调与整体验收",
+      "part": "集成验收",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 9,
+      "duration_seconds": 1833.9,
+      "message": "完成并通过质量门",
+      "approval_history": []
+    },
+    {
+      "id": "N58",
+      "type": "agent",
+      "name": "T54 交付清单与上线说明",
+      "part": "交付",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 2,
+      "duration_seconds": 185.7,
+      "message": "完成并通过质量门",
+      "approval_history": []
+    },
+    {
+      "id": "N59",
+      "type": "approval",
+      "name": "技术方案评审",
+      "part": "代码评审",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 1,
+      "duration_seconds": 0.0,
+      "message": "审核通过",
+      "approval_history": [
+        {
+          "node_id": "N59",
+          "node_name": "技术方案评审",
+          "decision": "APPROVED",
+          "comment": "自动放行：方案与自测结果符合需求基线",
+          "approver": "值班工程师 · 张工",
+          "at": 94.85
+        }
+      ]
+    },
+    {
+      "id": "N60",
+      "type": "approval",
+      "name": "测试结果审核",
+      "part": "代码评审",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 1,
+      "duration_seconds": 0.0,
+      "message": "审核通过",
+      "approval_history": [
+        {
+          "node_id": "N60",
+          "node_name": "测试结果审核",
+          "decision": "APPROVED",
+          "comment": "测试结果人工审核通过",
+          "approver": "值班工程师 · 张工",
+          "at": 3805.61
+        }
+      ]
+    },
+    {
+      "id": "N61",
+      "type": "condition",
+      "name": "质量门判定",
+      "part": "测试验证",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 1,
+      "duration_seconds": 1.1,
+      "message": "判定完成 → TRUE 分支",
+      "approval_history": []
+    },
+    {
+      "id": "N62",
+      "type": "agent",
+      "name": "回归测试",
+      "part": "测试验证",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 1,
+      "duration_seconds": 2.1,
+      "message": "完成并通过质量门",
+      "approval_history": []
+    },
+    {
+      "id": "N63",
+      "type": "agent",
+      "name": "针对性修复与重构",
+      "part": "功能实现",
+      "status": "SKIPPED",
+      "retry_count": 0,
+      "attempts": 0,
+      "duration_seconds": 0.0,
+      "message": "条件分支未命中，跳过",
+      "approval_history": []
+    },
+    {
+      "id": "N64",
+      "type": "agent",
+      "name": "合并验证",
+      "part": "集成验收",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 1,
+      "duration_seconds": 2.3,
+      "message": "完成并通过质量门",
+      "approval_history": []
+    },
+    {
+      "id": "N65",
+      "type": "agent",
+      "name": "集成测试执行与结果汇总",
+      "part": "测试验证",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 1,
+      "duration_seconds": 68.9,
+      "message": "完成并通过质量门",
+      "approval_history": []
+    },
+    {
+      "id": "N66",
+      "type": "agent",
+      "name": "安全与合规评审",
+      "part": "代码评审",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 1,
+      "duration_seconds": 3.9,
+      "message": "完成并通过质量门",
+      "approval_history": []
+    },
+    {
+      "id": "N67",
+      "type": "approval",
+      "name": "交付审核",
+      "part": "交付",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 1,
+      "duration_seconds": 0.0,
+      "message": "审核通过",
+      "approval_history": [
+        {
+          "node_id": "N67",
+          "node_name": "交付审核",
+          "decision": "APPROVED",
+          "comment": "交付验收通过",
+          "approver": "值班工程师 · 张工",
+          "at": 6728.49
+        }
+      ]
+    },
+    {
+      "id": "N68",
+      "type": "end",
+      "name": "交付完成",
+      "part": "交付",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 1,
+      "duration_seconds": 0.7,
+      "message": "全部节点完成，交付物已归档",
+      "approval_history": []
+    },
+    {
+      "id": "N69",
+      "type": "approval",
+      "name": "项目契约确认",
+      "part": "代码评审",
+      "status": "SUCCESS",
+      "retry_count": 0,
+      "attempts": 1,
+      "duration_seconds": 0.0,
+      "message": "审核通过",
+      "approval_history": [
+        {
+          "node_id": "N69",
+          "node_name": "项目契约确认",
+          "decision": "APPROVED",
+          "comment": "自动放行：方案与自测结果符合需求基线",
+          "approver": "值班工程师 · 张工",
+          "at": 0.72
+        }
+      ]
+    }
+  ],
+  "events": [
+    {
+      "seq": 2361,
+      "ts_seconds": 3633.08,
+      "type": "review.requested",
+      "node_id": "N55",
+      "message": "T51 「前端界面与交互规范」代码评审：AI 评审不通过（66 分），等待人工审核"
+    },
+    {
+      "seq": 2362,
+      "ts_seconds": 3633.9,
+      "type": "gate.result",
+      "node_id": "N45",
+      "message": "AI 评审：AI 评审不通过（70 分）：[严重] src/m7/service.py 第 470 行：resolve_dispute 允许对已 COMPLETED 订单的 OPEN 争议再次裁决，违反验收条款；[严重] 全局：管理员争议处理页（/admin/disputes）在本模块中无任何实现"
+    },
+    {
+      "seq": 2363,
+      "ts_seconds": 3633.9,
+      "type": "node.status",
+      "node_id": "N45",
+      "message": "RUNNING → SUCCESS（评审报告已产出，等待人工审核）"
+    },
+    {
+      "seq": 2364,
+      "ts_seconds": 3633.9,
+      "type": "node.status",
+      "node_id": "N45",
+      "message": "SUCCESS → WAITING_REVIEW（AI 评审不通过（70 分），等待人工审核）"
+    },
+    {
+      "seq": 2365,
+      "ts_seconds": 3633.9,
+      "type": "review.requested",
+      "node_id": "N45",
+      "message": "T41 「评价与争议处理」代码评审：AI 评审不通过（70 分），等待人工审核"
+    },
+    {
+      "seq": 2366,
+      "ts_seconds": 3633.9,
+      "type": "node.status",
+      "node_id": "N48",
+      "message": "READY → RUNNING（正在生成代码与测试）"
+    },
+    {
+      "seq": 2367,
+      "ts_seconds": 3689.93,
+      "type": "artifact.saved",
+      "node_id": "N48",
+      "message": "产出 1 个文件：src/api/m8.py"
+    },
+    {
+      "seq": 2368,
+      "ts_seconds": 3689.93,
+      "type": "test.result",
+      "node_id": "N48",
+      "message": "测试 0/0 通过（pytest）"
+    },
+    {
+      "seq": 2369,
+      "ts_seconds": 3689.93,
+      "type": "gate.result",
+      "node_id": "N48",
+      "message": "格式门 / 编译门 / 评审门 全部通过"
+    },
+    {
+      "seq": 2370,
+      "ts_seconds": 3689.93,
+      "type": "node.status",
+      "node_id": "N48",
+      "message": "RUNNING → SUCCESS（完成并通过质量门）"
+    },
+    {
+      "seq": 2371,
+      "ts_seconds": 3689.93,
+      "type": "node.status",
+      "node_id": "N49",
+      "message": "PENDING → READY（依赖全部成功）"
+    },
+    {
+      "seq": 2372,
+      "ts_seconds": 3689.93,
+      "type": "node.status",
+      "node_id": "N49",
+      "message": "READY → RUNNING（正在执行已审查的测试）"
+    },
+    {
+      "seq": 2373,
+      "ts_seconds": 3693.63,
+      "type": "artifact.saved",
+      "node_id": "N49",
+      "message": "产出 2 个文件：.autflow/reports/N49.json、tests/test_m8_ac1.py"
+    },
+    {
+      "seq": 2374,
+      "ts_seconds": 3693.63,
+      "type": "test.result",
+      "node_id": "N49",
+      "message": "测试 1/1 通过（C:\\Users\\21860\\Doubao\\chats\\2026-12-07\\new-chat-1\\rj-Teamwork\\autflow-fixed\\data\\workspaces\\RUN-20261231-BCEF\\.venv\\Scripts\\python.exe -m pytest -q -rA --junitxml=C:\\Users\\21860\\Doubao\\chats\\2026-12-07\\new-chat-1\\rj-Teamwork\\autflow-fixed\\data\\workspaces\\RUN-20261231-BCEF\\.autflow\\test_exe"
+    },
+    {
+      "seq": 2375,
+      "ts_seconds": 3693.63,
+      "type": "artifact.saved",
+      "node_id": "N49",
+      "message": "产出 2 个文件：.autflow/reports/N49.json、tests/test_m8_ac1.py"
+    },
+    {
+      "seq": 2376,
+      "ts_seconds": 3693.63,
+      "type": "test.result",
+      "node_id": "N49",
+      "message": "测试 1/1 通过（C:\\Users\\21860\\Doubao\\chats\\2026-12-07\\new-chat-1\\rj-Teamwork\\autflow-fixed\\data\\workspaces\\RUN-20261231-BCEF\\.venv\\Scripts\\python.exe -m pytest -q -rA --junitxml=C:\\Users\\21860\\Doubao\\chats\\2026-12-07\\new-chat-1\\rj-Teamwork\\autflow-fixed\\data\\workspaces\\RUN-20261231-BCEF\\.autflow\\test_exe"
+    },
+    {
+      "seq": 2377,
+      "ts_seconds": 3693.63,
+      "type": "gate.result",
+      "node_id": "N49",
+      "message": "格式门 / 编译门 / 评审门 全部通过"
+    },
+    {
+      "seq": 2378,
+      "ts_seconds": 3693.63,
+      "type": "node.status",
+      "node_id": "N49",
+      "message": "RUNNING → SUCCESS（完成并通过质量门）"
+    },
+    {
+      "seq": 2379,
+      "ts_seconds": 3693.63,
+      "type": "node.status",
+      "node_id": "N50",
+      "message": "PENDING → READY（依赖全部成功）"
+    },
+    {
+      "seq": 2380,
+      "ts_seconds": 3693.63,
+      "type": "node.status",
+      "node_id": "N60",
+      "message": "PENDING → READY（依赖已满足（17 项成功，1 项已跳过））"
+    },
+    {
+      "seq": 2381,
+      "ts_seconds": 3693.63,
+      "type": "node.status",
+      "node_id": "N50",
+      "message": "READY → RUNNING（执行中）"
+    },
+    {
+      "seq": 2382,
+      "ts_seconds": 3693.63,
+      "type": "node.status",
+      "node_id": "N60",
+      "message": "READY → WAITING_HUMAN（等待人工审核；退回后回到 N8）"
+    },
+    {
+      "seq": 2383,
+      "ts_seconds": 3693.63,
+      "type": "approval.requested",
+      "node_id": "N60",
+      "message": "测试结果审核：等待人工审核；退回后回到 N8"
+    },
+    {
+      "seq": 2384,
+      "ts_seconds": 3693.68,
+      "type": "node.status",
+      "node_id": "N57",
+      "message": "PENDING → BLOCKED（等待上游 N60 测试结果审核 处理（待人工））"
+    },
+    {
+      "seq": 2385,
+      "ts_seconds": 3700.54,
+      "type": "gate.result",
+      "node_id": "N50",
+      "message": "AI 评审：AI 评审有问题（84 分）：[轻微] 没有看到测试文件；[中等] 审计写入仅提供工具函数，未见关键操作调用点"
+    },
+    {
+      "seq": 2386,
+      "ts_seconds": 3700.54,
+      "type": "node.status",
+      "node_id": "N50",
+      "message": "RUNNING → SUCCESS（评审报告已产出，等待人工审核）"
+    },
+    {
+      "seq": 2387,
+      "ts_seconds": 3700.54,
+      "type": "node.status",
+      "node_id": "N50",
+      "message": "SUCCESS → WAITING_REVIEW（AI 评审有保留（84 分），等待人工审核）"
+    },
+    {
+      "seq": 2388,
+      "ts_seconds": 3700.54,
+      "type": "review.requested",
+      "node_id": "N50",
+      "message": "T46 「统计与审计」代码评审：AI 评审有保留（84 分），等待人工审核"
+    },
+    {
+      "seq": 2389,
+      "ts_seconds": 3700.54,
+      "type": "node.status",
+      "node_id": "N50",
+      "message": "WAITING_REVIEW → SUCCESS（人工审核通过）"
+    },
+    {
+      "seq": 2390,
+      "ts_seconds": 3700.54,
+      "type": "review.approved",
+      "node_id": "N50",
+      "message": "T46 「统计与审计」代码评审：审核通过，流程继续"
+    },
+    {
+      "seq": 2391,
+      "ts_seconds": 3700.54,
+      "type": "node.status",
+      "node_id": "N34",
+      "message": "WAITING_REVIEW → SUCCESS（人工审核通过）"
+    },
+    {
+      "seq": 2392,
+      "ts_seconds": 3700.54,
+      "type": "review.approved",
+      "node_id": "N34",
+      "message": "T30 「拍卖延时与到期扫描」代码评审：审核通过，流程继续"
+    },
+    {
+      "seq": 2393,
+      "ts_seconds": 3700.54,
+      "type": "node.status",
+      "node_id": "N45",
+      "message": "WAITING_REVIEW → SUCCESS（人工审核通过）"
+    },
+    {
+      "seq": 2394,
+      "ts_seconds": 3700.54,
+      "type": "review.approved",
+      "node_id": "N45",
+      "message": "T41 「评价与争议处理」代码评审：审核通过，流程继续"
+    },
+    {
+      "seq": 2395,
+      "ts_seconds": 3700.54,
+      "type": "node.status",
+      "node_id": "N55",
+      "message": "WAITING_REVIEW → SUCCESS（人工审核通过）"
+    },
+    {
+      "seq": 2396,
+      "ts_seconds": 3700.54,
+      "type": "review.approved",
+      "node_id": "N55",
+      "message": "T51 「前端界面与交互规范」代码评审：审核通过，流程继续"
+    },
+    {
+      "seq": 2397,
+      "ts_seconds": 3700.54,
+      "type": "node.status",
+      "node_id": "N56",
+      "message": "PENDING → READY（依赖已满足（8 项成功，1 项已跳过））"
+    },
+    {
+      "seq": 2398,
+      "ts_seconds": 3700.54,
+      "type": "node.status",
+      "node_id": "N56",
+      "message": "READY → RUNNING（正在生成代码与测试）"
+    },
+    {
+      "seq": 2399,
+      "ts_seconds": 3736.7,
+      "type": "gate.result",
+      "node_id": "N56",
+      "message": "未产生有效写入 未通过（E-NOWRITE）"
+    },
+    {
+      "seq": 2400,
+      "ts_seconds": 3736.7,
+      "type": "node.status",
+      "node_id": "N56",
+      "message": "RUNNING → FAILED（未产生有效写入：模型连续 8 步只读/分析，没有修改任何任务目标文件（src/app.py、src/server.py、start.sh、requirements.txt、static/index.html）。最近工具调用：read_file src/api/m3.py✓ → read_file src/api/m7.py✓ → read_file src/api/m8.py✓ → read_file tests/test_smoke.py✓ → read_file tests/ui_check.py✓ → read_file docs/design-m9.m"
+    },
+    {
+      "seq": 2401,
+      "ts_seconds": 3736.7,
+      "type": "retry.scheduled",
+      "node_id": "N56",
+      "message": "第 1/3 次重试，携带校验反馈"
+    },
+    {
+      "seq": 2402,
+      "ts_seconds": 3736.7,
+      "type": "node.status",
+      "node_id": "N56",
+      "message": "FAILED → READY（等待重试（1/3））"
+    },
+    {
+      "seq": 2403,
+      "ts_seconds": 3736.7,
+      "type": "node.status",
+      "node_id": "N56",
+      "message": "READY → RUNNING（正在生成代码与测试）"
+    },
+    {
+      "seq": 2404,
+      "ts_seconds": 3774.01,
+      "type": "gate.result",
+      "node_id": "N56",
+      "message": "未产生有效写入 未通过（E-NOWRITE）"
+    },
+    {
+      "seq": 2405,
+      "ts_seconds": 3774.01,
+      "type": "node.status",
+      "node_id": "N56",
+      "message": "RUNNING → FAILED（未产生有效写入：模型连续 8 步只读/分析，没有修改任何任务目标文件（src/app.py、src/server.py、start.sh、requirements.txt、static/index.html）。最近工具调用：read_file src/api/m7.py✓ → read_file src/api/m8.py✓ → read_file tests/test_smoke.py✓ → read_file tests/ui_check.py✓ → read_file docs/design-m9.md✓ → read_file docs/design-"
+    },
+    {
+      "seq": 2406,
+      "ts_seconds": 3774.01,
+      "type": "retry.scheduled",
+      "node_id": "N56",
+      "message": "第 2/3 次重试，携带校验反馈"
+    },
+    {
+      "seq": 2407,
+      "ts_seconds": 3774.01,
+      "type": "node.status",
+      "node_id": "N56",
+      "message": "FAILED → READY（等待重试（2/3））"
+    },
+    {
+      "seq": 2408,
+      "ts_seconds": 3774.01,
+      "type": "node.status",
+      "node_id": "N56",
+      "message": "READY → RUNNING（正在生成代码与测试）"
+    },
+    {
+      "seq": 2409,
+      "ts_seconds": 3805.61,
+      "type": "node.status",
+      "node_id": "N60",
+      "message": "WAITING_HUMAN → SUCCESS（审核通过）"
+    },
+    {
+      "seq": 2410,
+      "ts_seconds": 3805.61,
+      "type": "approval.resolved",
+      "node_id": "N60",
+      "message": "测试结果审核：审核通过，流程继续"
+    },
+    {
+      "seq": 2411,
+      "ts_seconds": 3818.1,
+      "type": "gate.result",
+      "node_id": "N56",
+      "message": "未产生有效写入 未通过（E-NOWRITE）"
+    },
+    {
+      "seq": 2412,
+      "ts_seconds": 3818.1,
+      "type": "node.status",
+      "node_id": "N56",
+      "message": "RUNNING → FAILED（未产生有效写入：模型连续 8 步只读/分析，没有修改任何任务目标文件（src/app.py、src/server.py、start.sh、requirements.txt、static/index.html）。最近工具调用：read_file src/api/m7.py✓ → read_file src/api/m8.py✓ → read_file tests/test_smoke.py✓ → read_file tests/ui_check.py✓ → read_file docs/design-m9.md✓ → read_file src/m9/servi"
+    },
+    {
+      "seq": 2413,
+      "ts_seconds": 3818.1,
+      "type": "retry.scheduled",
+      "node_id": "N56",
+      "message": "第 3/3 次重试，携带校验反馈"
+    },
+    {
+      "seq": 2414,
+      "ts_seconds": 3818.1,
+      "type": "node.status",
+      "node_id": "N56",
+      "message": "FAILED → READY（等待重试（3/3））"
+    },
+    {
+      "seq": 2415,
+      "ts_seconds": 3818.1,
+      "type": "node.status",
+      "node_id": "N56",
+      "message": "READY → RUNNING（正在生成代码与测试）"
+    },
+    {
+      "seq": 2416,
+      "ts_seconds": 3857.65,
+      "type": "gate.result",
+      "node_id": "N56",
+      "message": "未产生有效写入 未通过（E-NOWRITE）"
+    },
+    {
+      "seq": 2417,
+      "ts_seconds": 3857.65,
+      "type": "node.status",
+      "node_id": "N56",
+      "message": "RUNNING → FAILED（未产生有效写入：模型连续 8 步只读/分析，没有修改任何任务目标文件（src/app.py、src/server.py、start.sh、requirements.txt、static/index.html）。最近工具调用：read_file src/api/m7.py✓ → read_file src/api/m8.py✓ → read_file tests/test_smoke.py✓ → read_file tests/ui_check.py✓ → read_file docs/design-m9.md✓ → read_file src/m9/servi"
+    },
+    {
+      "seq": 2418,
+      "ts_seconds": 3857.65,
+      "type": "node.status",
+      "node_id": "N56",
+      "message": "FAILED → WAITING_HUMAN（重试次数耗尽（最后一次 E-NOWRITE：模型连续 8 步只读/分析，没有修改任何任务目标文件（src/app.py、src/server.py、start.sh、requirements.txt、static/index.html）。最近工具调用：read_file src/api/m7.py✓ → read_file src/api/m8.py✓ → re），转人工处理）"
+    },
+    {
+      "seq": 2419,
+      "ts_seconds": 3857.65,
+      "type": "human.escalated",
+      "node_id": "N56",
+      "message": "重试次数耗尽，流程暂停等待人工处理"
+    },
+    {
+      "seq": 2420,
+      "ts_seconds": 3857.65,
+      "type": "node.status",
+      "node_id": "N57",
+      "message": "PENDING → BLOCKED（等待上游 N56 T52 应用装配与运行入口 处理（待人工））"
+    },
+    {
+      "seq": 2421,
+      "ts_seconds": 3857.65,
+      "type": "node.status",
+      "node_id": "N56",
+      "message": "WAITING_HUMAN → PENDING（审核退回后重新执行）"
+    },
+    {
+      "seq": 2422,
+      "ts_seconds": 3857.65,
+      "type": "node.status",
+      "node_id": "N57",
+      "message": "BLOCKED → PENDING（等待上游审核退回后的重跑）"
+    },
+    {
+      "seq": 2423,
+      "ts_seconds": 3857.65,
+      "type": "node.status",
+      "node_id": "N56",
+      "message": "PENDING → READY（人工重跑）"
+    },
+    {
+      "seq": 2424,
+      "ts_seconds": 3857.65,
+      "type": "node.retry",
+      "node_id": "N56",
+      "message": "人工触发重跑"
+    },
+    {
+      "seq": 2425,
+      "ts_seconds": 3857.71,
+      "type": "node.status",
+      "node_id": "N56",
+      "message": "READY → RUNNING（正在生成代码与测试）"
+    },
+    {
+      "seq": 2426,
+      "ts_seconds": 3894.08,
+      "type": "artifact.saved",
+      "node_id": "N56",
+      "message": "产出 5 个文件：src/app.py、src/server.py、start.sh、requirements.txt"
+    },
+    {
+      "seq": 2427,
+      "ts_seconds": 3894.08,
+      "type": "test.result",
+      "node_id": "N56",
+      "message": "测试 0/0 通过（pytest）"
+    },
+    {
+      "seq": 2428,
+      "ts_seconds": 3894.08,
+      "type": "gate.result",
+      "node_id": "N56",
+      "message": "格式门 / 编译门 / 评审门 全部通过"
+    },
+    {
+      "seq": 2429,
+      "ts_seconds": 3894.08,
+      "type": "node.status",
+      "node_id": "N56",
+      "message": "RUNNING → SUCCESS（完成并通过质量门）"
+    },
+    {
+      "seq": 2430,
+      "ts_seconds": 3894.08,
+      "type": "node.status",
+      "node_id": "N57",
+      "message": "PENDING → READY（依赖全部成功）"
+    },
+    {
+      "seq": 2431,
+      "ts_seconds": 3894.08,
+      "type": "node.status",
+      "node_id": "N57",
+      "message": "READY → RUNNING（执行中）"
+    },
+    {
+      "seq": 2432,
+      "ts_seconds": 3928.07,
+      "type": "gate.result",
+      "node_id": "N57",
+      "message": "未产生有效写入 未通过（E-NOWRITE）"
+    },
+    {
+      "seq": 2433,
+      "ts_seconds": 3928.07,
+      "type": "node.status",
+      "node_id": "N57",
+      "message": "RUNNING → FAILED（未产生有效写入：模型连续 8 步只读/分析，没有修改任何任务目标文件（tests/test_integration.py）。最近工具调用：read_file tests/test_smoke.py✓ → read_file tests/test_m1.py✓ → read_file tests/ui_check.py✓ → read_file tests/test_m9_ac1.py✓ → read_file src/api/m1.py✓ → read_file src/api/m2.py✓ → read_file src/app.py✓ → read_fil"
+    },
+    {
+      "seq": 2434,
+      "ts_seconds": 3928.07,
+      "type": "retry.scheduled",
+      "node_id": "N57",
+      "message": "第 1/3 次重试，携带校验反馈"
+    },
+    {
+      "seq": 2435,
+      "ts_seconds": 3928.07,
+      "type": "node.status",
+      "node_id": "N57",
+      "message": "FAILED → READY（等待重试（1/3））"
+    },
+    {
+      "seq": 2436,
+      "ts_seconds": 3928.07,
+      "type": "node.status",
+      "node_id": "N57",
+      "message": "READY → RUNNING（执行中）"
+    },
+    {
+      "seq": 2437,
+      "ts_seconds": 3964.38,
+      "type": "gate.result",
+      "node_id": "N57",
+      "message": "未产生有效写入 未通过（E-NOWRITE）"
+    },
+    {
+      "seq": 2438,
+      "ts_seconds": 3964.38,
+      "type": "node.status",
+      "node_id": "N57",
+      "message": "RUNNING → FAILED（未产生有效写入：模型连续 8 步只读/分析，没有修改任何任务目标文件（tests/test_integration.py）。最近工具调用：read_file data/db.json✓ → read_file src/app.py✓ → read_file src/__init__.py✓ → read_file src/app.py✓ → read_file src/api/m1.py✓ → read_file src/api/m2.py✓ → read_file src/app.py✓ → read_file src/app.py✓。已提前停止，请按此摘要"
+    },
+    {
+      "seq": 2439,
+      "ts_seconds": 3964.38,
+      "type": "retry.scheduled",
+      "node_id": "N57",
+      "message": "第 2/3 次重试，携带校验反馈"
+    },
+    {
+      "seq": 2440,
+      "ts_seconds": 3964.38,
+      "type": "node.status",
+      "node_id": "N57",
+      "message": "FAILED → READY（等待重试（2/3））"
+    },
+    {
+      "seq": 2441,
+      "ts_seconds": 3964.38,
+      "type": "node.status",
+      "node_id": "N57",
+      "message": "READY → RUNNING（执行中）"
+    },
+    {
+      "seq": 2442,
+      "ts_seconds": 3997.76,
+      "type": "gate.result",
+      "node_id": "N57",
+      "message": "未产生有效写入 未通过（E-NOWRITE）"
+    },
+    {
+      "seq": 2443,
+      "ts_seconds": 3997.76,
+      "type": "node.status",
+      "node_id": "N57",
+      "message": "RUNNING → FAILED（未产生有效写入：模型连续 8 步只读/分析，没有修改任何任务目标文件（tests/test_integration.py）。最近工具调用：read_file tests/test_m1.py✓ → read_file tests/test_m2_ac1.py✓ → read_file tests/ui_check.py✓ → read_file start.sh✓ → read_file src/app.py✓ → read_file src/app.py✓ → read_file src/app.py✓ → read_file src/app.py✓。已提前"
+    },
+    {
+      "seq": 2444,
+      "ts_seconds": 3997.76,
+      "type": "retry.scheduled",
+      "node_id": "N57",
+      "message": "第 3/3 次重试，携带校验反馈"
+    },
+    {
+      "seq": 2445,
+      "ts_seconds": 3997.76,
+      "type": "node.status",
+      "node_id": "N57",
+      "message": "FAILED → READY（等待重试（3/3））"
+    },
+    {
+      "seq": 2446,
+      "ts_seconds": 3997.76,
+      "type": "node.status",
+      "node_id": "N57",
+      "message": "READY → RUNNING（执行中）"
+    },
+    {
+      "seq": 2447,
+      "ts_seconds": 4030.28,
+      "type": "gate.result",
+      "node_id": "N57",
+      "message": "未产生有效写入 未通过（E-NOWRITE）"
+    },
+    {
+      "seq": 2448,
+      "ts_seconds": 4030.28,
+      "type": "node.status",
+      "node_id": "N57",
+      "message": "RUNNING → FAILED（未产生有效写入：模型连续 8 步只读/分析，没有修改任何任务目标文件（tests/test_integration.py）。最近工具调用：read_file tests/ui_check.py✓ → read_file tests/test_m2_ac1.py✓ → read_file tests/test_smoke.py✓ → read_file src/app.py✓ → read_file src/app.py✓ → read_file src/server.py✓ → read_file requirements.txt✓ → read_file s"
+    },
+    {
+      "seq": 2449,
+      "ts_seconds": 4030.28,
+      "type": "node.status",
+      "node_id": "N57",
+      "message": "FAILED → WAITING_HUMAN（重试次数耗尽（最后一次 E-NOWRITE：模型连续 8 步只读/分析，没有修改任何任务目标文件（tests/test_integration.py）。最近工具调用：read_file tests/ui_check.py✓ → read_file tests/test_m2_ac1.py✓ → read_file tests/test_smoke.py✓ → r），转人工处理）"
+    },
+    {
+      "seq": 2450,
+      "ts_seconds": 4030.28,
+      "type": "human.escalated",
+      "node_id": "N57",
+      "message": "重试次数耗尽，流程暂停等待人工处理"
+    },
+    {
+      "seq": 2451,
+      "ts_seconds": 4030.28,
+      "type": "node.status",
+      "node_id": "N58",
+      "message": "PENDING → BLOCKED（等待上游 N57 T53 集成联调与整体验收 处理（待人工））"
+    },
+    {
+      "seq": 2452,
+      "ts_seconds": 4030.28,
+      "type": "node.status",
+      "node_id": "N57",
+      "message": "WAITING_HUMAN → PENDING（审核退回后重新执行）"
+    },
+    {
+      "seq": 2453,
+      "ts_seconds": 4030.28,
+      "type": "node.status",
+      "node_id": "N58",
+      "message": "BLOCKED → PENDING（等待上游审核退回后的重跑）"
+    },
+    {
+      "seq": 2454,
+      "ts_seconds": 4030.28,
+      "type": "node.status",
+      "node_id": "N57",
+      "message": "PENDING → READY（人工重跑）"
+    },
+    {
+      "seq": 2455,
+      "ts_seconds": 4030.28,
+      "type": "node.retry",
+      "node_id": "N57",
+      "message": "人工触发重跑"
+    },
+    {
+      "seq": 2456,
+      "ts_seconds": 4030.48,
+      "type": "node.status",
+      "node_id": "N57",
+      "message": "READY → RUNNING（执行中）"
+    },
+    {
+      "seq": 2457,
+      "ts_seconds": 4208.96,
+      "type": "artifact.saved",
+      "node_id": "N57",
+      "message": "产出 2 个文件：.autflow/reports/N57.json、tests/test_integration.py"
+    },
+    {
+      "seq": 2458,
+      "ts_seconds": 4208.96,
+      "type": "test.result",
+      "node_id": "N57",
+      "message": "测试 88/99 通过（C:\\Users\\21860\\Doubao\\chats\\2026-12-07\\new-chat-1\\rj-Teamwork\\autflow-fixed\\data\\workspaces\\RUN-20261231-BCEF\\.venv\\Scripts\\python.exe -m pytest -q）"
+    },
+    {
+      "seq": 2459,
+      "ts_seconds": 4208.96,
+      "type": "node.status",
+      "node_id": "N56",
+      "message": "SUCCESS → PENDING（测试失败，回退后等待重新编码）"
+    },
+    {
+      "seq": 2460,
+      "ts_seconds": 4208.96,
+      "type": "node.status",
+      "node_id": "N57",
+      "message": "RUNNING → PENDING（上游代码回退，等待新一轮结果）"
+    },
+    {
+      "seq": 2461,
+      "ts_seconds": 4208.96,
+      "type": "rollback.started",
+      "node_id": "N57",
+      "message": "测试未通过，回退到编码节点 N56，第 1/3 轮"
+    },
+    {
+      "seq": 2462,
+      "ts_seconds": 4208.96,
+      "type": "node.status",
+      "node_id": "N56",
+      "message": "PENDING → READY（依赖已满足（8 项成功，1 项已跳过））"
+    },
+    {
+      "seq": 2463,
+      "ts_seconds": 4208.96,
+      "type": "node.status",
+      "node_id": "N56",
+      "message": "READY → RUNNING（正在生成代码与测试）"
+    },
+    {
+      "seq": 2464,
+      "ts_seconds": 4362.11,
+      "type": "artifact.saved",
+      "node_id": "N56",
+      "message": "产出 1 个文件：src/app.py"
+    },
+    {
+      "seq": 2465,
+      "ts_seconds": 4362.11,
+      "type": "test.result",
+      "node_id": "N56",
+      "message": "测试 0/0 通过（pytest）"
+    },
+    {
+      "seq": 2466,
+      "ts_seconds": 4362.11,
+      "type": "gate.result",
+      "node_id": "N56",
+      "message": "格式门 / 编译门 / 评审门 全部通过"
+    },
+    {
+      "seq": 2467,
+      "ts_seconds": 4362.11,
+      "type": "node.status",
+      "node_id": "N56",
+      "message": "RUNNING → SUCCESS（完成并通过质量门）"
+    },
+    {
+      "seq": 2468,
+      "ts_seconds": 4362.11,
+      "type": "node.status",
+      "node_id": "N57",
+      "message": "PENDING → READY（依赖全部成功）"
+    },
+    {
+      "seq": 2469,
+      "ts_seconds": 4362.11,
+      "type": "node.status",
+      "node_id": "N57",
+      "message": "READY → RUNNING（执行中）"
+    },
+    {
+      "seq": 2470,
+      "ts_seconds": 4585.01,
+      "type": "artifact.saved",
+      "node_id": "N57",
+      "message": "产出 2 个文件：.autflow/reports/N57.json、tests/test_integration.py"
+    },
+    {
+      "seq": 2471,
+      "ts_seconds": 4585.01,
+      "type": "test.result",
+      "node_id": "N57",
+      "message": "测试 88/103 通过（C:\\Users\\21860\\Doubao\\chats\\2026-12-07\\new-chat-1\\rj-Teamwork\\autflow-fixed\\data\\workspaces\\RUN-20261231-BCEF\\.venv\\Scripts\\python.exe -m pytest -q）"
+    },
+    {
+      "seq": 2472,
+      "ts_seconds": 4585.01,
+      "type": "node.status",
+      "node_id": "N56",
+      "message": "SUCCESS → PENDING（测试失败，回退后等待重新编码）"
+    },
+    {
+      "seq": 2473,
+      "ts_seconds": 4585.01,
+      "type": "node.status",
+      "node_id": "N57",
+      "message": "RUNNING → PENDING（上游代码回退，等待新一轮结果）"
+    },
+    {
+      "seq": 2474,
+      "ts_seconds": 4585.01,
+      "type": "rollback.started",
+      "node_id": "N57",
+      "message": "测试未通过，回退到编码节点 N56，第 2/3 轮"
+    },
+    {
+      "seq": 2475,
+      "ts_seconds": 4585.01,
+      "type": "node.status",
+      "node_id": "N56",
+      "message": "PENDING → READY（依赖已满足（8 项成功，1 项已跳过））"
+    },
+    {
+      "seq": 2476,
+      "ts_seconds": 4585.01,
+      "type": "node.status",
+      "node_id": "N56",
+      "message": "READY → RUNNING（正在生成代码与测试）"
+    },
+    {
+      "seq": 2477,
+      "ts_seconds": 4761.34,
+      "type": "artifact.saved",
+      "node_id": "N56",
+      "message": "产出 1 个文件：src/app.py"
+    },
+    {
+      "seq": 2478,
+      "ts_seconds": 4761.34,
+      "type": "test.result",
+      "node_id": "N56",
+      "message": "测试 0/0 通过（pytest）"
+    },
+    {
+      "seq": 2479,
+      "ts_seconds": 4761.34,
+      "type": "gate.result",
+      "node_id": "N56",
+      "message": "格式门 / 编译门 / 评审门 全部通过"
+    },
+    {
+      "seq": 2480,
+      "ts_seconds": 4761.34,
+      "type": "node.status",
+      "node_id": "N56",
+      "message": "RUNNING → SUCCESS（完成并通过质量门）"
+    },
+    {
+      "seq": 2481,
+      "ts_seconds": 4761.34,
+      "type": "node.status",
+      "node_id": "N57",
+      "message": "PENDING → READY（依赖全部成功）"
+    },
+    {
+      "seq": 2482,
+      "ts_seconds": 4761.34,
+      "type": "node.status",
+      "node_id": "N57",
+      "message": "READY → RUNNING（执行中）"
+    },
+    {
+      "seq": 2483,
+      "ts_seconds": 4942.86,
+      "type": "artifact.saved",
+      "node_id": "N57",
+      "message": "产出 4 个文件：.autflow/reports/N57.json、src/api/m1.py、src/api/m7.py、tests/test_integration.py"
+    },
+    {
+      "seq": 2484,
+      "ts_seconds": 4942.86,
+      "type": "test.result",
+      "node_id": "N57",
+      "message": "测试 92/107 通过（C:\\Users\\21860\\Doubao\\chats\\2026-12-07\\new-chat-1\\rj-Teamwork\\autflow-fixed\\data\\workspaces\\RUN-20261231-BCEF\\.venv\\Scripts\\python.exe -m pytest -q）"
+    },
+    {
+      "seq": 2485,
+      "ts_seconds": 4942.86,
+      "type": "node.status",
+      "node_id": "N56",
+      "message": "SUCCESS → PENDING（测试失败，回退后等待重新编码）"
+    },
+    {
+      "seq": 2486,
+      "ts_seconds": 4942.86,
+      "type": "node.status",
+      "node_id": "N57",
+      "message": "RUNNING → PENDING（上游代码回退，等待新一轮结果）"
+    },
+    {
+      "seq": 2487,
+      "ts_seconds": 4942.86,
+      "type": "rollback.started",
+      "node_id": "N57",
+      "message": "测试未通过，回退到编码节点 N56，第 3/3 轮"
+    },
+    {
+      "seq": 2488,
+      "ts_seconds": 4942.86,
+      "type": "node.status",
+      "node_id": "N56",
+      "message": "PENDING → READY（依赖已满足（8 项成功，1 项已跳过））"
+    },
+    {
+      "seq": 2489,
+      "ts_seconds": 4942.86,
+      "type": "node.status",
+      "node_id": "N56",
+      "message": "READY → RUNNING（正在生成代码与测试）"
+    },
+    {
+      "seq": 2490,
+      "ts_seconds": 4997.68,
+      "type": "gate.result",
+      "node_id": "N56",
+      "message": "未产生有效写入 未通过（E-NOWRITE）"
+    },
+    {
+      "seq": 2491,
+      "ts_seconds": 4997.68,
+      "type": "node.status",
+      "node_id": "N56",
+      "message": "RUNNING → FAILED（未产生有效写入：模型连续 8 步只读/分析，没有修改任何任务目标文件（src/app.py、src/server.py、start.sh、requirements.txt、static/index.html）。最近工具调用：read_file src/api/m1.py✓ → run_command python -m pytest -q 2>&1 | tail -40✗ → run_command python -m pytest -q✗ → run_command python -m pytest -q --tb=no -p no:cacheprovide"
+    },
+    {
+      "seq": 2492,
+      "ts_seconds": 4997.68,
+      "type": "retry.scheduled",
+      "node_id": "N56",
+      "message": "第 1/3 次重试，携带校验反馈"
+    },
+    {
+      "seq": 2493,
+      "ts_seconds": 4997.68,
+      "type": "node.status",
+      "node_id": "N56",
+      "message": "FAILED → READY（等待重试（1/3））"
+    },
+    {
+      "seq": 2494,
+      "ts_seconds": 4997.68,
+      "type": "node.status",
+      "node_id": "N56",
+      "message": "READY → RUNNING（正在生成代码与测试）"
+    },
+    {
+      "seq": 2495,
+      "ts_seconds": 5037.39,
+      "type": "gate.result",
+      "node_id": "N56",
+      "message": "未产生有效写入 未通过（E-NOWRITE）"
+    },
+    {
+      "seq": 2496,
+      "ts_seconds": 5037.39,
+      "type": "node.status",
+      "node_id": "N56",
+      "message": "RUNNING → FAILED（未产生有效写入：模型连续 8 步只读/分析，没有修改任何任务目标文件（src/app.py、src/server.py、start.sh、requirements.txt、static/index.html）。最近工具调用：read_file src/__init__.py✓ → run_command python -m pytest -q tests/test_integration.py::test_ac_m1_03_admin_cannot_bid_order_pay_review_dispute --tb=short -p no:✗ → run_co"
+    },
+    {
+      "seq": 2497,
+      "ts_seconds": 5037.39,
+      "type": "retry.scheduled",
+      "node_id": "N56",
+      "message": "第 2/3 次重试，携带校验反馈"
+    },
+    {
+      "seq": 2498,
+      "ts_seconds": 5037.39,
+      "type": "node.status",
+      "node_id": "N56",
+      "message": "FAILED → READY（等待重试（2/3））"
+    },
+    {
+      "seq": 2499,
+      "ts_seconds": 5037.39,
+      "type": "node.status",
+      "node_id": "N56",
+      "message": "READY → RUNNING（正在生成代码与测试）"
+    },
+    {
+      "seq": 2500,
+      "ts_seconds": 5213.58,
+      "type": "artifact.saved",
+      "node_id": "N56",
+      "message": "产出 1 个文件：src/app.py"
+    },
+    {
+      "seq": 2501,
+      "ts_seconds": 5213.58,
+      "type": "test.result",
+      "node_id": "N56",
+      "message": "测试 0/0 通过（pytest）"
+    },
+    {
+      "seq": 2502,
+      "ts_seconds": 5213.58,
+      "type": "gate.result",
+      "node_id": "N56",
+      "message": "格式门 / 编译门 / 评审门 全部通过"
+    },
+    {
+      "seq": 2503,
+      "ts_seconds": 5213.58,
+      "type": "node.status",
+      "node_id": "N56",
+      "message": "RUNNING → SUCCESS（完成并通过质量门）"
+    },
+    {
+      "seq": 2504,
+      "ts_seconds": 5213.58,
+      "type": "node.status",
+      "node_id": "N57",
+      "message": "PENDING → READY（依赖全部成功）"
+    },
+    {
+      "seq": 2505,
+      "ts_seconds": 5213.58,
+      "type": "node.status",
+      "node_id": "N57",
+      "message": "READY → RUNNING（执行中）"
+    },
+    {
+      "seq": 2506,
+      "ts_seconds": 5951.74,
+      "type": "gate.result",
+      "node_id": "N57",
+      "message": "评审门 未通过（E-REVIEW）"
+    },
+    {
+      "seq": 2507,
+      "ts_seconds": 5951.74,
+      "type": "node.status",
+      "node_id": "N57",
+      "message": "RUNNING → FAILED（评审门：测试失败：C:\\Users\\21860\\Doubao\\chats\\2026-12-07\\new-chat-1\\rj-Teamwork\\autflow-fixed\\data\\workspaces\\RUN-20261231-BCEF\\.venv\\Scripts\\python.exe -m pytest -q 退出码 -9）"
+    },
+    {
+      "seq": 2508,
+      "ts_seconds": 5951.74,
+      "type": "artifact.saved",
+      "node_id": "N57",
+      "message": "产出 9 个文件：.autflow/reports/N57.json、data/db.json、src/api/m1.py、src/app.py"
+    },
+    {
+      "seq": 2509,
+      "ts_seconds": 5951.74,
+      "type": "test.result",
+      "node_id": "N57",
+      "message": "测试 0/0 通过（C:\\Users\\21860\\Doubao\\chats\\2026-12-07\\new-chat-1\\rj-Teamwork\\autflow-fixed\\data\\workspaces\\RUN-20261231-BCEF\\.venv\\Scripts\\python.exe -m pytest -q）"
+    },
+    {
+      "seq": 2510,
+      "ts_seconds": 5951.74,
+      "type": "retry.scheduled",
+      "node_id": "N57",
+      "message": "第 1/3 次重试，携带校验反馈"
+    },
+    {
+      "seq": 2511,
+      "ts_seconds": 5951.74,
+      "type": "node.status",
+      "node_id": "N57",
+      "message": "FAILED → READY（等待重试（1/3））"
+    },
+    {
+      "seq": 2512,
+      "ts_seconds": 5951.74,
+      "type": "node.status",
+      "node_id": "N57",
+      "message": "READY → RUNNING（执行中）"
+    },
+    {
+      "seq": 2513,
+      "ts_seconds": 6464.56,
+      "type": "artifact.saved",
+      "node_id": "N57",
+      "message": "产出 5 个文件：data/db.json、data/db.json.bak、src/app.py、src/m9/service.py"
+    },
+    {
+      "seq": 2514,
+      "ts_seconds": 6464.56,
+      "type": "test.result",
+      "node_id": "N57",
+      "message": "测试 113/113 通过（C:\\Users\\21860\\Doubao\\chats\\2026-12-07\\new-chat-1\\rj-Teamwork\\autflow-fixed\\data\\workspaces\\RUN-20261231-BCEF\\.venv\\Scripts\\python.exe -m pytest -q）"
+    },
+    {
+      "seq": 2515,
+      "ts_seconds": 6464.56,
+      "type": "gate.result",
+      "node_id": "N57",
+      "message": "格式门 / 编译门 / 评审门 全部通过"
+    },
+    {
+      "seq": 2516,
+      "ts_seconds": 6464.56,
+      "type": "node.status",
+      "node_id": "N57",
+      "message": "RUNNING → SUCCESS（完成并通过质量门）"
+    },
+    {
+      "seq": 2517,
+      "ts_seconds": 6464.56,
+      "type": "node.status",
+      "node_id": "N58",
+      "message": "PENDING → READY（依赖全部成功）"
+    },
+    {
+      "seq": 2518,
+      "ts_seconds": 6464.56,
+      "type": "node.status",
+      "node_id": "N58",
+      "message": "READY → RUNNING（正在生成接口与数据模型）"
+    },
+    {
+      "seq": 2519,
+      "ts_seconds": 6550.73,
+      "type": "gate.result",
+      "node_id": "N58",
+      "message": "未产生有效写入 未通过（E-NOWRITE）"
+    },
+    {
+      "seq": 2520,
+      "ts_seconds": 6550.73,
+      "type": "node.status",
+      "node_id": "N58",
+      "message": "RUNNING → FAILED（未产生有效写入：模型连续 8 步只读/分析，没有修改任何任务目标文件（README.md）。最近工具调用：read_file src/app.py✓ → read_file src/__init__.py✓ → read_file tests/test_smoke.py✓ → run_command grep -rn \"APP_NOW\\|DATA_DIR\\|environ\" --include=*.py src/ | head -60✗ → run_command grep -rn \"APP_NOW\" --include=*.py src/✗ → run_co"
+    },
+    {
+      "seq": 2521,
+      "ts_seconds": 6550.73,
+      "type": "retry.scheduled",
+      "node_id": "N58",
+      "message": "第 1/3 次重试，携带校验反馈"
+    },
+    {
+      "seq": 2522,
+      "ts_seconds": 6550.73,
+      "type": "node.status",
+      "node_id": "N58",
+      "message": "FAILED → READY（等待重试（1/3））"
+    },
+    {
+      "seq": 2523,
+      "ts_seconds": 6550.73,
+      "type": "node.status",
+      "node_id": "N58",
+      "message": "READY → RUNNING（正在生成接口与数据模型）"
+    },
+    {
+      "seq": 2524,
+      "ts_seconds": 6650.24,
+      "type": "artifact.saved",
+      "node_id": "N58",
+      "message": "产出 1 个文件：README.md"
+    },
+    {
+      "seq": 2525,
+      "ts_seconds": 6650.24,
+      "type": "test.result",
+      "node_id": "N58",
+      "message": "测试 0/0 通过（pytest）"
+    },
+    {
+      "seq": 2526,
+      "ts_seconds": 6650.24,
+      "type": "gate.result",
+      "node_id": "N58",
+      "message": "格式门 / 编译门 / 评审门 全部通过"
+    },
+    {
+      "seq": 2527,
+      "ts_seconds": 6650.24,
+      "type": "node.status",
+      "node_id": "N58",
+      "message": "RUNNING → SUCCESS（完成并通过质量门）"
+    },
+    {
+      "seq": 2528,
+      "ts_seconds": 6650.24,
+      "type": "node.status",
+      "node_id": "N61",
+      "message": "PENDING → READY（依赖全部成功）"
+    },
+    {
+      "seq": 2529,
+      "ts_seconds": 6650.24,
+      "type": "node.status",
+      "node_id": "N61",
+      "message": "READY → RUNNING（正在执行校验与评审）"
+    },
+    {
+      "seq": 2530,
+      "ts_seconds": 6651.3,
+      "type": "branch.selected",
+      "node_id": "N61",
+      "message": "质量门评分 72，命中 TRUE 分支"
+    },
+    {
+      "seq": 2531,
+      "ts_seconds": 6651.3,
+      "type": "node.status",
+      "node_id": "N61",
+      "message": "RUNNING → SUCCESS（判定完成 → TRUE 分支）"
+    },
+    {
+      "seq": 2532,
+      "ts_seconds": 6651.3,
+      "type": "node.status",
+      "node_id": "N62",
+      "message": "PENDING → READY（依赖全部成功）"
+    },
+    {
+      "seq": 2533,
+      "ts_seconds": 6651.3,
+      "type": "node.status",
+      "node_id": "N63",
+      "message": "PENDING → SKIPPED（条件分支未命中，跳过）"
+    },
+    {
+      "seq": 2534,
+      "ts_seconds": 6651.3,
+      "type": "node.status",
+      "node_id": "N62",
+      "message": "READY → RUNNING（正在执行校验与评审）"
+    },
+    {
+      "seq": 2535,
+      "ts_seconds": 6653.36,
+      "type": "test.result",
+      "node_id": "N62",
+      "message": "测试 0/0 通过（pytest）"
+    },
+    {
+      "seq": 2536,
+      "ts_seconds": 6653.36,
+      "type": "gate.result",
+      "node_id": "N62",
+      "message": "格式门 / 编译门 / 评审门 全部通过"
+    },
+    {
+      "seq": 2537,
+      "ts_seconds": 6653.36,
+      "type": "node.status",
+      "node_id": "N62",
+      "message": "RUNNING → SUCCESS（完成并通过质量门）"
+    },
+    {
+      "seq": 2538,
+      "ts_seconds": 6653.36,
+      "type": "node.status",
+      "node_id": "N64",
+      "message": "PENDING → READY（汇聚（any）：至少一条分支成功）"
+    },
+    {
+      "seq": 2539,
+      "ts_seconds": 6653.36,
+      "type": "node.status",
+      "node_id": "N64",
+      "message": "READY → RUNNING（正在执行校验与评审）"
+    },
+    {
+      "seq": 2540,
+      "ts_seconds": 6655.63,
+      "type": "gate.result",
+      "node_id": "N64",
+      "message": "格式门 / 编译门 / 评审门 全部通过"
+    },
+    {
+      "seq": 2541,
+      "ts_seconds": 6655.63,
+      "type": "node.status",
+      "node_id": "N64",
+      "message": "RUNNING → SUCCESS（完成并通过质量门）"
+    },
+    {
+      "seq": 2542,
+      "ts_seconds": 6655.63,
+      "type": "node.status",
+      "node_id": "N65",
+      "message": "PENDING → READY（依赖全部成功）"
+    },
+    {
+      "seq": 2543,
+      "ts_seconds": 6655.63,
+      "type": "node.status",
+      "node_id": "N65",
+      "message": "READY → RUNNING（执行中）"
+    },
+    {
+      "seq": 2544,
+      "ts_seconds": 6724.57,
+      "type": "test.result",
+      "node_id": "N65",
+      "message": "测试 113/113 通过（C:\\Users\\21860\\Doubao\\chats\\2026-12-07\\new-chat-1\\rj-Teamwork\\autflow-fixed\\data\\workspaces\\RUN-20261231-BCEF\\.venv\\Scripts\\python.exe -m pytest -q）"
+    },
+    {
+      "seq": 2545,
+      "ts_seconds": 6724.57,
+      "type": "gate.result",
+      "node_id": "N65",
+      "message": "格式门 / 编译门 / 评审门 全部通过"
+    },
+    {
+      "seq": 2546,
+      "ts_seconds": 6724.57,
+      "type": "node.status",
+      "node_id": "N65",
+      "message": "RUNNING → SUCCESS（完成并通过质量门）"
+    },
+    {
+      "seq": 2547,
+      "ts_seconds": 6724.57,
+      "type": "node.status",
+      "node_id": "N66",
+      "message": "PENDING → READY（依赖全部成功）"
+    },
+    {
+      "seq": 2548,
+      "ts_seconds": 6724.57,
+      "type": "node.status",
+      "node_id": "N66",
+      "message": "READY → RUNNING（正在执行校验与评审）"
+    },
+    {
+      "seq": 2549,
+      "ts_seconds": 6728.49,
+      "type": "gate.result",
+      "node_id": "N66",
+      "message": "格式门 / 编译门 / 评审门 全部通过"
+    },
+    {
+      "seq": 2550,
+      "ts_seconds": 6728.49,
+      "type": "node.status",
+      "node_id": "N66",
+      "message": "RUNNING → SUCCESS（完成并通过质量门）"
+    },
+    {
+      "seq": 2551,
+      "ts_seconds": 6728.49,
+      "type": "node.status",
+      "node_id": "N67",
+      "message": "PENDING → READY（依赖全部成功）"
+    },
+    {
+      "seq": 2552,
+      "ts_seconds": 6728.49,
+      "type": "node.status",
+      "node_id": "N67",
+      "message": "READY → WAITING_HUMAN（等待人工审核；退回后回到 N66）"
+    },
+    {
+      "seq": 2553,
+      "ts_seconds": 6728.49,
+      "type": "approval.requested",
+      "node_id": "N67",
+      "message": "交付审核：等待人工审核；退回后回到 N66"
+    },
+    {
+      "seq": 2554,
+      "ts_seconds": 6728.49,
+      "type": "node.status",
+      "node_id": "N68",
+      "message": "PENDING → BLOCKED（等待上游 N67 交付审核 处理（待人工））"
+    },
+    {
+      "seq": 2555,
+      "ts_seconds": 6728.49,
+      "type": "node.status",
+      "node_id": "N67",
+      "message": "WAITING_HUMAN → SUCCESS（审核通过）"
+    },
+    {
+      "seq": 2556,
+      "ts_seconds": 6728.49,
+      "type": "approval.resolved",
+      "node_id": "N67",
+      "message": "交付审核：审核通过，流程继续"
+    },
+    {
+      "seq": 2557,
+      "ts_seconds": 6728.69,
+      "type": "node.status",
+      "node_id": "N68",
+      "message": "PENDING → READY（依赖全部成功）"
+    },
+    {
+      "seq": 2558,
+      "ts_seconds": 6728.69,
+      "type": "node.status",
+      "node_id": "N68",
+      "message": "READY → RUNNING（系统处理中）"
+    },
+    {
+      "seq": 2559,
+      "ts_seconds": 6729.39,
+      "type": "node.status",
+      "node_id": "N68",
+      "message": "RUNNING → SUCCESS（全部节点完成，交付物已归档）"
+    },
+    {
+      "seq": 2560,
+      "ts_seconds": 6729.39,
+      "type": "run.finished",
+      "node_id": null,
+      "message": "运行成功结束，用时 6729.4s"
+    }
+  ]
+}

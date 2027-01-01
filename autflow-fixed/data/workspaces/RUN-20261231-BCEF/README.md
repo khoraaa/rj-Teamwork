@@ -9,6 +9,16 @@
   “写临时文件 + 原子 rename”。
 - 所有金额以**整数分**记录与比较；所有时间比较统一读取业务时间 `APP_NOW`。
 
+## 过程记录
+
+本工作区由 AutoFlow 平台运行 `RUN-20261231-BCEF` 生成（SUCCESS，69 节点 / 122 边，总耗时约 1.9h）。
+完整运行历史见：
+
+- `docs/run-history.md`：运行概览、执行统计、人工审批记录、69 个节点明细、关键事件时间线
+- `.autflow/run-history.json`：同一份历史的机器可读版本
+- `.autflow/contract.json` / `interface-manifest.json` / `frozen_tests.json`：冻结的需求契约、接口清单与验收测试
+- `.autflow/reports/`：各测试节点的执行报告
+
 ---
 
 ## 运行方式
