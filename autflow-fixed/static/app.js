@@ -5097,13 +5097,17 @@ async function refreshDiscuss() {
   if (!data || !data.session) return;
   app.discuss.session = data.session;
   renderDiscuss(data.session);
-  syncDiscussUI();
-  if (data.session.status !== 'running') {
+  if (data.session.status === 'running') {
+    // 人工补充意见、重开、按冲突修订等入口都可能把会话重新置为 running；
+    // 这里统一保证轮询继续，否则只刷新一次会把后续结果留在后台，界面停在“进行中”。
+    app.discuss.busy = true;
+    if (!app.discuss.timer) pollDiscuss();
+  } else {
     clearInterval(app.discuss.timer);
     app.discuss.timer = null;
     app.discuss.busy = false;
-    syncDiscussUI();
   }
+  syncDiscussUI();
 }
 
 function renderDiscuss(s) {
@@ -5385,13 +5389,16 @@ async function reqSubmitDecisions() {
 async function reqNudgePM() {
   const sid = app.discuss.sid;
   if (!sid) return;
+  if (app.discuss.busy) { toast('讨论仍在进行，请稍候', true); return; }
   const text = window.prompt('要产品经理怎么改？（会作为最高优先级要求参与收口）', '');
   if (!text || !text.trim()) return;
   const r = await api('/api/plan/' + encodeURIComponent(sid) + '/say',
                       { text: text.trim() });
   if (!r.ok) { toast(r.message || '提交失败', true); return; }
   toast('已交给产品经理重新收口');
-  refreshDiscuss();
+  app.discuss.busy = true;
+  syncDiscussUI();
+  pollDiscuss();
 }
 
 async function freezeRequirements() {
@@ -5426,6 +5433,7 @@ async function reopenRequirements() {
   const sid = app.discuss.sid;
   const session = app.discuss.session;
   if (!sid || !session) return;
+  if (app.discuss.busy) { toast('讨论仍在进行，请稍候', true); return; }
   const reason = window.prompt('为什么要重开？（写清哪条不对、要改成什么）', '');
   if (!reason || !reason.trim()) return;
   const specId = app.discuss.specId || session.spec_id || '';
@@ -5439,7 +5447,9 @@ async function reopenRequirements() {
                       { text: reason.trim() });
   if (!r.ok) { toast(r.message || '重开失败', true); return; }
   toast('已重开：产品经理按你的原因重新收口，门禁重跑');
-  refreshDiscuss();
+  app.discuss.busy = true;
+  syncDiscussUI();
+  pollDiscuss();
 }
 
 // 兼容老按钮的 onclick（index.html 里的「冻结为规格」）
@@ -5719,6 +5729,8 @@ function deliverModal() {
 async function openDeliver(runId) {
   const rid = runId || currentRunId();
   if (!rid) { toast('还没有运行，先启动一次工作流'); return; }
+  // 切换查看的运行/历史时，旧服务引用不能阻止新运行自动启动试用服务
+  app.deliverServe = null;
   deliverModal();
   $('#deliverTitle').textContent = '成果展示';
   $('#deliverStatus').textContent = '加载中';
@@ -5748,14 +5760,24 @@ function closeDeliver() {
   else dlg.removeAttribute('open');
 }
 
+function syncDeliverOpenTab(m, servedUrl) {
+  const openTab = $('#deliverOpenTab');
+  if (!openTab) return;
+  const runnable = !!(m && (m.kind === 'python' || m.kind === 'node'));
+  const url = servedUrl || (m && m.preview_url) || '';
+  // 可启动项目在服务真正跑起来之前不要展示“新窗口打开”，
+  // 否则会打开静态源码预览而不是后端已启动的完整应用。
+  const visible = !!url && (!runnable || !!servedUrl);
+  openTab.hidden = !visible;
+  openTab.href = url || '#';
+}
+
 function renderDeliver(m) {
   $('#deliverStatus').textContent = m.ready ? '可试用' : '未就绪';
   $('#deliverStatus').dataset.state = m.ready ? 'ready' : 'pending';
   $('#deliverSub').textContent = [m.run_id, m.requirement || '未命名需求',
     (m.file_count || 0) + ' 个交付文件'].join(' · ');
-  const openTab = $('#deliverOpenTab');
-  openTab.hidden = !m.preview_url;
-  openTab.href = m.preview_url || '#';
+  syncDeliverOpenTab(m, '');
   $('#deliverDownload').href = m.download_url || '#';
   const note = $('#deliverNote');
   if (!m.ready) {
@@ -5776,6 +5798,7 @@ function renderDeliver(m) {
 
 function renderDeliverStage(m) {
   const stage = $('#deliverStage');
+  syncDeliverOpenTab(m, '');
   if (m.kind === 'web' && m.preview_url && m.ready) {
     stage.innerHTML = `<div class="deliver-web-bar">
         <span class="panel-note">在线预览 · ${esc(m.web_entry)}</span>
@@ -5981,6 +6004,8 @@ async function checkDeliverService() {
     if (s && s.running && s.url) {
       app.deliverServe = { run_id: m.run_id, url: s.url, port: s.port };
       renderDeliverServed(s);
+    } else {
+      app.deliverServe = null;
     }
   } catch (e) { /* 旧版本后端没有此接口时保持普通控制台 */ }
 }
@@ -5991,6 +6016,7 @@ function renderDeliverServed(s) {
   const url = s.url || '';
   const apiOnly = !!(app.deliver && app.deliver.api_only);
   const openUrl = apiOnly ? (url.replace(/\/$/, '') + '/api/health') : url;
+  syncDeliverOpenTab(app.deliver, openUrl);
   const preview = apiOnly
     ? `<div class="empty">该项目是纯 API 服务，没有网页首页。<br>
         服务已启动，可以打开 <a href="${esc(openUrl)}" target="_blank" rel="noopener">/api/health</a> 检查健康状态，
